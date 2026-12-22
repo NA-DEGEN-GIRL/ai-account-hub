@@ -1,3 +1,4 @@
+import { createJournal } from "./jobs.js";
 import { ensureHome } from "./private.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, lstatSync, chmodSync, realpathSync } from "node:fs";
@@ -50,6 +51,7 @@ export class Hub {
     this.db=new DatabaseSync(path.join(this.home,"hub.sqlite"));
     this.db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON");
     this.db.exec(ddl);
+    createJournal(this.db);
   }
   close(){this.db.close()}
   transaction(fn){

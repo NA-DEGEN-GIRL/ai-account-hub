@@ -1,3 +1,5 @@
+import { analysisSchema, analyze } from "./hub/analysis.js";
+import { jobQuery,lookupJob } from "./hub/jobs.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
 import { readFileSync } from "node:fs";
 
@@ -492,6 +494,16 @@ export function createServer(hub, {http=false}={}) {
     (async (args, extra) => await xSearch({ ...args, signal: extra.signal, onProgress: progressSender(extra) }))
   );
 
+  if(hub){
+    register("video_understand",{
+      title:"Analyze a local video with Codex",
+      description:"Analyze an MP4 or WebM through Codex Video Understanding only. Supports summary, query, interval and comparing two clips. Evidence requires completed video_view media calls. Local videos may be uploaded to OpenAI.",
+      inputSchema:analysisSchema
+    },(args,extra)=>analyze({...args,signal:extra.signal}));
+    register("analysis_status",{
+      title:"Look up analysis",description:"Read a saved analysis by nonce or idempotencyKey without submitting media again.",inputSchema:jobQuery
+    },args=>lookupJob(hub,"analysis",args));
+  }
   return server;
 }
 
