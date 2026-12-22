@@ -45,15 +45,16 @@ async function start() {
         break;
       case "add":
         if (v.system && v["key-ref"]) throw Error("Choose one account mode");
-        print(
-          h.add({
+        print({
+          ...h.add({
             provider: first,
             id: second,
             mode: v.system ? "system" : v["key-ref"] ? "key" : "profile",
             keyRef: v["key-ref"],
             priority: Number(v.priority ?? 100),
           }),
-        );
+          defaultBilling: h.defaultBilling(first),
+        });
         break;
       case "accounts":
         print(h.list());
@@ -142,6 +143,7 @@ async function start() {
         }
         process.once("SIGINT", stop);
         process.once("SIGTERM", stop);
+        process.once("SIGHUP", stop);
         running = true;
         break;
       }

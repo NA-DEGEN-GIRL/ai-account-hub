@@ -33,7 +33,14 @@ const liveChildren = new Map();
 export async function runCommand(command, args = [], options = {}) {
   const timeoutMs = normalizeTimeout(options.timeoutMs, 15000);
   const env = childEnv(options.env);
-  const launch = resolveSpawn(command, args, env);
+  let launch;
+  try {
+    launch = resolveSpawn(command, args, env);
+  } catch (error) {
+    // No process exists at this point. Preserve the diagnostic for the
+    // caller without forwarding the argument list into the job journal.
+    throw new LlmRouterError(error.message, { command, notSubmitted: true, code: "SPAWN_SETUP" });
+  }
   const groupKill = Boolean(options.killTree) && !IS_WINDOWS;
   const startedAt = Date.now();
 

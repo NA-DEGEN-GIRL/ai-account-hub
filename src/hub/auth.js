@@ -3,11 +3,12 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import path from "node:path";
 import { z } from "zod";
+import { hasSession } from "../core.js";
 import { childEnv, findExecutable, killProcessTree, resolveSpawn, runCommand } from "../process.js";
 import { PROVIDERS } from "../providers.js";
 import { login, probeUnderLock, usable } from "./accounts.js";
 import { withAccount } from "./context.js";
-import { acquire, BusyError, serialized } from "./locks.js";
+import { acquire, BusyError, pinned, serialized, unpin } from "./locks.js";
 import { accountId, privateDir } from "./store.js";
 
 export const cliPath = fileURLToPath(new URL("../../bin/ai-account-hub.js", import.meta.url));
@@ -84,7 +85,9 @@ export function challenge(provider, text) {
 
 // Run only the provider's fixed login verb in a fresh interactive Windows console.
 // Start-Process gives the child its own stdin instead of the service's log handles.
-function windowsLogin(executable, a) {
+// Cache Handle before WaitForExit so Windows PowerShell 5.1 retains ExitCode.
+// Start-Process -Wait would also wait for browsers opened by the provider.
+export function windowsLogin(executable, a) {
   const verb = a.provider === "claude" ? "auth login" : "--no-server login";
   const script = [
     "$ErrorActionPreference = 'Stop'",
@@ -103,7 +106,8 @@ function windowsLogin(executable, a) {
       "-Command",
       "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -EncodedCommand " +
         encoded +
-        "' -WindowStyle Normal -PassThru -Wait; exit $p.ExitCode",
+        "' -WindowStyle Normal -PassThru; $null = $p.Handle; $p.WaitForExit(); " +
+        "if ($null -eq $p.ExitCode) { exit 1 }; exit $p.ExitCode",
     ],
     extra: {
       AI_HUB_LOGIN_EXE: executable,
@@ -129,7 +133,7 @@ async function webLogin(hub, a, signal, publish) {
       detached: group,
       windowsHide: true,
       windowsVerbatimArguments: launch.verbatim,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: terminal ? "ignore" : ["ignore", "pipe", "pipe"],
     });
     const abort = () => killProcessTree(child, group);
     signal.addEventListener("abort", abort, { once: true });
@@ -143,10 +147,10 @@ async function webLogin(hub, a, signal, publish) {
     firstPrompt?.unref();
     if (terminal) publish({ message: "Windows에 열린 로그인 창에서 인증을 완료하세요." });
     let buffer = "";
-    for (const stream of [child.stdout, child.stderr]) {
+    for (const stream of terminal ? [] : [child.stdout, child.stderr]) {
       stream.setEncoding("utf8");
       stream.on("data", (chunk) => {
-        if (displayed || terminal || signal.aborted) return;
+        if (displayed || signal.aborted) return;
         buffer = (buffer + chunk).slice(-16384);
         const info = challenge(a.provider, buffer);
         if (info) {
@@ -182,6 +186,45 @@ async function signOut(hub, a, signal) {
     throw new AuthError("공급자 CLI에서 로그아웃하지 못했습니다. 상태를 다시 확인하세요.");
 }
 
+// The auth lease blocks new submissions for this account. Match dispatch's
+// session lease as well, so another process cannot rebind a name during lookup.
+async function checkPins(hub, a, signal, sessionExists) {
+  const pins = hub.db.prepare("SELECT provider,session FROM pin WHERE accountId=?");
+  for (const { provider, session } of pins.all(a.id)) {
+    signal.throwIfAborted();
+    const release = acquire(hub, "session:" + provider + ":" + session);
+    if (!release) throw new AuthError(`tmux 세션 ${session}에서 작업 중입니다. 잠시 후 다시 시도하세요.`);
+    try {
+      if (pinned(hub, provider, session) !== a.id) continue;
+      let live;
+      try {
+        live = await withAccount(
+          hub,
+          a,
+          () => sessionExists({ provider, sessionName: session, strict: true }),
+          { localOnly: true },
+        );
+      } catch {
+        // A failed probe cannot prove that a session is gone.
+      }
+      signal.throwIfAborted();
+      if (live === true)
+        throw new AuthError(
+          `tmux 세션 ${session}이 실행 중입니다. 작업을 마친 뒤 llm_tmux_kill(provider="${provider}", sessionName="${session}")로 종료하세요.`,
+        );
+      if (live !== false)
+        throw new AuthError(
+          `tmux 세션 ${session}의 상태를 확인할 수 없습니다. tmux 설치와 권한을 확인하세요.`,
+        );
+      // One conditional DELETE also protects pins reassigned to another account.
+      unpin(hub, provider, session, a.id);
+    } finally {
+      release();
+    }
+  }
+  if (pins.get(a.id)) throw new AuthError("tmux 세션 연결이 변경되었습니다. 다시 시도하세요.");
+}
+
 // Block credential changes while another hub process is using the same account.
 export async function changeLogin(
   hub,
@@ -195,6 +238,7 @@ export async function changeLogin(
     start = webLogin,
     end = signOut,
     check = probeUnderLock,
+    sessionExists = hasSession,
   } = {},
 ) {
   if (a.mode === "key") throw new AuthError("API 키 계정은 서비스 환경 변수로 관리합니다.");
@@ -202,8 +246,7 @@ export async function changeLogin(
   const release = acquire(hub, "auth:" + a.id, { excludes: "use:" + a.id + ":*" });
   if (!release) throw new AuthError("이 계정으로 진행 중인 작업이 있습니다. 완료 후 다시 시도하세요.");
   try {
-    if (hub.db.prepare("SELECT 1 FROM pin WHERE accountId=?").get(a.id))
-      throw new AuthError("이 계정에 연결된 tmux 세션을 먼저 종료하세요.");
+    await checkPins(hub, a, signal, sessionExists);
     return await serialized(
       hub,
       "probe:" + a.id,

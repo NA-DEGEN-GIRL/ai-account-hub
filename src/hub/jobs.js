@@ -106,7 +106,10 @@ export async function performJob(kind, key, hash, timeoutMs, execute, options = 
     result = await execute(nonce);
   } catch (e) {
     if (e instanceof NotSubmitted) {
-      finish("rejected", { error: "Provider did not accept the request" });
+      finish("rejected", {
+        error: "Provider did not accept the request",
+        ...(e.safeCode ? { code: e.safeCode } : {}),
+      });
       throw e;
     }
     const status = kind === "analysis" || e instanceof ProviderRefusal ? "failed" : "unknown";

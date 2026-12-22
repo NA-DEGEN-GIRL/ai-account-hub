@@ -71,6 +71,20 @@ export function supports(a, purpose) {
       return false;
   }
 }
+
+// Disabling a login must not silently switch traffic to paid API calls.
+// A disabled key, however, should not block remaining login profiles.
+function defaultGroup(compatible) {
+  let login = Infinity,
+    api = Infinity;
+  for (const a of compatible) {
+    if (a.mode !== "key") login = Math.min(login, a.priority);
+    else if (a.enabled) api = Math.min(api, a.priority);
+  }
+  if (api < login) return "api";
+  return login < Infinity ? "login" : null;
+}
+
 export class Hub {
   constructor(home = defaultHome()) {
     this.home = privateDir(ensureHome(home));
@@ -122,7 +136,7 @@ export class Hub {
   }
   list() {
     return this.db
-      .prepare("SELECT * FROM account ORDER BY priority,id")
+      .prepare("SELECT * FROM account ORDER BY priority,mode='key',id")
       .all()
       .map((row) => ({ ...row, enabled: !!row.enabled }));
   }
@@ -181,6 +195,14 @@ export class Hub {
       .all()
       .map((r) => ({ provider: r.provider, purpose: r.purpose, order: JSON.parse(r.ids) }));
   }
+  defaultBilling(provider, accounts = this.list()) {
+    const own = accounts.filter((a) => a.provider === provider);
+    return Object.fromEntries(
+      purposes
+        .filter((purpose) => supports({ provider, mode: "profile" }, purpose))
+        .map((purpose) => [purpose, defaultGroup(own.filter((a) => supports(a, purpose)))]),
+    );
+  }
   candidates(provider, purpose = "chat", account) {
     const route = this.db
       .prepare("SELECT ids FROM route WHERE provider=? AND purpose=?")
@@ -194,10 +216,7 @@ export class Hub {
     let ready = compatible.filter((a) => a.enabled);
     // Mixed API/subscription billing is opt-in via an explicit purpose route.
     if (!account && !route && ready.length) {
-      // Do not activate API billing merely by disabling a subscription.
-      // A disabled key, however, should not block remaining login profiles.
-      const basis = compatible.find((a) => a.enabled || a.mode !== "key");
-      const useApi = basis.mode === "key";
+      const useApi = defaultGroup(compatible) === "api";
       ready = ready.filter((a) => (a.mode === "key") === useApi);
       if (!ready.length)
         throw Error("No enabled login account. Select an explicit route to allow API billing.");
@@ -251,12 +270,14 @@ export class Hub {
           ? { ...job, state: "unknown" }
           : job,
       );
+    const accounts = this.list();
     return {
       running,
       jobs,
       home: this.home,
       platform: process.platform,
-      accounts: this.list().map((a) => ({ ...a, limits: this.limits(a.id), cooling: this.cooling(a.id) })),
+      accounts: accounts.map((a) => ({ ...a, limits: this.limits(a.id), cooling: this.cooling(a.id) })),
+      defaultBilling: Object.fromEntries(providers.map((p) => [p, this.defaultBilling(p, accounts)])),
       routes: this.routes(),
       stats,
       recent: this.db.prepare("SELECT * FROM activity ORDER BY sequence DESC LIMIT 40").all(),

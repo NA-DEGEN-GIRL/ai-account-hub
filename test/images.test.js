@@ -164,6 +164,7 @@ test("OAuth edits stage references in order, remove copies and never trust an ag
     const r = await generateImage({ ...options, images: [p] }, true, {
       run: async (cmd, args, o) => {
         stage = args[args.indexOf("--image") + 1];
+        assert.deepEqual(args.slice(-2), ["--", "-"]);
         assert.notEqual(stage, p);
         assert.deepEqual(await fs.readFile(stage), png);
         return fake(cmd, args, o);
@@ -257,5 +258,47 @@ test("verified model-access refusal can fall through but an unspecified 403 cann
     );
     assert.equal(result.status, expected);
     assert.equal(result.accountId, expected === "completed" ? "sub" : "api");
+  }
+});
+
+test("only pre-connection errors and explicit billing rejection allow image fallback", async (t) => {
+  const h = await setup(t);
+  const attempts = [
+    ["ENOTFOUND", {}],
+    ["EAI_AGAIN", {}],
+    ["ECONNREFUSED", {}],
+    ["ETIMEDOUT", { syscall: "connect" }],
+    ["UND_ERR_CONNECT_TIMEOUT", {}],
+    ["billing_hard_limit_reached", {}],
+  ];
+  for (const [code, fields] of attempts) {
+    const input = { ...options, idempotencyKey: code };
+    const result = await route(h, plan, () =>
+      generateImage(input, false, {
+        fetch: async () => {
+          if (code === "billing_hard_limit_reached")
+            return Response.json({ error: { code } }, { status: 400 });
+          throw new TypeError("sensitive network detail", { cause: { code, ...fields } });
+        },
+        run: mockNative(),
+      }),
+    );
+    assert.equal(result.status, "completed");
+    assert.equal(result.accountId, "sub");
+    const rejected = h.db
+      .prepare("SELECT result FROM job WHERE state='rejected' ORDER BY rowid DESC LIMIT 1")
+      .get();
+    assert.equal(JSON.parse(rejected.result).code, code);
+    assert.doesNotMatch(rejected.result, /sensitive/);
+  }
+  for (const code of ["ECONNRESET", "ETIMEDOUT", "UND_ERR_HEADERS_TIMEOUT"]) {
+    const result = await withAccount(h, h.get("api"), () =>
+      generateImage({ ...options, idempotencyKey: code + "-unknown" }, false, {
+        fetch: async () => {
+          throw new TypeError("unconfirmed", { cause: { code } });
+        },
+      }),
+    );
+    assert.equal(result.status, "unknown");
   }
 });

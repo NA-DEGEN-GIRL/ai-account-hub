@@ -67,8 +67,8 @@ function validateReferences(input, prompt) {
   return references;
 }
 
-export async function generateMuseVideo(options = {}, ask = headlessAsk) {
-  const { prompt, durationSeconds = 4, aspectRatio = "16:9", signal, onProgress } = options;
+export async function museVideoPlan(options) {
+  const { prompt, durationSeconds = 4, aspectRatio = "16:9" } = options;
   if (typeof prompt !== "string" || !prompt.trim()) {
     throw new LlmRouterError("prompt must be a non-empty string");
   }
@@ -100,6 +100,13 @@ export async function generateMuseVideo(options = {}, ask = headlessAsk) {
     settings.previousDigest = await videoDigest(previous.path);
   }
   if (previous?.id) settings.previousId = previous.id;
+  return { settings, references, previous };
+}
+
+export async function generateMuseVideo(options = {}, ask = headlessAsk) {
+  const { signal, onProgress } = options;
+  const { settings, references, previous } = await museVideoPlan(options);
+  const { prompt, durationSeconds, aspectRatio, model, effort } = settings;
   const sessionId = randomUUID();
   const job = await beginVideo(
     { ...options, previous_video: previous, nativeMuse: ask === headlessAsk },

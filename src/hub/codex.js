@@ -48,6 +48,8 @@ export async function codexNative({
       ? ["--disable", "image_generation"]
       : ["--ignore-user-config", "--enable", "image_generation"]),
     ...images.flatMap((file) => ["--image", file]),
+    // End the variadic --image list before the stdin prompt marker.
+    ...(images.length ? ["--"] : []),
     "-",
   ];
   let protocolError = false;
@@ -89,7 +91,8 @@ export async function codexNative({
       throw new MediaError("Codex could not inspect the video");
     return answer;
   } catch (e) {
-    if (e?.details?.notSubmitted) throw new NotSubmitted("Codex could not start");
+    if (e?.details?.notSubmitted)
+      throw Object.assign(new NotSubmitted("Codex could not start"), { safeCode: "CODEX_START_FAILED" });
     if (e?.details?.timedOut || e?.details?.cancelled)
       throw new MediaError("Codex stopped before completion. No automatic retry.");
     throw e;

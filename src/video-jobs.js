@@ -58,6 +58,25 @@ async function latestSlot(first) {
 export async function videoReservation(stateDir, key) {
   return (await latestSlot(keyPath(stateDir, key))).pointer;
 }
+
+// Managed calls that omit the optional client key share a durable reservation
+// across accounts, processes and transports. Keep this namespace separate from
+// explicit keys, so a new key always represents a separate intended render.
+function automaticPath(stateDir, fingerprint) {
+  return path.join(stateDir, "video-jobs", fingerprint + ".auto.key");
+}
+export async function automaticVideo(stateDir, provider, { settings, references }, options) {
+  const { hashes } = await stageReferences(references, null, options.signal, {
+    hashOnly: true,
+    ...(provider === "grok" ? { minSide: 1 } : {}),
+  });
+  const fingerprint = digest(JSON.stringify({ provider, settings, hashes }));
+  const { pointer } = await latestSlot(automaticPath(stateDir, fingerprint));
+  if (!pointer) return { fingerprint };
+  if (pointer.fingerprint !== fingerprint) throw new LlmRouterError("Invalid automatic video reservation");
+  const prior = await videoStatus({ stateDir, nonce: pointer.nonce, account: options.account });
+  return { fingerprint, prior };
+}
 async function reserveVideo(key, stateDir, nonce, fingerprint, signal) {
   for (;;) {
     throwIfAborted(signal);
@@ -99,7 +118,7 @@ function jobPath(stateDir, nonce) {
 export async function beginVideo(options, provider, settings, references, sessionId) {
   const stateDir = path.resolve(options.stateDir || defaultStateDir());
   const timeoutMs = normalizeTimeout(options.timeoutMs, 1_500_000);
-  const key = options.idempotencyKey === undefined ? null : keyPath(stateDir, options.idempotencyKey);
+  let key = options.idempotencyKey === undefined ? null : keyPath(stateDir, options.idempotencyKey);
   const nonce = makeNonce();
   const filename = jobPath(stateDir, nonce);
   throwIfAborted(options.signal);
@@ -176,6 +195,11 @@ export async function beginVideo(options, provider, settings, references, sessio
   let created = false;
   let prepared = false;
   try {
+    if (!key && options.autoFingerprint) {
+      if (options.autoFingerprint !== fingerprint)
+        throw new LlmRouterError("Video inputs changed during staging. No request submitted.");
+      key = automaticPath(stateDir, fingerprint);
+    }
     await ensurePrivateDir(path.dirname(filename));
     throwIfAborted(options.signal);
     await writeJson(filename, record, { exclusive: true });

@@ -19,6 +19,19 @@ jobs:
       - name: Install Ubuntu tmux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Enable dashboard tests on Linux
+        if: runner.os == 'Linux'
+        run: |
+          chrome="$(command -v google-chrome)"
+          test -x "$chrome"
+          echo "AI_HUB_TEST_CHROME=$chrome" >> "$GITHUB_ENV"
+      - name: Enable dashboard tests on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          if (-not (Test-Path -LiteralPath $chrome)) { throw 'Chrome is required for dashboard tests' }
+          "AI_HUB_TEST_CHROME=$chrome" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - run: npm ci --ignore-scripts
       - run: npm test
         env:

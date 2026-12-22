@@ -726,12 +726,24 @@ function renderOrder() {
     target.append(row);
   }
   if (!choices.length) target.append(node("p", "호환되는 계정이 없습니다.", "empty"));
-  const mixed = new Set(list.filter((a) => order.includes(a.id)).map((a) => a.mode === "key")).size > 1;
-  $("billing").textContent = mixed
-    ? "API 키와 로그인 계정을 함께 사용합니다. 폴백 시 별도 과금이 발생할 수 있습니다."
-    : order.length
-      ? "요청을 제출했는지 불분명하면 자동 재시도를 중단합니다."
-      : "기본 우선순위 순으로 같은 과금 방식의 계정만 사용합니다.";
+  const groups = new Set(list.filter((a) => order.includes(a.id)).map((a) => a.mode === "key"));
+  const billing = $("billing");
+  if (groups.size > 1)
+    billing.textContent = "API 키와 로그인 계정을 함께 사용합니다. 폴백 시 별도 과금이 발생할 수 있습니다.";
+  else if (order.length)
+    billing.textContent = groups.has(true)
+      ? "지정한 API 키만 사용합니다. 별도 과금이 발생할 수 있습니다."
+      : "지정한 로그인 계정만 사용합니다.";
+  else {
+    const group = view?.defaultBilling?.[p]?.[t];
+    if (group === "api")
+      billing.textContent = "기본 설정 · API 키만 사용합니다. 별도 과금이 발생할 수 있습니다.";
+    else if (group === "login")
+      billing.textContent = list.some((a) => a.enabled && a.mode !== "key")
+        ? "기본 설정 · 로그인 계정만 사용합니다. 우선순위가 같으면 로그인이 우선입니다."
+        : "기본 설정 · 로그인 계정이 모두 꺼져 있습니다. API 키로 자동 전환하지 않습니다.";
+    else billing.textContent = "기본 설정으로 사용할 수 있는 계정이 없습니다.";
+  }
 }
 $("service").onchange = setPurpose;
 $("purpose").onchange = loadOrder;
@@ -761,7 +773,7 @@ function mode() {
   $("hint").textContent = {
     profile: "등록 후 계정 목록에서 로그인하세요. 기존 기본 CLI 로그인과 별개로 관리합니다.",
     system: "이 운영체제 사용자의 기본 로그인 경로를 참조합니다. 서비스마다 하나만 등록할 수 있습니다.",
-    key: "키 값은 입력하지 마세요. 서버가 환경 변수에서 읽습니다.",
+    key: "키 값은 입력하지 마세요. 로그인 계정이 없거나 그보다 숫자가 작으면 API 키가 기본이 되어 별도 과금될 수 있습니다.",
   }[m];
 }
 $("mode").onchange = $("provider").onchange = mode;

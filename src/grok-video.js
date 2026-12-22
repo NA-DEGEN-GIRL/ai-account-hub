@@ -120,11 +120,10 @@ function checkImages(request, args, cwd) {
   }
 }
 
-export async function generateGrokVideo(options = {}, run = runCommand) {
+export function grokVideoPlan(options) {
   const input = validateRequest(options);
   const model = resolveModel("grok", options.model);
   const effort = resolveEffort("grok", options.effort, model);
-  const sessionId = randomUUID();
   const { sources, build } = prepareRequest(input);
   const settings = {
     model, effort, prompt: input.prompt, duration: input.durationSeconds ?? 6, resolution: input.resolution ?? "480p",
@@ -132,7 +131,14 @@ export async function generateGrokVideo(options = {}, run = runCommand) {
     roles: input.referenceImages?.map((item) => item.role) ?? [],
     times: input.keyframes?.map((item) => item.timestampSeconds) ?? []
   };
-  const job = await beginVideo(options, "grok", settings, sources, sessionId);
+  return { settings, references: sources, build };
+}
+
+export async function generateGrokVideo(options = {}, run = runCommand) {
+  const { settings, references, build } = grokVideoPlan(options);
+  const { model, effort } = settings;
+  const sessionId = randomUUID();
+  const job = await beginVideo(options, "grok", settings, references, sessionId);
   if (job.reused) return job.reused;
   const { cwd, nonce } = job.record;
   const { timeoutMs } = job;

@@ -3,6 +3,8 @@ import { exhausted, probeRoutingLimits } from "./limits.js";
 import { acquire, BusyError, serialized, withStableLogin } from "./locks.js";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import { childEnv, findExecutable, killProcessTree, resolveSpawn, runCommand } from "../process.js";
 import { PROVIDERS } from "../providers.js";
 import { current, withAccount, localAuthStatus } from "./context.js";
@@ -71,30 +73,51 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimi
           return "login-required";
         return "probe-error";
       }
-      if (run.code !== 0) return "login-required";
       if (a.provider === "claude") {
         const info = JSON.parse(run.stdout);
-        if (info.loggedIn !== true) return "login-required";
+        if (
+          [0, 1].includes(run.code) &&
+          info?.loggedIn === false &&
+          (!info.authMethod || info.authMethod === "none") &&
+          !info.error
+        )
+          return "login-required";
+        if (run.code !== 0 || info?.loggedIn !== true || info.error) return "probe-error";
         if (/api.?key/i.test(info.authMethod || "") || info.apiKeySource) return "api-login";
       }
+      if (run.code !== 0) {
+        // A configuration or startup error can also exit 1. Only a known
+        // signed-out response can verify that a logout actually completed.
+        const message = stripVTControlCharacters(run.stdout + "\n" + run.stderr).trim();
+        if (run.code !== 1) return "probe-error";
+        if (a.provider === "codex" && /^Not logged in$/i.test(message)) return "login-required";
+        if (
+          a.provider === "antigravity" &&
+          /^Error: not signed in; run 'agy(?:\.exe)? login' to sign in$/i.test(message)
+        )
+          return "login-required";
+        return "probe-error";
+      }
       if (a.provider === "codex" && /api key/i.test(run.stdout + run.stderr)) return "api-login";
+      if (a.provider === "codex") {
+        if (checkLimits) await probeRoutingLimits(hub, a, signal);
+        if (exhausted(hub.limits(a.id))) return "quota-exhausted";
+      }
       if (
         a.provider === "codex" &&
         purpose === "analysis" &&
         (await hasVideoPlugin(current().env.CODEX_HOME, hub.state, signal)) === false
       )
         return "plugin-missing";
-      if (a.provider === "codex") {
-        if (checkLimits) await probeRoutingLimits(hub, a, signal);
-        if (exhausted(hub.limits(a.id))) return "quota-exhausted";
-      }
       return "ready";
     });
   } catch (e) {
     status = e.message === "Missing API key reference" ? "key-missing" : "probe-error";
   }
   signal?.throwIfAborted();
-  hub.recordProbe(a.id, status);
+  // A missing video tool only affects this analysis request. Account-wide
+  // status represents login and quota health, including for ordinary chat.
+  hub.recordProbe(a.id, status === "plugin-missing" ? "ready" : status);
   return status;
 }
 export async function login(hub, a, device, signal = hub.stopping.signal) {
@@ -145,25 +168,48 @@ export class NotSubmitted extends Error {
     this.cooldown = cooldown;
   }
 }
+
+// Only pre-submission media contention enters this queue. Wait for whichever
+// slot frees up first, respecting the original order when several are free.
+async function waitForMedia(hub, waiting, deadline, signal) {
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    for (const [i, candidate] of waiting.entries()) {
+      const release = acquire(hub, "media:" + candidate.id);
+      if (release) {
+        waiting.splice(i, 1);
+        return { candidate, release };
+      }
+    }
+    await delay(Math.min(150, Math.max(0, deadline - Date.now())), undefined, { signal });
+  }
+}
+
 export async function route(hub, { provider, purpose = "chat", account, signal, check = probe }, execute) {
   const reasons = [];
   const candidates = hub.candidates(provider, purpose, account);
-  for (const [index, candidate] of candidates.entries()) {
-    const wait = index + 1 < candidates.length ? 250 : 60000;
+  const pending = [...candidates],
+    waiting = [];
+  let mediaDeadline;
+  while (pending.length || waiting.length) {
     signal?.throwIfAborted();
-    if (!account && hub.cooling(candidate.id)) {
-      reasons.push(candidate.id + "=cooldown");
-      continue;
-    }
-    const releaseUse = acquire(hub, "use:" + candidate.id + ":" + randomUUID(), {
-      excludes: "auth:" + candidate.id,
-    });
-    if (!releaseUse) {
-      hub.event(candidate.id, purpose, "skipped");
-      reasons.push(candidate.id + "=signing-in");
-      continue;
-    }
+    const retry = pending.length ? null : await waitForMedia(hub, waiting, mediaDeadline, signal);
+    const candidate = pending.shift() ?? retry?.candidate;
+    if (!candidate) break;
+    let releaseUse;
     try {
+      if (!account && hub.cooling(candidate.id)) {
+        reasons.push(candidate.id + "=cooldown");
+        continue;
+      }
+      releaseUse = acquire(hub, "use:" + candidate.id + ":" + randomUUID(), {
+        excludes: "auth:" + candidate.id,
+      });
+      if (!releaseUse) {
+        hub.event(candidate.id, purpose, "skipped");
+        reasons.push(candidate.id + "=signing-in");
+        continue;
+      }
       let status;
       try {
         status = await serialized(
@@ -174,7 +220,7 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
             check === probe
               ? probeUnderLock(hub, candidate, purpose, signal, !account && candidates.length > 1)
               : check(hub, candidate, purpose, signal),
-          90000,
+          retry ? Math.max(0, mediaDeadline - Date.now()) : 90000,
         );
       } catch (e) {
         if (!(e instanceof BusyError)) throw e;
@@ -197,16 +243,20 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
           if (!account && hub.cooling(a.id)) throw new NotSubmitted("Cooldown");
           return withAccount(hub, a, () => execute(a));
         };
-        result = ["chat", "search"].includes(purpose)
-          ? await call()
-          : await serialized(hub, "media:" + a.id, signal, call, wait);
+        if (retry || ["chat", "search"].includes(purpose)) result = await call();
+        else {
+          mediaDeadline ??= Date.now() + 60000;
+          const remaining = Math.max(0, mediaDeadline - Date.now());
+          const wait = pending.length || waiting.length ? Math.min(250, remaining) : remaining;
+          result = await serialized(hub, "media:" + a.id, signal, call, wait);
+        }
       } catch (e) {
         const busy = !entered && e instanceof BusyError;
         const skipped = busy || e instanceof NotSubmitted;
         hub.event(a.id, purpose, skipped ? "skipped" : "error", Date.now() - at);
         if (!skipped) throw e;
         if (busy) {
-          reasons.push(a.id + "=busy");
+          waiting.push(a);
           continue;
         }
         if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
@@ -229,8 +279,10 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
       }
       return result;
     } finally {
-      releaseUse();
+      releaseUse?.();
+      retry?.release();
     }
   }
+  reasons.push(...waiting.map((a) => a.id + "=busy"));
   throw Error("No available " + provider + " account (" + reasons.join(", ") + ")");
 }

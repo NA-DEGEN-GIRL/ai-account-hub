@@ -5,10 +5,13 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Hub } from "../src/hub/store.js";
 import { listen } from "../src/hub/web.js";
-import { AuthError, authManager, changeLogin, challenge } from "../src/hub/auth.js";
+import { hasSession, runTmux } from "../src/core.js";
+import { runCommand } from "../src/process.js";
+import { AuthError, authManager, changeLogin, challenge, windowsLogin } from "../src/hub/auth.js";
 import { route } from "../src/hub/accounts.js";
-import { acquire, pin } from "../src/hub/locks.js";
-import { IS_WINDOWS, installFakeClis, shellQuote, tempDir } from "./helpers.js";
+import { current, withAccount } from "../src/hub/context.js";
+import { acquire, pin, pinned, unpin } from "../src/hub/locks.js";
+import { IS_WINDOWS, fakeCommand, installFakeClis, shellQuote, tempDir, tmuxAvailable } from "./helpers.js";
 
 async function fixture(t) {
   let h;
@@ -35,7 +38,11 @@ async function mockCodex(t, hub) {
         ") process.exit(2);",
       'const file = path.join(process.env.CODEX_HOME, "auth.json");',
       'const command = process.argv.slice(2).join(" ");',
-      'if (command === "login status") process.exit(fs.existsSync(file) ? 0 : 1);',
+      'if (command === "login status") {',
+      " const ok = fs.existsSync(file);",
+      ' console.error(ok ? "Logged in using ChatGPT" : "Not logged in");',
+      " process.exit(ok ? 0 : 1);",
+      "}",
       'fs.appendFileSync(path.join(process.env.HOME,"actions"), command + "\\n");',
       'console.error("private-cli-data");',
       'if (command === "logout") fs.unlinkSync(file);',
@@ -125,7 +132,7 @@ test("local dashboard manages one profile, never returning CLI output or publish
   assert.equal((await call("identity", { id: key.id })).identity, null);
 });
 
-test("login excludes active calls and pins, and a pending login routes to the next eligible account", async (t) => {
+test("login excludes active calls and a pending login routes to the next eligible account", async (t) => {
   let other;
   t.after(() => other?.close());
   const h = await fixture(t),
@@ -149,10 +156,109 @@ test("login excludes active calls and pins, and a pending login routes to the ne
     check,
   });
   assert.equal(await call(async (candidate) => candidate.id), "one");
-  pin(h, "codex", "session", a.id);
-  await assert.rejects(changeLogin(other, a, "logout", { end, check }), /tmux/);
   assert.equal(h.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
 });
+
+test("login checks the account's tmux socket, preserves live sessions and forgets missing ones", async (t) => {
+  if (!(await tmuxAvailable())) return t.skip("tmux unavailable");
+  const h = await fixture(t);
+  // tmux-windows limits the length of its temporary file paths. Keep the
+  // standard TEMP directory while the socket stays unique to this test Hub.
+  const a = h.add({ id: "test-socket", provider: "codex", mode: "system" });
+  const session = { provider: a.provider, sessionName: "auth-live", strict: true };
+  const local = (fn) => withAccount(h, a, fn);
+  let calls = 0;
+  const hooks = {
+    start: async () => calls++,
+    end: async () => calls++,
+    check: async () => "ready",
+  };
+  pin(h, a.provider, session.sessionName, a.id);
+  await local(() => runTmux(["new-session", "-d", "-s", session.sessionName, "--", ...fakeCommand()]));
+  try {
+    for (const action of ["login", "logout", "relogin"]) {
+      await assert.rejects(changeLogin(h, a, action, hooks), /auth-live.*llm_tmux_kill/);
+      assert.equal(pinned(h, a.provider, session.sessionName), a.id);
+      assert.equal(await local(() => hasSession(session)), true);
+    }
+    assert.equal(calls, 0);
+  } finally {
+    await local(() => runTmux(["kill-server"], { allowFailure: true }));
+  }
+  await changeLogin(h, a, "relogin", hooks);
+  assert.equal(calls, 2);
+  assert.equal(pinned(h, a.provider, session.sessionName), undefined);
+  assert.equal(h.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
+});
+
+test("uncertain tmux checks and a busy session cannot change credentials or clear pins", async (t) => {
+  const h = await fixture(t);
+  const a = h.get("one");
+  pin(h, a.provider, "unknown", a.id);
+  const end = async () => assert.fail("unexpected logout");
+  const sessionExists = async () => {
+    throw Error("private diagnostic");
+  };
+  const release = acquire(h, "session:codex:unknown");
+  try {
+    await assert.rejects(changeLogin(h, a, "logout", { end, sessionExists }), /unknown.*작업 중/);
+  } finally {
+    release();
+  }
+  await assert.rejects(changeLogin(h, a, "logout", { end, sessionExists }), /unknown.*확인할 수 없/);
+  assert.equal(pinned(h, a.provider, "unknown"), a.id);
+  assert.equal(h.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
+});
+
+test("a stale tmux check cannot delete a reassigned pin or ignore a newly added one", async (t) => {
+  const h = await fixture(t);
+  const a = h.get("one");
+  h.add({ id: "two", provider: "codex" });
+  pin(h, a.provider, "old", a.id);
+  await assert.rejects(
+    changeLogin(h, a, "login", {
+      sessionExists: async (options) => {
+        assert.deepEqual(options, { provider: "codex", sessionName: "old", strict: true });
+        assert.equal(current().account.id, a.id);
+        assert.equal(acquire(h, "session:codex:old"), null);
+        assert.equal(acquire(h, "auth:" + a.id), null);
+        // Simulate an older controller writing without the normal leases.
+        unpin(h, a.provider, "old", a.id);
+        pin(h, a.provider, "old", "two");
+        pin(h, a.provider, "new", a.id);
+        return false;
+      },
+      start: async () => assert.fail("unexpected login"),
+    }),
+    /연결이 변경/,
+  );
+  assert.equal(pinned(h, a.provider, "old"), "two");
+  assert.equal(pinned(h, a.provider, "new"), a.id);
+  assert.equal(h.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
+});
+
+if (IS_WINDOWS)
+  test("Windows PowerShell waits for the direct login console and propagates success and failure", async (t) => {
+    const dir = await tempDir(t, "hub-console-");
+    const mock = path.join(dir, "provider.cmd");
+    const { command, args, extra } = windowsLogin(mock, { id: "one", provider: "claude" });
+    assert.doesNotMatch(args.at(-1), /\s-Wait\b/i);
+    // Exercise the installed Windows PowerShell 5.1 without opening a window or a real provider.
+    args[args.length - 1] = args.at(-1).replace("-WindowStyle Normal", "-WindowStyle Hidden");
+    for (const code of [0, 1]) {
+      await fs.writeFile(
+        mock,
+        '@echo off\r\nif not "%*"=="auth login" exit /b 1\r\nexit /b ' + code + "\r\n",
+      );
+      const result = await runCommand(command, args, {
+        env: extra,
+        allowFailure: true,
+        timeoutMs: 30000,
+        killTree: true,
+      });
+      assert.equal(result.code, code);
+    }
+  });
 
 test("auth cancellation promptly discards challenge details and rechecks a partially signed-out account", async (t) => {
   const h = await fixture(t);

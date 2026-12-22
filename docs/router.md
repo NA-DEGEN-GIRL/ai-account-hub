@@ -31,7 +31,7 @@ See [Permissions](#permissions) for what each CLI allows.
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 22.13 or newer
 - `tmux`. On Windows use the native port
   [tmux-windows](https://github.com/arndawg/tmux-windows)
   (`winget install arndawg.tmux-windows`); no WSL or MSYS2 tmux is needed.
@@ -670,8 +670,10 @@ Files in `inputs/`, `requests/`, `responses/`, `video-jobs/` and `media/` older 
 `LLM_ROUTER_MCP_RETENTION_DAYS` (default 14; `0` keeps everything) are deleted
 when the server starts and every hour after. The router preserves each
 running video's workspace, journal and key until the render ends. Save
-final clips elsewhere if you need them beyond the retention period. After
-a key expires, submitting it again can create a new clip.
+final clips elsewhere if you need them beyond the retention period.
+Reservation keys survive file cleanup to prevent a second charge. If the
+original record has expired, its key remains reserved. Supply a new key only
+when you intend to submit and pay for another clip.
 
 Runtime state may contain private project details and model responses. On
 Linux and macOS its directories are created with mode `0700` and its files

@@ -157,14 +157,29 @@ export async function apiImage(prepared, signal, send = fetch) {
     body = JSON.stringify(fields);
     headers["Content-Type"] = "application/json";
   }
-  const response = await send(API + (edit ? "edits" : "generations"), {
-    method: "POST",
-    headers,
-    body,
-    signal,
-    redirect: "error",
-    dispatcher: apiDispatcher,
-  });
+  let response;
+  try {
+    response = await send(API + (edit ? "edits" : "generations"), {
+      method: "POST",
+      headers,
+      body,
+      signal,
+      redirect: "error",
+      dispatcher: apiDispatcher,
+    });
+  } catch (error) {
+    // Only DNS and connect failures prove no HTTP request could reach the API.
+    // An aborted fetch, a reset socket or a response timeout is ambiguous.
+    const cause = error?.cause ?? error;
+    const code = cause?.code;
+    if (
+      ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"].includes(code) ||
+      (code === "ETIMEDOUT" && cause.syscall === "connect")
+    ) {
+      throw Object.assign(new NotSubmitted("Images API connection failed"), { safeCode: code });
+    }
+    throw error;
+  }
   if (!response.ok) {
     if ([401, 429].includes(response.status)) {
       await response.body?.cancel().catch(() => {});
@@ -184,10 +199,13 @@ export async function apiImage(prepared, signal, send = fetch) {
             "insufficient_permissions",
             "invalid_request_error",
             "organization_verification_required",
+            "billing_hard_limit_reached",
           ].includes(err?.error?.code)
         )
           code = err.error.code;
       } catch {}
+      if (response.status === 400 && code === "billing_hard_limit_reached")
+        throw Object.assign(new NotSubmitted("Images API billing limit reached", 60000), { safeCode: code });
       if (
         [403, 404].includes(response.status) &&
         ["model_not_found", "insufficient_permissions", "organization_verification_required"].includes(code)

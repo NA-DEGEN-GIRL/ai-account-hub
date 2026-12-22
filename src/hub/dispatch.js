@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import { prepareImage, imageReplay, imageStatus } from "./images.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
-import { videoReservation } from "../video-jobs.js";
+import { automaticVideo, videoReservation } from "../video-jobs.js";
+import { museVideoPlan } from "../muse-video.js";
+import { grokVideoPlan } from "../grok-video.js";
 import { hasSession, normalizeProvider, resolveSessionName, validateSessionName } from "../core.js";
 import { withAccount, withHub } from "./context.js";
 import { route } from "./accounts.js";
@@ -31,6 +33,13 @@ export function managedSchema(name, spec) {
   if (direct.has(name)) return spec;
   return {
     ...spec,
+    ...(media[name]?.[1] === "video"
+      ? {
+          description:
+            spec.description +
+            " The hub reuses an identical keyless request, including after completion. Use a fresh idempotencyKey only for an intentionally new render.",
+        }
+      : {}),
     inputSchema: {
       ...spec.inputSchema,
       account: accountId.optional().describe("Pin one account ID. Omitting it uses the configured route."),
@@ -40,7 +49,7 @@ export function managedSchema(name, spec) {
 export async function dispatch(hub, name, input, extra, handler, http = false) {
   if (hub.draining) throw Error("Service is stopping. No request submitted.");
   const paid = ["image_generate", "image_edit", "llm_muse_video", "llm_grok_video"].includes(name);
-  if (http && !paid) {
+  if (http || !direct.has(name)) {
     const signals = [hub.stopping.signal, extra?.signal].filter(Boolean);
     extra = { ...extra, signal: AbortSignal.any(signals) };
   }
@@ -48,7 +57,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   // and slow preflight checks visible to their stop/restart guard.
   const release = http && !direct.has(name) ? acquire(hub, "request:" + randomUUID()) : null;
   const request = dispatchRequest(hub, name, input, extra, handler, http, paid);
-  if (!http) return request;
+  if (!http && !paid) return request;
   hub.activeRequests.add(request);
   try {
     return await request;
@@ -67,7 +76,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   const call = () =>
     handler(
       args,
-      http && paid
+      paid
         ? {
             ...extra,
             signal: undefined,
@@ -89,7 +98,14 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     const prior = await analysisReplay(hub, args);
     if (prior) return prior;
   }
-  if (purpose === "video" && args.idempotencyKey) {
+  if (purpose === "video" && !args.idempotencyKey) {
+    const plan = provider === "muse" ? await museVideoPlan(args) : grokVideoPlan(args);
+    const { fingerprint, prior } = await withHub(hub, () =>
+      automaticVideo(hub.state, provider, plan, { account: args.account, signal: extra?.signal }),
+    );
+    if (prior && prior.status !== "failed_not_submitted") return { ...prior, reused: true };
+    args.autoFingerprint = fingerprint;
+  } else if (purpose === "video") {
     const reservation = await videoReservation(hub.state, args.idempotencyKey);
     if (reservation) {
       args.replayOnly = reservation;

@@ -620,14 +620,19 @@ export async function main(hub) {
 
   await server.connect(new StdioServerTransport());
 
-  // When the client goes away, abort running tool calls (their abort handlers
-  // stop waits and kill headless CLIs) and make sure no CLI outlives us.
+  // Stop waiting and probing on disconnect. Once a paid execution has entered
+  // its handler, preserve the result even if its caller has gone away.
   let closing = false;
   const shutdown = async () => {
     if (closing) {
       return;
     }
     closing = true;
+    if (hub) {
+      hub.draining = true;
+      hub.stopping.abort();
+      await Promise.allSettled([...hub.activeRequests]);
+    }
     // Synchronously, before aborting the calls: a kill started from an abort
     // handler may not have run by the time the process exits.
     terminateChildren();
@@ -647,6 +652,13 @@ export async function main(hub) {
 
 function tool(handler, hub, name) {
   return async (args, extra) => {
+    const report =
+      hub && ["image_generate", "image_edit", "video_understand"].includes(name)
+        ? progressSender(extra)
+        : null;
+    const ping = () => report({ message: "Processing " + name + "…" }).catch(() => {});
+    const heartbeat = report ? setInterval(ping, 15000).unref() : null;
+    if (report) ping();
     try {
       const body = publicResult(await handler(args, extra));
       // A wait can stop while the underlying tmux turn is still running.
@@ -676,6 +688,8 @@ function tool(handler, hub, name) {
         retryable: Boolean(details?.retryable),
       });
       return { isError: true, ...jsonContent(body) };
+    } finally {
+      clearInterval(heartbeat);
     }
   };
 }

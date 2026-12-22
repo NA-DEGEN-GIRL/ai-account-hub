@@ -46,6 +46,19 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   for (const key of ["account", "referenceImages", "previous_video"])
     assert.ok(muse.inputSchema.properties[key]);
   assert.match(muse.description, /State at about 5 seconds/);
+  assert.match(muse.description, /keyless/);
+  for (const [name, args] of [
+    ["image_generate", { prompt: "fixture", idempotencyKey: "progress-only" }],
+    ["video_understand", { videoPath: path.join(h.exchange, "missing.mp4"), mode: "summary" }],
+  ]) {
+    const progress = [];
+    // No accounts are registered. Progress starts even before routing or file validation.
+    const result = await c.callTool({ name, arguments: args }, undefined, {
+      onprogress: (item) => progress.push(item.progress),
+    });
+    assert.equal(result.isError, true);
+    assert.deepEqual(progress, [1]);
+  }
   for (const args of [{ command: "bogus" }, { stateDir: os.tmpdir() }]) {
     const out = await c.callTool({ name: "llm_tmux_start", arguments: { provider: "muse", ...args } });
     assert.equal(out.isError, true);
@@ -248,6 +261,40 @@ test("shutdown tracks HTTP work past disconnect and rejects new submissions", as
   );
   release({ ok: true });
   assert.deepEqual(await request, { ok: true });
+  assert.equal(h.activeRequests.size, 0);
+});
+
+test("managed stdio shutdown drains paid execution after the caller disconnects", async (t) => {
+  const h = await setup(t);
+  process.env.HUB_KEY_STDIO_TEST = "mock";
+  t.after(() => {
+    delete process.env.HUB_KEY_STDIO_TEST;
+  });
+  h.add({ id: "api", mode: "key", keyRef: "HUB_KEY_STDIO_TEST", provider: "codex" });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const client = new AbortController();
+  const job = dispatch(
+    h,
+    "image_generate",
+    { prompt: "fixture", idempotencyKey: "stdio" },
+    { signal: client.signal },
+    async (_, extra) => {
+      started.resolve();
+      assert.equal(extra.signal, undefined);
+      await release.promise;
+      return { status: "completed" };
+    },
+  );
+  await Promise.race([started.promise, job]);
+  client.abort();
+  h.draining = true;
+  h.stopping.abort();
+  assert.equal(h.activeRequests.size, 1);
+  const drain = Promise.allSettled([...h.activeRequests]);
+  release.resolve();
+  await drain;
+  assert.equal((await job).status, "completed");
   assert.equal(h.activeRequests.size, 0);
 });
 

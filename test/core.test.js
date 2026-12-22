@@ -100,7 +100,9 @@ test("provider list and tmux commands expose all requested CLIs", () => {
       "--add-dir",
       requests("claude")
     ]);
-    assert.deepEqual(buildTmuxArgv("codex", undefined, "/state").slice(-4), [
+    assert.deepEqual(buildTmuxArgv("codex", undefined, "/state").slice(-6), [
+      "--sandbox",
+      "workspace-write",
       "--ask-for-approval",
       "never",
       "--add-dir",
@@ -767,6 +769,8 @@ test("commands are found through PATHEXT and npm shims on Windows", { skip: !IS_
     assert.deepEqual(JSON.parse(result.stdout), args, command);
   }
   await assert.rejects(runCommand("echocmd", ["two\nlines"]), /multi-line argument/);
+  await assert.rejects(runCommand("echocmd", ['cli_auth_credentials_store="file"']),
+    (e) => e.details?.notSubmitted === true && e.details?.code === "SPAWN_SETUP");
   // A batch file would parse an embedded quote again.
   await assert.rejects(runCommand("echocmd", ['a" & calc & "b']), /double quote/);
 });

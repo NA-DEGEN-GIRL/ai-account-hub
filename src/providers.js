@@ -33,7 +33,7 @@ export const PROVIDERS = {
         ...(IS_WINDOWS ? ["--no-daemon"] : []),
         ...(permissions === "full"
           ? ["--dangerously-bypass-approvals-and-sandbox"]
-          : ["--ask-for-approval", "never", "--add-dir", requestDir])
+          : ["--sandbox", "workspace-write", "--ask-for-approval", "never", "--add-dir", requestDir])
       ];
     },
     headless({ model, outputPath, permissions }) {
@@ -41,7 +41,7 @@ export const PROVIDERS = {
         args: [
           "exec",
           ...(model ? ["-m", model] : []),
-          ...(permissions === "full" ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
+          ...(permissions === "full" ? ["--dangerously-bypass-approvals-and-sandbox"] : ["--sandbox", "workspace-write"]),
           "--skip-git-repo-check",
           "--ephemeral",
           "--color",
