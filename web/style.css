@@ -153,7 +153,6 @@ article,
 #rows,
 #recent,
 .panel,
-#gate,
 dialog {
   background: white;
   border-radius: 16px;
@@ -353,15 +352,14 @@ footer {
   padding: 50px 24px;
   text-align: center;
 }
-#gate,
+#retry {
+  margin-top: 16px;
+}
 dialog {
-  margin: 10vh auto;
   max-width: 460px;
   padding: 34px;
   width: calc(100% - 20px);
   color: inherit;
-}
-dialog {
   margin: auto;
   overflow-y: auto;
   box-shadow: 0 16px 60px #0d322d30;
@@ -379,9 +377,6 @@ label:not(.priority) {
 }
 form {
   gap: 18px;
-}
-#gate form {
-  margin: 24px 0;
 }
 .tip {
   font-size: 13px;
@@ -570,9 +565,5 @@ code {
   }
   .orderRow strong {
     max-width: 58%;
-  }
-  #gate {
-    padding: 24px;
-    margin-top: 48px;
   }
 }

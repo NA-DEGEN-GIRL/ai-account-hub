@@ -6,8 +6,17 @@ Windows와 Ubuntu Server는 각자의 계정 목록, 폴백 순서, 키, 파일�
 
 - Node.js 22.13 이상과 npm이 필요합니다. Node 22에서는 내장 SQLite의 실험 기능 안내가 표준 오류로 출력될 수 있습니다. MCP의 표준 출력은 프로토콜용입니다.
 - 필요한 공급자 CLI를 같은 OS 사용자로 설치합니다. 명령 이름은 `codex`, `claude`, `agy`, `grok`, `muse`입니다. tmux 세션 기능은 `tmux`가 필요합니다. Windows에서는 tmux-windows로 시험했습니다. API 이미지 생성에는 Codex CLI가 필요 없습니다.
-- 관리 키와 MCP 키는 서로 바꿔 사용할 수 없습니다. 한 컴퓨터에서 토큰을 관리하는 사람은 그 컴퓨터에 등록한 계정의 권한과 비용을 사용할 수 있습니다. 키를 대화, 저장소, URL 또는 명령줄 인수에 넣지 마세요.
 - 한 관리 폴더에는 한 OS 사용자의 계정만 둡니다. 공유 드라이브, 동기화 폴더, 홈 디렉터리 전체를 관리 폴더로 사용하지 마세요.
+
+## 관리 화면과 MCP 접근
+
+v0.5.1부터 Windows와 Ubuntu 모두 관리 화면을 열면 별도의 로그인이나 잠금 해제 없이 바로 사용할 수 있습니다. 서버는 `127.0.0.1`에서만 연결을 받고 호스트와 포트를 확인합니다. 브라우저에서 관리 API를 호출할 때는 관리 화면과 출처가 같은지 검사합니다.
+
+혼자 사용하는 신뢰할 수 있는 컴퓨터와 서버에서만 실행하세요. 로컬 포트에 접근할 수 있는 다른 사용자나 프로그램도 계정 설정과 호출 순서를 바꿀 수 있습니다. SSH 터널을 열면 터널을 연 컴퓨터에서도 같은 주의가 필요합니다. LAN이나 인터넷에 포트를 공개하거나 외부 프록시로 연결하지 마세요.
+
+- 기존 스크립트는 관리 API에 `node bin/ai-account-hub.js token admin`으로 얻은 Bearer 키를 계속 사용할 수 있습니다.
+- HTTP MCP의 `/mcp`에는 `node bin/ai-account-hub.js token mcp`로 얻은 별도 Bearer 키가 필요합니다. 이 키로 유료 도구를 실행할 수 있으므로 대화, 저장소, URL 또는 명령줄 인수에 넣지 마세요.
+- 같은 컴퓨터의 stdio MCP는 기존처럼 별도 키 없이 실행합니다.
 
 ## Windows
 
@@ -18,15 +27,14 @@ Set-Location D:\projects\ai-account-hub
 .\scripts\windows.ps1 Install
 .\scripts\windows.ps1 Start
 .\scripts\windows.ps1 Status
-.\scripts\windows.ps1 Token
 ```
 
-설치된 Node.js만으로 직접 실행할 때는 프로젝트 디렉터리에서 `node bin/ai-account-hub.js token admin`과 `node bin/ai-account-hub.js serve`를 사용합니다. 새 설치라면 먼저 README의 설치와 초기화를 마치세요. 직접 실행한 창은 열어 두고, 종료할 때는 그 창에서 Ctrl+C를 누릅니다. 실행 중인 관리 서버와 같은 포트를 중복 사용하지 마세요.
+[계정 관리 화면](http://127.0.0.1:4765/)을 엽니다. 같은 Windows PC에서 쓰는 MCP 클라이언트에는 stdio가 간단합니다. HTTP MCP 클라이언트용 키는 `.\scripts\windows.ps1 McpToken`으로 확인합니다. 키를 클립보드로 옮긴 경우 붙여 넣은 뒤 지워 주세요.
 
-[계정 관리](http://127.0.0.1:4765/)에서 관리 키를 입력합니다. 원격 MCP 클라이언트를 설정할 때는 별도 명령 `.\scripts\windows.ps1 McpToken`을 사용합니다. 같은 Windows PC에서 쓰는 클라이언트에는 stdio가 간단합니다. 키를 클립보드로 옮긴 경우 붙여 넣은 뒤 지워 주세요.
+Node.js로 직접 실행할 때는 프로젝트 디렉터리에서 `node bin/ai-account-hub.js serve`를 사용합니다. 새 설치라면 먼저 README의 설치와 초기화를 마치세요. 직접 실행한 창은 열어 두고, 종료할 때는 그 창에서 Ctrl+C를 누릅니다. 실행 중인 관리 서버와 같은 포트를 중복 사용하지 마세요.
 
 - `.\scripts\windows.ps1 Probe`는 각 CLI의 인증 상태를 검사합니다.
-- `node scripts/check-service.js --probe`는 계정 검사와 함께 HTTP 인증 분리, 도구 23개 및 실제 MCP 조회를 확인합니다. 유료 생성을 실행하지 않습니다.
+- `node scripts/check-service.js --probe`는 계정 상태, 관리 화면의 API 접근, HTTP MCP 인증, 도구 23개 및 실제 MCP 조회를 확인합니다. 유료 생성을 실행하지 않습니다.
 - `.\scripts\windows.ps1 Stop`은 해당 설치 경로, 프로세스 ID와 생성 시각이 일치하는 인스턴스에 종료를 요청합니다. 실행 중인 미디어 작업이 있으면 완료 후 다시 실행합니다.
 - 기본 포트를 바꾸려면 `Start -Port 4770`처럼 지정합니다. 데이터 폴더 변경은 `-DataDir D:\AIHubData` 또는 `AI_HUB_HOME`으로 합니다. CLI와 MCP 양쪽에 같은 경로를 지정합니다.
 - 강제 종료나 로그인 시 자동 시작 등록을 수행하지 않습니다. Windows를 다시 시작한 뒤에는 `Start`로 실행합니다.
@@ -41,7 +49,6 @@ node bin/ai-account-hub.js init --adopt
 bash scripts/install-ubuntu.sh --start
 systemctl --user is-active ai-account-hub.service
 node scripts/check-service.js --probe
-node bin/ai-account-hub.js token admin
 ```
 
 기본 서비스 포트는 4766입니다. 변경할 때는 `AI_HUB_PORT=4770 bash scripts/install-ubuntu.sh --start`처럼 지정합니다. 직접 실행하는 `node bin/ai-account-hub.js serve`의 기본 포트는 두 OS 모두 4765입니다. 스크립트의 서비스는 4766을 명시적으로 사용합니다.

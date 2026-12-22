@@ -37,14 +37,16 @@ const states = {
   error: "오류",
   skipped: "건너뜀",
 };
-let generation = 0;
 const routeDrafts = new Map();
 const currentRoute = () => $("service").value + "/" + $("purpose").value;
 let view,
   filter = "all",
   order = [],
   timer;
-let token = sessionStorage.getItem("hub") || "";
+// Clear a key left in this tab by older versions. Storage can be disabled.
+try {
+  sessionStorage.removeItem("hub");
+} catch {}
 function node(tag, text, cl) {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -72,33 +74,21 @@ function notice(message) {
   clearTimeout(timer);
   timer = setTimeout(() => ($("toast").hidden = true), 4500);
 }
-function lock() {
-  generation++;
-  routeDrafts.clear();
-  sessionStorage.removeItem("hub");
-  token = "";
-  view = null;
-  $("main").hidden = $("logout").hidden = true;
-  $("gate").hidden = false;
-  $("dialog").close();
-  for (const id of ["rows", "recent", "stats", "order"]) $(id).replaceChildren();
-}
 async function request(url = "/api/summary", data) {
-  const attempt = generation;
   const r = await fetch(url, {
     method: data ? "POST" : "GET",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    mode: "same-origin",
+    credentials: "omit",
+    redirect: "error",
+    headers: { "X-AI-Hub": "local-ui", "Content-Type": "application/json" },
     body: data ? JSON.stringify(data) : undefined,
   });
   const json = await r.json();
-  if (generation !== attempt) return;
-  if (r.status === 401) lock();
   if (!r.ok) throw Error(json.error);
   view = json;
-  sessionStorage.setItem("hub", token);
-  $("main").hidden = $("logout").hidden = false;
-  $("gate").hidden = true;
   render();
+  $("main").hidden = false;
+  $("startup").hidden = true;
 }
 function options(select, entries) {
   select.replaceChildren(...entries.map(([k, v]) => new Option(v, k)));
@@ -302,14 +292,12 @@ $("purpose").onchange = loadOrder;
 $("save").onclick = async () => {
   try {
     const routeKey = currentRoute(),
-      draft = routeDrafts.get(routeKey),
-      epoch = generation;
+      draft = routeDrafts.get(routeKey);
     await request("/api/routes", {
       provider: $("service").value,
       purpose: $("purpose").value,
       order: [...order],
     });
-    if (epoch !== generation) return;
     if (routeDrafts.get(routeKey) === draft) routeDrafts.delete(routeKey);
     loadOrder();
     notice("호출 순서를 저장했습니다.");
@@ -361,18 +349,18 @@ document.querySelectorAll("[data-tab]").forEach(
       });
     }),
 );
-$("auth").onsubmit = async (e) => {
-  e.preventDefault();
-  token = $("key").value.trim();
-  $("key").value = "";
+async function connect() {
+  $("retry").hidden = true;
+  $("connection").textContent = "계정 목록을 불러오는 중입니다.";
   try {
     await request();
-  } catch (err) {
-    notice(err.message);
+  } catch {
+    $("connection").textContent = "계정 목록을 불러오지 못했습니다. 로컬 서버가 실행 중인지 확인하세요.";
+    $("retry").hidden = false;
   }
-};
-$("logout").onclick = lock;
+}
+$("retry").onclick = connect;
 $("reload").onclick = () => request().catch((e) => notice(e.message));
 for (const id of ["provider", "service"]) options($(id), Object.entries(providers));
 setPurpose();
-if (token) request().catch((e) => notice(e.message));
+connect();

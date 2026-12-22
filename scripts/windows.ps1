@@ -93,4 +93,3 @@ if (-not $Ready -or -not $Instance -or $Child.HasExited) {
 }
 @{processId=$Child.Id;port=$Port;instance=$InstanceId;executablePath=$Instance.ExecutablePath;cliPath=$Cli;started=$Instance.CreationDate.ToUniversalTime().Ticks.ToString()} | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
 Write-Output "AI Account Hub http://127.0.0.1:$Port"
-Write-Output 'Use .\scripts\windows.ps1 Token for the local admin key.'

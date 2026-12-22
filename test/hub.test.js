@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { Hub, providers } from "../src/hub/store.js";
@@ -124,11 +125,99 @@ test("only names of dedicated key references are stored and only the selected ke
   h.add({ id: "sys", provider: "grok", mode: "system" });
   assert.throws(() => h.add({ id: "sys2", provider: "grok", mode: "system" }));
 });
-test("loopback UI rejects cross-origin and unauthorized changes and accepts an authenticated update", async (t) => {
+async function dashboard(t) {
   const h = setup(t);
   const server = await listen(h, 0);
   t.after(() => server.close());
-  const url = "http://127.0.0.1:" + server.address().port;
+  const { port } = server.address();
+  return { h, port, url: "http://127.0.0.1:" + port };
+}
+
+test("the local dashboard opens directly and exposes neither service secret", async (t) => {
+  const { h, url } = await dashboard(t);
+  assert.equal(fs.existsSync(path.join(h.home, "admin.secret")), false);
+  const secrets = [serviceToken(h), serviceToken(h, "mcp")];
+  const read = async (route, headers) => {
+    const response = await fetch(url + route, { headers });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("set-cookie"), null);
+    assert.equal(response.headers.get("cross-origin-resource-policy"), "same-origin");
+    assert.equal(response.headers.get("access-control-allow-origin"), null);
+    const text = await response.text();
+    for (const token of secrets) assert.ok(!text.includes(token));
+    return text;
+  };
+  const html = await read("/");
+  assert.match(html, /계정 관리/);
+  assert.doesNotMatch(html, /type="password"|id="(?:gate|auth|logout)"|관리자 인증|token admin/);
+  const script = await read("/app.js");
+  assert.doesNotMatch(script, /sessionStorage\.(?:getItem|setItem)|Bearer /);
+  const summary = await read("/api/summary", { "X-AI-Hub": "local-ui" });
+  assert.deepEqual(JSON.parse(summary).accounts, []);
+});
+
+test("local UI checks the exact Host, Origin, fetch metadata and explicit credentials", async (t) => {
+  const { h, port, url } = await dashboard(t);
+  // Unlike fetch, node:http preserves a deliberately mismatched Host header.
+  const status = (headers) =>
+    new Promise((resolve, reject) => {
+      http
+        .get(url + "/api/summary", { headers }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        })
+        .on("error", reject);
+    });
+  const ui = { "X-AI-Hub": "local-ui" };
+  assert.equal(await status({}), 401);
+  assert.equal(await status({ "X-AI-Hub": "wrong" }), 401);
+  assert.equal(await status({ ...ui, origin: url, "Sec-Fetch-Site": "same-origin" }), 200);
+  assert.equal(await status({ ...ui, host: "localhost:" + port, origin: "http://localhost:" + port }), 200);
+  for (const host of ["other.example:" + port, "127.0.0.1", "127.0.0.1:1"])
+    assert.equal(await status({ ...ui, host }), 403, "Host " + host);
+  for (const origin of [
+    "",
+    "null",
+    "https://other.example",
+    "http://localhost:" + port,
+    "http://127.0.0.1:1",
+  ])
+    assert.equal(await status({ ...ui, origin }), 403, "Origin " + origin);
+  for (const site of ["", "cross-site", "same-site", "none", "unknown"])
+    assert.equal(await status({ ...ui, "Sec-Fetch-Site": site }), 403, "Sec-Fetch-Site " + site);
+  assert.equal(fs.existsSync(path.join(h.home, "admin.secret")), false);
+  for (const authorization of ["", "Bearer wrong", "Bearer " + serviceToken(h, "mcp")])
+    assert.equal(await status({ ...ui, authorization }), 401);
+});
+
+test("local UI writes require the UI header, exact Origin and JSON", async (t) => {
+  const { h, url } = await dashboard(t);
+  const add = async (headers) => {
+    const response = await fetch(url + "/api/accounts", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "muse", id: "preview" }),
+    });
+    return response.status;
+  };
+  const json = { "Content-Type": "application/json" };
+  const ui = { ...json, "X-AI-Hub": "local-ui" };
+  const sameOrigin = { ...ui, origin: url, "Sec-Fetch-Site": "same-origin" };
+  assert.equal(await add({ ...json, origin: url }), 401);
+  assert.equal(await add(ui), 403);
+  for (const origin of ["", "null", "https://other.example"])
+    assert.equal(await add({ ...sameOrigin, origin }), 403);
+  assert.equal(await add({ ...sameOrigin, "Sec-Fetch-Site": "cross-site" }), 403);
+  assert.equal(await add({ ...sameOrigin, authorization: "Bearer wrong" }), 401);
+  assert.ok([400, 415].includes(await add({ ...sameOrigin, "Content-Type": "text/plain" })));
+  assert.deepEqual(h.list(), []);
+  assert.equal(await add(sameOrigin), 200);
+  assert.equal(h.get("preview").provider, "muse");
+  assert.equal(fs.existsSync(path.join(h.home, "admin.secret")), false);
+});
+
+test("the existing admin bearer still works independently of the local UI", async (t) => {
+  const { h, url } = await dashboard(t);
   const headers = { "content-type": "application/json", authorization: "Bearer " + serviceToken(h) };
   const add = { method: "POST", headers, body: JSON.stringify({ provider: "muse", id: "preview" }) };
   assert.equal((await fetch(url + "/api/summary")).status, 401);

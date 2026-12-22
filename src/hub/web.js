@@ -19,6 +19,9 @@ export function serviceToken(hub, name = "admin") {
   } catch (e) {
     if (e.code !== "EEXIST") throw e;
   }
+  return readToken(file);
+}
+function readToken(file) {
   const stat = lstatSync(file);
   if (!stat.isFile() || (process.platform !== "win32" && stat.mode & 0o077))
     throw Error("Unsafe service token file");
@@ -30,6 +33,14 @@ function matches(value, token) {
   const actual = Buffer.from(value || "");
   const expected = Buffer.from("Bearer " + token);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+function matchesAdmin(hub, value) {
+  // Older scripts can still use an explicitly issued key. A fresh UI needs no admin.secret.
+  try {
+    return matches(value, readToken(path.join(hub.home, "admin.secret")));
+  } catch {
+    return false;
+  }
 }
 function reply(res, code, data) {
   res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
@@ -46,13 +57,13 @@ async function body(req) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 export function createWeb(hub, { mcp } = {}) {
-  const admin = serviceToken(hub),
-    client = mcp ? serviceToken(hub, "mcp") : null;
+  const client = mcp ? serviceToken(hub, "mcp") : null;
   const checking = new Map();
   return http.createServer({ requestTimeout: 120000, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Referrer-Policy", "same-origin");
     res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader(
       "Content-Security-Policy",
       "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'",
@@ -60,7 +71,11 @@ export function createWeb(hub, { mcp } = {}) {
     const host = req.headers.host,
       origin = req.headers.origin;
     const port = req.socket.localPort;
-    if (!["127.0.0.1:" + port, "localhost:" + port].includes(host) || (origin && origin !== "http://" + host))
+    if (
+      req.socket.remoteAddress !== "127.0.0.1" ||
+      !["127.0.0.1:" + port, "localhost:" + port].includes(host) ||
+      (origin !== undefined && origin !== "http://" + host)
+    )
       return reply(res, 403, { error: "Forbidden host or origin" });
     const route = req.url;
     if (req.method === "GET" && assets.has(route)) {
@@ -68,11 +83,23 @@ export function createWeb(hub, { mcp } = {}) {
       res.setHeader("Content-Type", mime[file.split(".").pop()] + "; charset=utf-8");
       return res.end(readFileSync(new URL("../../web/" + file, import.meta.url)));
     }
-    const call = mcp && route === "/mcp";
-    if (!matches(req.headers.authorization, call ? client : admin))
-      return reply(res, 401, { error: "인증 키를 확인하세요." });
+    const auth = req.headers.authorization;
+    if (route === "/mcp") {
+      if (!mcp) return reply(res, 404, { error: "Not found" });
+      if (!matches(auth, client)) return reply(res, 401, { error: "MCP 키를 확인하세요." });
+    } else if (auth !== undefined) {
+      if (!matchesAdmin(hub, auth)) return reply(res, 401, { error: "Invalid credentials" });
+    } else {
+      // A non-simple header prevents cross-origin browser requests without CORS.
+      // Any local process can set it. Only use this interface on a trusted host.
+      if (!route.startsWith("/api/") || req.headers["x-ai-hub"] !== "local-ui")
+        return reply(res, 401, { error: "관리 화면에서 다시 시도하세요." });
+      const site = req.headers["sec-fetch-site"];
+      if ((site !== undefined && site !== "same-origin") || (req.method === "POST" && !origin))
+        return reply(res, 403, { error: "Forbidden request source" });
+    }
     try {
-      if (call) return await mcp(req, res);
+      if (route === "/mcp") return await mcp(req, res);
       if (req.method === "GET" && route === "/api/summary") return reply(res, 200, hub.snapshot());
       if (req.method !== "POST") return reply(res, 405, { error: "Method not allowed" });
       const data = await body(req);

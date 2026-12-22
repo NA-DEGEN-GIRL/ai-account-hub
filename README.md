@@ -15,11 +15,14 @@ Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI �
 npm ci --ignore-scripts
 node bin/ai-account-hub.js init --adopt
 node bin/ai-account-hub.js probe
-node bin/ai-account-hub.js token admin
 node bin/ai-account-hub.js serve
 ```
 
-[로컬 관리 화면](http://127.0.0.1:4765)에서 관리 키를 입력합니다. 키는 브라우저 탭의 세션 저장소에만 보관하며 **잠금**으로 지울 수 있습니다. `--adopt`는 현재 OS 사용자의 표준 CLI 로그인 경로를 공급자당 하나씩 등록합니다. 이미지 API 계정은 별도 등록합니다. 별도 프로필에서 실행 중인 셸의 CODEX_HOME 등은 상속하지 않습니다. 각 CLI가 자체 인증 파일을 관리합니다. 로그인 문제가 생기면 해당 ID로 로그인한 뒤 다시 검사합니다.
+[로컬 관리 화면](http://127.0.0.1:4765/)을 열면 바로 계정과 호출 순서를 관리할 수 있습니다. v0.5.1부터 Windows와 Ubuntu 모두 브라우저에서 관리 키를 입력할 필요가 없습니다. HTTP MCP에는 별도의 MCP 키가 필요합니다.
+
+**혼자 사용하는 신뢰할 수 있는 컴퓨터에서만 실행하세요.** 서버는 `127.0.0.1`에서만 연결을 받고 브라우저 요청의 출처를 검사합니다. 로컬 포트에 접근할 수 있는 다른 사용자나 프로그램도 설정을 바꿀 수 있습니다. 관리 화면을 LAN이나 인터넷에 공개하지 마세요. Ubuntu에는 [SSH 터널](docs/operations.md#ubuntu-server)로 연결합니다.
+
+`--adopt`는 현재 OS 사용자의 표준 CLI 로그인 경로를 공급자당 하나씩 등록합니다. 이미지 API 계정은 별도 등록합니다. 별도 프로필에서 실행 중인 셸의 CODEX_HOME 등은 상속하지 않습니다. 각 CLI가 자체 인증 파일을 관리합니다. 로그인 문제가 생기면 해당 ID로 로그인한 뒤 다시 검사합니다.
 
 기본 저장소는 `~/.local/state/ai-account-hub`입니다. `AI_HUB_HOME` 또는 `--home`으로 전용 디렉터리를 정할 수 있습니다. 기존 문서 폴더나 저장소 루트를 지정하지 마세요. Windows는 전용 로컬 NTFS 폴더의 ACL을 제한하고 Ubuntu는 소유자 전용 디렉터리를 사용합니다. CLI와 서버는 같은 사용자, 같은 설정 경로에서 실행합니다.
 

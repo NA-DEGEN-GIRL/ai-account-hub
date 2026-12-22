@@ -74,7 +74,7 @@ export function codexProbe(cwd, method, signal) {
     send({
       id: 1,
       method: "initialize",
-      params: { clientInfo: { name: "ai_account_hub", title: "AI Account Hub", version: "0.5.0" } },
+      params: { clientInfo: { name: "ai_account_hub", title: "AI Account Hub", version: "0.5.1" } },
     });
   });
 }

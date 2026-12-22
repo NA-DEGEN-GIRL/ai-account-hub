@@ -24,7 +24,8 @@ const token = async (name) => {
   if (!/^[A-Za-z0-9_-]{43}$/.test(raw)) throw Error("Invalid local service credentials");
   return { authorization: "Bearer " + raw };
 };
-const [admin, mcp] = await Promise.all([token("admin"), token("mcp")]);
+const mcp = await token("mcp");
+const ui = { "x-ai-hub": "local-ui", origin: base, "sec-fetch-site": "same-origin" };
 const local = async (uri, headers, body) => {
   const res = await fetch(base + uri, {
     headers: { "content-type": "application/json", ...headers },
@@ -37,8 +38,11 @@ const local = async (uri, headers, body) => {
 };
 assert.equal(await local("/api/summary", {}), 401);
 assert.equal(await local("/api/summary", mcp), 401);
-assert.equal(await local("/mcp", admin, {}), 401);
-assert.equal(await local("/api/summary", admin), 200);
+assert.equal(await local("/mcp", {}, {}), 401);
+assert.equal(await local("/mcp", ui, {}), 401);
+assert.equal(await local("/api/summary", ui), 200);
+assert.equal(await local("/api/summary", { ...ui, origin: "https://example.org" }), 403);
+assert.equal(await local("/api/summary", { ...ui, ...mcp }), 401);
 const client = new Client({ name: "account-hub-install-check", version: "1" });
 try {
   await client.connect(
@@ -65,7 +69,7 @@ try {
   };
   if (values.probe) {
     for (const { id, enabled } of (await summary()).accounts) {
-      if (enabled) assert.equal(await local("/api/probe", admin, { id }), 200);
+      if (enabled) assert.equal(await local("/api/probe", ui, { id }), 200);
     }
   }
   const { accounts } = await summary();
@@ -74,7 +78,8 @@ try {
       {
         url: base,
         tools: names.length,
-        separateTokens: true,
+        localDashboard: true,
+        mcpRequiresToken: true,
         accounts: accounts.length,
         statuses: accounts.map(({ provider, status }) => ({ provider, status })),
       },

@@ -98,9 +98,7 @@ async function start() {
         const mcp = cmd === "serve" ? (await import("../src/hub/mcp.js")).httpHandler(h) : undefined;
         const server = await listen(h, port, { mcp });
         const retention = mcp ? (await import("../src/server.js")).startRetention(h) : undefined;
-        console.error(
-          "AI Account Hub http://127.0.0.1:" + server.address().port + "  •  ai-account-hub token admin",
-        );
+        console.error("AI Account Hub http://127.0.0.1:" + server.address().port + "/");
         let control;
         const stop = async () => {
           if (h.draining) return;

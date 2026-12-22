@@ -57,12 +57,17 @@ test("authenticated stateless MCP works through the SDK and cannot use admin cre
   const server = await listen(h, 0, { mcp: httpHandler(h) });
   const url = new URL("http://127.0.0.1:" + server.address().port + "/mcp");
   t.after(() => server.close());
-  const admin = await fetch(url, {
-    method: "POST",
-    headers: { authorization: "Bearer " + serviceToken(h) },
-    body: "{}",
-  });
-  assert.equal(admin.status, 401);
+  const ui = {
+    "X-AI-Hub": "local-ui",
+    "Sec-Fetch-Site": "same-origin",
+    origin: url.origin,
+    "Content-Type": "application/json",
+  };
+  const admin = { authorization: "Bearer " + serviceToken(h) };
+  for (const headers of [{}, admin, ui, { ...ui, ...admin }]) {
+    const response = await fetch(url, { method: "POST", headers, body: "{}" });
+    assert.equal(response.status, 401);
+  }
   const c = new Client({ name: "web-test", version: "1" });
   await c.connect(
     new StreamableHTTPClientTransport(url, {
