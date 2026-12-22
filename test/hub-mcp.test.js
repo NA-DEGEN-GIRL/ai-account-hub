@@ -252,3 +252,31 @@ test("non-generating HTTP work receives the service shutdown signal", async (t) 
   h.stopping.abort();
   assert.deepEqual(await waiting, { cancelled: true });
 });
+
+test("a second controller sees a long HTTP request that has no media journal", async (t) => {
+  const h = await setup(t);
+  const second = new Hub(h.home);
+  const a = h.add({ id: "stub", provider: "muse" });
+  pin(h, a.provider, "check", a.id);
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  try {
+    const work = dispatch(
+      h,
+      "llm_tmux_wait",
+      { provider: a.provider, sessionName: "check" },
+      {},
+      () => pending,
+      true,
+    );
+    assert.ok(second.snapshot().running > 0);
+    release({ ok: true });
+    await work;
+    assert.equal(second.snapshot().running, 0);
+  } finally {
+    release({ ok: true });
+    second.close();
+  }
+});

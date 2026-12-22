@@ -170,7 +170,8 @@ export class Hub {
     if (!account && !route && ready.length) {
       // Do not activate API billing merely by disabling a subscription.
       // A disabled key, however, should not block remaining login profiles.
-      const useApi = compatible[0].mode === "key" && ready[0].mode === "key";
+      const basis = compatible.find((a) => a.enabled || a.mode !== "key");
+      const useApi = basis.mode === "key";
       ready = ready.filter((a) => (a.mode === "key") === useApi);
       if (!ready.length)
         throw Error("No enabled login account. Select an explicit route to allow API billing.");
@@ -205,7 +206,7 @@ export class Hub {
       .all(since);
     const leases = this.db
       .prepare(
-        "SELECT count(*) AS n FROM lease WHERE expires>? AND (name LIKE 'media:%' OR name LIKE 'session:%')",
+        "SELECT count(*) AS n FROM lease WHERE expires>? AND (name LIKE 'media:%' OR name LIKE 'session:%' OR name LIKE 'request:%')",
       )
       .get(Date.now()).n;
     const inProgress = this.db

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { prepareImage, imageReplay, imageStatus } from "./images.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
@@ -6,7 +7,7 @@ import { videoReservation } from "../video-jobs.js";
 import { hasSession, normalizeProvider, resolveSessionName, validateSessionName } from "../core.js";
 import { withAccount, withHub } from "./context.js";
 import { route } from "./accounts.js";
-import { pin, pinned, serialized, unpin } from "./locks.js";
+import { acquire, pin, pinned, serialized, unpin } from "./locks.js";
 import { scopedInput } from "./paths.js";
 
 const direct = new Set([
@@ -43,6 +44,9 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     const signals = [hub.stopping.signal, extra?.signal].filter(Boolean);
     extra = { ...extra, signal: AbortSignal.any(signals) };
   }
+  // Controllers run outside this process. Make headless work, searches
+  // and slow preflight checks visible to their stop/restart guard.
+  const release = http && !direct.has(name) ? acquire(hub, "request:" + randomUUID()) : null;
   const request = dispatchRequest(hub, name, input, extra, handler, http, paid);
   if (!http) return request;
   hub.activeRequests.add(request);
@@ -50,6 +54,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     return await request;
   } finally {
     hub.activeRequests.delete(request);
+    release?.();
   }
 }
 async function dispatchRequest(hub, name, input, extra, handler, http, paid) {

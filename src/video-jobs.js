@@ -37,8 +37,55 @@ function keyPath(stateDir, key) {
   return path.join(stateDir, "video-jobs", digest(key.trim()) + ".key");
 }
 
+// Immutable, append-only reservation slots. After a proven non-submission
+// only one process can publish the next slot using exclusive creation.
+// A crash between the failure record and retry needs no pointer deletion.
+async function latestSlot(first) {
+  let slot = first;
+  const seen = new Set();
+  let pointer = null;
+  for (;;) {
+    const value = await readJson(slot);
+    if (!value) return { pointer, next: slot };
+    validateNonce(value.nonce);
+    if (seen.has(value.nonce) || (pointer && pointer.fingerprint !== value.fingerprint))
+      throw new LlmRouterError("Invalid video reservation chain");
+    seen.add(value.nonce);
+    pointer = value;
+    slot = path.join(path.dirname(first), value.nonce + ".retry.key");
+  }
+}
 export async function videoReservation(stateDir, key) {
-  return readJson(keyPath(stateDir, key));
+  return (await latestSlot(keyPath(stateDir, key))).pointer;
+}
+async function reserveVideo(key, stateDir, nonce, fingerprint, signal) {
+  for (;;) {
+    throwIfAborted(signal);
+    const { pointer, next } = await latestSlot(key);
+    if (pointer) {
+      if (pointer.fingerprint !== fingerprint)
+        throw new LlmRouterError("This idempotencyKey is already bound to a different video request.", {
+          code: "IDEMPOTENCY_CONFLICT",
+          nonce: pointer.nonce,
+          retryable: false,
+        });
+      const previous = await readJson(jobPath(stateDir, pointer.nonce));
+      if (
+        previous?.nonce !== pointer.nonce ||
+        previous.fingerprint !== fingerprint ||
+        previous.status !== "failed_not_submitted" ||
+        previous.submission?.verified ||
+        previous.jobCompleted
+      )
+        return pointer;
+    }
+    try {
+      await writeJson(next, { nonce, fingerprint }, { exclusive: true });
+      return null;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
+  }
 }
 
 function jobPath(stateDir, nonce) {
@@ -61,7 +108,7 @@ export async function beginVideo(options, provider, settings, references, sessio
       ...(provider === "grok" ? { minSide: 1 } : {}),
     });
     const previous =
-      typeof options.replayOnly === "object" ? options.replayOnly : key && (await readJson(key));
+      typeof options.replayOnly === "object" ? options.replayOnly : key && (await latestSlot(key)).pointer;
     if (!previous || previous.fingerprint !== digest(JSON.stringify({ provider, settings, hashes })))
       throw new LlmRouterError("Video replay key changed or is bound to a different video request.", {
         code: "IDEMPOTENCY_CONFLICT",
@@ -133,27 +180,14 @@ export async function beginVideo(options, provider, settings, references, sessio
     await writeJson(filename, record, { exclusive: true });
     created = true;
     if (key) {
-      // The immutable pointer is published only after its target exists. A
-      // retry after a proven launch failure gets a fresh workspace and nonce.
-      try {
-        await writeJson(key, { nonce, fingerprint }, { exclusive: true });
-      } catch (error) {
-        if (error.code !== "EEXIST") throw error;
-        const previous = await readJson(key);
-        if (previous?.fingerprint !== fingerprint) {
-          throw new LlmRouterError("This idempotencyKey is already bound to a different video request.", {
-            code: "IDEMPOTENCY_CONFLICT",
-            nonce: previous?.nonce,
-            retryable: false,
-          });
-        }
+      const previous = await reserveVideo(key, stateDir, nonce, fingerprint, options.signal);
+      if (previous)
         return {
           reused: {
             ...(await videoStatus({ stateDir, nonce: previous.nonce, account: options.account })),
             reused: true,
           },
         };
-      }
     }
     prepared = true;
     return { record, filename, filenames, stateDir, timeoutMs, key };
@@ -260,7 +294,7 @@ export async function videoStatus(options = {}, recoverSubmission = captureMuseS
     throw new LlmRouterError("Supply exactly one of nonce or idempotencyKey");
   }
   const stateDir = path.resolve(options.stateDir || defaultStateDir());
-  const nonce = options.nonce ?? (await readJson(keyPath(stateDir, options.idempotencyKey)))?.nonce;
+  const nonce = options.nonce ?? (await videoReservation(stateDir, options.idempotencyKey))?.nonce;
   if (!nonce)
     throw new LlmRouterError("No video job for this key in this stateDir", { code: "VIDEO_NOT_FOUND" });
   const filename = jobPath(stateDir, nonce);
@@ -344,9 +378,6 @@ export async function finishVideo(job, details, failure) {
       failure?.details?.notSubmitted === true && !completed.jobCompleted && !completed.submission?.verified;
     completed.status = notSubmitted ? "failed_not_submitted" : "unknown";
     await writeJson(filename, completed);
-    if (notSubmitted && job.key && (await readJson(job.key))?.nonce === record.nonce) {
-      await fs.unlink(job.key);
-    }
     const missing =
       record.provider === "muse"
         ? "Muse Code produced no valid MP4 in generated_videos/"

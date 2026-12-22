@@ -4,7 +4,7 @@ import { BusyError, serialized } from "./locks.js";
 import { spawn } from "node:child_process";
 import { childEnv, findExecutable, resolveSpawn, runCommand } from "../process.js";
 import { PROVIDERS } from "../providers.js";
-import { current, withAccount, hasLocalAuth } from "./context.js";
+import { current, withAccount, localAuthStatus } from "./context.js";
 import path from "node:path";
 import { privateDir, providers } from "./store.js";
 
@@ -40,7 +40,7 @@ async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = fa
       if (!findExecutable(exe)) return "cli-missing";
       if (a.mode === "key") return "key-present";
       const args = statusArgs[a.provider];
-      if (!args) return hasLocalAuth(current().env, a.provider) ? "file-present" : "login-required";
+      if (!args) return localAuthStatus(current().env, a.provider);
       const run = await runCommand(exe, args, {
         cwd: privateDir(path.join(hub.state, "auth-checks", a.id)),
         signal,

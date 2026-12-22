@@ -155,3 +155,22 @@ test("a late native receipt restores submission evidence even without the MP4", 
   const second = await videoStatus(query, () => assert.fail("receipt should be durable"));
   assert.equal(second.submission.prompt, "Final tool prompt");
 });
+
+test("concurrent explicit retries after proven non-submission publish exactly one successor", async (t) => {
+  const stateDir = await tempDir(t, "hub-claim-"),
+    options = { stateDir, idempotencyKey: "try-once", nativeMuse: false };
+  const settings = { prompt: "wind" };
+  const initial = await beginVideo(options, "muse", settings, [], "first");
+  await assert.rejects(
+    finishVideo(initial, {}, Object.assign(Error("start failed"), { details: { notSubmitted: true } })),
+  );
+  const tries = await Promise.all(["a", "b", "c"].map((id) => beginVideo(options, "muse", settings, [], id)));
+  const winners = tries.filter((j) => !j.reused);
+  assert.equal(winners.length, 1);
+  const id = winners[0].record.nonce;
+  assert.notEqual(id, initial.record.nonce);
+  for (const r of tries.filter((j) => j.reused)) assert.equal(r.reused.nonce, id);
+  assert.equal((await videoStatus({ stateDir, idempotencyKey: "try-once" })).nonce, id);
+  await assert.rejects(finishVideo(winners[0], {}, Error("ambiguous")));
+  assert.equal((await beginVideo(options, "muse", settings, [], "last")).reused.nonce, id);
+});

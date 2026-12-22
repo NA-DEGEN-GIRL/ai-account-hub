@@ -90,22 +90,28 @@ export function environment(hub, a, source = process.env, { localOnly = false } 
   return env;
 }
 
-export function hasLocalAuth(env, provider) {
+export function localAuthStatus(env, provider) {
   const file = provider === "grok" ? path.join(env.GROK_HOME, "auth.json") : env.MUSE_AUTH_PATH;
   try {
     const stat = lstatSync(file);
-    if (!stat.isFile() || stat.size > 1024 * 1024) return false;
+    if (!stat.isFile() || stat.size > 1024 * 1024) return "login-required";
     const data = JSON.parse(readFileSync(file, "utf8"));
     const entries = provider === "grok" ? Object.values(data) : [data?.providers?.meta];
-    return entries.some(
-      (x) =>
-        x &&
-        [x.key, x.access_token, x.api_key, x.refresh_token].some(
-          (s) => typeof s === "string" && s.trim().length > 0,
-        ),
-    );
+    const set = (s) => typeof s === "string" && !!s.trim();
+    if (
+      entries.some(
+        (x) =>
+          x &&
+          (set(x.access_token) ||
+            set(x.refresh_token) ||
+            (provider === "grok" && set(x.key) && x.expires_at)),
+      )
+    )
+      return "file-present";
+    if (entries.some((x) => x && (set(x.api_key) || set(x.key)))) return "api-login";
+    return "login-required";
   } catch {
-    return false;
+    return "login-required";
   }
 }
 

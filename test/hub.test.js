@@ -274,3 +274,38 @@ test("disabling the only key makes a remaining login usable without opting into 
     ["login"],
   );
 });
+
+test("an inactive key cannot mask a disabled subscription and silently turn on a second API key", (t) => {
+  const h = setup(t);
+  h.add({ provider: "codex", id: "old", mode: "key", keyRef: "HUB_KEY_OLD", enabled: false, priority: 10 });
+  h.add({ provider: "codex", id: "login", priority: 20 });
+  h.add({ provider: "codex", id: "new", mode: "key", keyRef: "HUB_KEY_NEW", priority: 30 });
+  assert.deepEqual(
+    h.candidates("codex", "image").map((a) => a.id),
+    ["login"],
+  );
+  h.update("login", { enabled: false });
+  assert.throws(() => h.candidates("codex", "image"), /explicit route/);
+  h.setRoute({ provider: "codex", purpose: "image", order: ["new"] });
+  assert.equal(h.candidates("codex", "image")[0].id, "new");
+});
+test("key-only login files do not activate key billing on subscription routes", async (t) => {
+  const h = setup(t);
+  const { localAuthStatus } = await import("../src/hub/context.js");
+  const file = path.join(h.state, "auth.json");
+  const env = { MUSE_AUTH_PATH: file, GROK_HOME: h.state };
+  for (const [provider, document] of [
+    ["muse", { providers: { meta: { api_key: "sample" } } }],
+    ["grok", { one: { key: "sample" } }],
+  ]) {
+    fs.writeFileSync(file, JSON.stringify(document));
+    assert.equal(localAuthStatus(env, provider), "api-login");
+  }
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ providers: { meta: { api_key: "sample", access_token: "sample" } } }),
+  );
+  assert.equal(localAuthStatus(env, "muse"), "file-present");
+  fs.writeFileSync(file, JSON.stringify({ one: { key: "sample", refresh_token: "sample" } }));
+  assert.equal(localAuthStatus(env, "grok"), "file-present");
+});
