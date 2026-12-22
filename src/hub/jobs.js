@@ -31,26 +31,27 @@ export function lookupJob(hub,kind,query){
   if(!row)throw Error("No "+kind+" job found");
   return describe(row);
 }
-export function replayJob(hub,kind,key,hash){
+export function replayJob(hub,kind,key,hash,options={}){
   if(!key)return null;
   const row=hub.db.prepare("SELECT * FROM job WHERE claim=?").get(claimKey(kind,key));
   if(!row)return null;
   if(row.fingerprint!==hash)throw Error("This idempotency key belongs to different inputs");
-  if(row.state==="rejected")return null;
+  if(row.state==="rejected" || (kind==="analysis" && row.state==="failed" && options.retryFailed))return null;
+  if(options.account && options.account!==row.accountId)throw Error("Existing job belongs to a different account");
   return {...describe(row),reused:true};
 }
 
 // An insert under BEGIN IMMEDIATE commits before the first possible network
 // side effect. Only an explicit NotSubmitted can release a reservation.
-export async function performJob(kind,key,hash,timeoutMs,execute){
+export async function performJob(kind,key,hash,timeoutMs,execute,options={}){
   const {hub,account}=current();
   const db=hub.db;
   const nonce=randomUUID();
   const previous=hub.transaction(()=>{
-    const replay=replayJob(hub,kind,key,hash);
+    const replay=replayJob(hub,kind,key,hash,options);
     if(replay)return replay;
     const claim=key?claimKey(kind,key):null;
-    if(claim)db.prepare("UPDATE job SET claim=NULL WHERE claim=? AND state='rejected'").run(claim);
+    if(claim)db.prepare("UPDATE job SET claim=NULL WHERE claim=? AND state IN ('rejected','failed')").run(claim);
     db.prepare("INSERT INTO job(nonce,kind,claim,fingerprint,accountId,state,owner,started,deadline) VALUES(?,?,?,?,?,'running',?,?,?)")
       .run(nonce,kind,claim,hash,account.id,process.pid,Date.now(),Date.now()+timeoutMs+120000);
     return null;

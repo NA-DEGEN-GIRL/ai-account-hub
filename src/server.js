@@ -1,3 +1,4 @@
+import { imageSchema,editSchema,generateImage } from "./hub/images.js";
 import { analysisSchema, analyze } from "./hub/analysis.js";
 import { jobQuery,lookupJob } from "./hub/jobs.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
@@ -495,6 +496,17 @@ export function createServer(hub, {http=false}={}) {
   );
 
   if(hub){
+    for(const [name,edit] of [["image_generate",false],["image_edit",true]]){
+      register(name,{
+        title:edit?"Edit an image":"Generate an image",
+        description:(edit?"Edit the first ordered image, using any others as references. ":"Generate one image. ")+
+          "Uses OpenAI Images API or Codex native image generation via the configured accounts. May incur charges. Use a stable idempotencyKey and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
+        inputSchema:edit?editSchema:imageSchema
+      },(args,extra)=>generateImage({...args,signal:extra.signal},edit));
+    }
+    register("image_status",{
+      title:"Look up image job",description:"Read one stored image job by nonce or idempotencyKey. Does not regenerate.",inputSchema:jobQuery
+    },args=>lookupJob(hub,"image",args));
     register("video_understand",{
       title:"Analyze a local video with Codex",
       description:"Analyze an MP4 or WebM through Codex Video Understanding only. Supports summary, query, interval and comparing two clips. Evidence requires completed video_view media calls. Local videos may be uploaded to OpenAI.",

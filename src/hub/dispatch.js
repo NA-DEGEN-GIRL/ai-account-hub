@@ -1,3 +1,5 @@
+import { prepareImage,imageReplay } from "./images.js";
+import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
 import { hasVideoReservation } from "../video-jobs.js";
 import { hasSession, normalizeProvider, resolveSessionName, validateSessionName } from "../core.js";
@@ -20,6 +22,14 @@ export async function dispatch(hub,name,input,extra,handler,http=false){
   const call=()=>handler(args,extra);
   if(direct.has(name))return withHub(hub,call);
   const [provider,purpose]=media[name]||[normalizeProvider(args.provider),"chat"];
+  if(purpose==="image"){
+    const prior=imageReplay(hub,await prepareImage(args,name==="image_edit"),args);
+    if(prior)return prior;
+  }
+  if(purpose==="analysis" && args.idempotencyKey){
+    const prior=await analysisReplay(hub,args);
+    if(prior)return prior;
+  }
   if(purpose==="video" && args.idempotencyKey && await hasVideoReservation(hub.state,args.idempotencyKey)){
     args.replayOnly=true;
     return withHub(hub,call);

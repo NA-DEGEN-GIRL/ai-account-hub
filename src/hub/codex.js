@@ -14,7 +14,7 @@ export async function codexNative({kind,nonce,instructions,images=[],timeoutMs,s
   const cwd=path.join(root,nonce);
   await fs.mkdir(cwd,{mode:0o700});
   const output=path.join(cwd,"answer.txt");
-  const args=["exec","--json","--skip-git-repo-check","--ephemeral","-c","features.multi_agent=false",
+  const args=["exec","--json","--skip-git-repo-check","--ephemeral","-c","features.multi_agent=false","-c","web_search=disabled",
     "--disable","shell_tool","-s","read-only","-m",codexModel(),"--output-last-message",output,
     ...(kind==="analysis"?["--disable","image_generation"]:["--enable","image_generation"]),
     ...images.flatMap(file=>["--image",file]),"-"];
@@ -26,6 +26,7 @@ export async function codexNative({kind,nonce,instructions,images=[],timeoutMs,s
         try{
           const event=JSON.parse(line);
           if(event.type==="turn.failed")protocolError=true;
+          if(event.type==="thread.started")observe(event,event.type);
           if(event.type==="item.completed" || event.type==="item.started")observe(event.item,event.type);
         }catch{/* Non-JSON notices cannot prove an operation. */}
       }});
@@ -37,7 +38,7 @@ export async function codexNative({kind,nonce,instructions,images=[],timeoutMs,s
     const st=await fs.lstat(output);
     if(!st.isFile() || st.size>512000 || st.nlink!==1)throw new MediaError("Missing or invalid Codex answer");
     const answer=(await fs.readFile(output,"utf8")).trim();
-    if(!answer || answer.includes("VIDEO_TOOL_UNAVAILABLE"))throw new MediaError("Codex could not inspect the video");
+    if(!answer || answer==="VIDEO_TOOL_UNAVAILABLE")throw new MediaError("Codex could not inspect the video");
     return answer;
   }catch(e){
     if(e?.details?.notSubmitted)throw new NotSubmitted("Codex could not start");

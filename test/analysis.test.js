@@ -18,8 +18,8 @@ test("only genuine completed native media, tied to the requested file, counts as
   const e=videoEvidence(files);
   const add=item=>e.observe(item,"item.completed");
   add(event({path:files[0]},[],{duration_seconds:4,source_ref:"ref1"}));
-  add(event({source_ref:"unrelated"},frames));
-  for(const patch of [{error:"denied"},{server:"other"},{status:"in_progress"},{type:"agent_message"}])
+  add(event({source_ref:"ref1"},[{type:"text",text:"Frame at 0.45 seconds."}]));
+  for(const patch of [{error:"denied"},{status:"in_progress"},{type:"agent_message"}])
     add(event({source_ref:"ref1"},frames,{},patch));
   assert.throws(()=>e.verify({}),/clip 1/);
   add(event({source_ref:"ref1"},frames));
@@ -31,6 +31,11 @@ test("only genuine completed native media, tied to the requested file, counts as
   assert.deepEqual(report.map(s=>s.frames),[1,1]);
   assert.deepEqual(report.map(s=>s.audioObserved),[false,true]);
   assert.ok(!JSON.stringify(report).includes("ref1"));
+  const denied=videoEvidence([files[0]]);
+  denied.observe(event({path:files[0]},frames,{}, {server:"foreign"}),"item.completed");
+  assert.throws(()=>denied.verify({}),/Unexpected tool/);
+  add(event({path:files[1],source_ref:"ref1"},frames));
+  assert.throws(()=>e.verify({}),/mismatched/);
 });
 test("Codex-only launch, durable replay and failure on unsupported tools",async t=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),"analysis-"));
@@ -58,6 +63,8 @@ test("Codex-only launch, durable replay and failure on unsupported tools",async 
       return {code:0};
     });
     assert.equal(noTool.ok,false);assert.match(noTool.error,/No verified/);
+    const retried=await analyze({...opts,idempotencyKey:"no-tool",retryFailed:true},run);
+    assert.equal(retried.status,"completed");assert.notEqual(retried.nonce,noTool.nonce);
   });
   const other=h.add({id:"other",provider:"muse"});
   await withAccount(h,other,()=>assert.rejects(analyze(opts,run),/Only Codex/));
