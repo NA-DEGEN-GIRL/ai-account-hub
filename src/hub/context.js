@@ -18,7 +18,7 @@ export const keyNames = {
   muse: "META_API_KEY",
 };
 
-export function environment(hub, a, source = process.env) {
+export function environment(hub, a, source = process.env, { localOnly = false } = {}) {
   const isolated = a.mode !== "system";
   const home = isolated ? privateDir(path.join(hub.profiles, a.id)) : homedir();
   const env = Object.fromEntries(Object.entries(source).filter(([k, v]) => safe.test(k) && v !== undefined));
@@ -82,7 +82,7 @@ export function environment(hub, a, source = process.env) {
       env.MUSE_AUTH_PATH = path.join(env.XDG_CONFIG_HOME, "muse", "auth.json");
       break;
   }
-  if (a.mode === "key") {
+  if (a.mode === "key" && !localOnly) {
     const value = source[a.keyRef];
     if (!value?.trim()) throw Error("Missing API key reference");
     env[keyNames[a.provider]] = value.trim();
@@ -109,6 +109,6 @@ export function hasLocalAuth(env, provider) {
   }
 }
 
-export function withAccount(hub, a, fn) {
-  return active.run({ hub, account: a, env: environment(hub, a) }, fn);
+export function withAccount(hub, a, fn, options) {
+  return active.run({ hub, account: a, env: environment(hub, a, process.env, options) }, fn);
 }

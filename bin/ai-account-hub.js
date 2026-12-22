@@ -105,6 +105,7 @@ async function start() {
         const stop = async () => {
           if (h.draining) return;
           h.draining = true;
+          h.stopping.abort();
           clearInterval(control);
           clearInterval(retention);
           const closed = new Promise((resolve) => server.close(resolve));
@@ -135,7 +136,16 @@ async function start() {
       }
       case "call": {
         const { invoke, jsonInput } = await import("../src/hub/invoke.js");
-        print(await invoke(h, first, await jsonInput()));
+        const interrupt = () => {
+          terminateChildren();
+          process.exit(130);
+        };
+        for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, interrupt);
+        try {
+          print(await invoke(h, first, await jsonInput()));
+        } finally {
+          for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(sig, interrupt);
+        }
         break;
       }
       case "mcp":

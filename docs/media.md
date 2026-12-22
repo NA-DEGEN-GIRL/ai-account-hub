@@ -1,0 +1,106 @@
+# 영상 분석과 이미지 도구
+
+관리 서버는 기존 라우터 도구 17개와 계정·미디어 도구 6개를 제공합니다. MCP의 `tools/list`가 실제 설치본의 입력 스키마입니다. 서버가 실행 중인 컴퓨터의 로컬 경로를 사용합니다. 영상과 이미지를 해당 공급자에게 전송할 수 있으므로, 외부 반출을 허용한 파일만 사용합니다.
+
+## MCP 연결
+
+stdio를 지원하는 클라이언트에서는 아래처럼 설정합니다. 각 클라이언트의 설정 형식에 맞추고 실제 설치 경로를 씁니다. Ubuntu에서는 `args`의 첫 경로를 서버의 절대 경로로 바꾸세요. `~`가 자동 확장된다고 가정하지 마세요.
+
+```json
+{
+  "mcpServers": {
+    "account-hub": {
+      "command": "node",
+      "args": ["D:/projects/ai-account-hub/bin/ai-account-hub.js", "mcp"]
+    }
+  }
+}
+```
+
+Streamable HTTP를 쓰려면 Windows에는 `http://127.0.0.1:4765/mcp`, Ubuntu 사용자 서비스에는 `http://127.0.0.1:4766/mcp`를 설정합니다. 클라이언트의 비밀 저장소에서 `Authorization: Bearer <MCP_KEY>` 헤더를 주입합니다. 이 값은 `node bin/ai-account-hub.js token mcp`로 해당 호스트에서만 확인하세요. POST 기반의 무상태 연결이며 동영상이나 이미지 작업은 수 분이 걸릴 수 있습니다. 도구 호출 제한 시간을 생성 제한보다 길게 설정합니다. 키가 다른 두 서버를 연결할 때는 서버 이름을 달리 지정하세요.
+
+MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-account-hub.js call TOOL`로 같은 입력 스키마를 시험합니다. Linux는 `node bin/ai-account-hub.js call hub_accounts < args.json`, PowerShell 7은 `Get-Content -Raw -Encoding utf8 args.json | node bin/ai-account-hub.js call hub_accounts`처럼 사용합니다. `hub_accounts`의 입력은 `{}`입니다. CLI 단건 호출은 응답의 JSON 부분만 출력합니다.
+
+## Codex Video Understanding
+
+`video_understand`는 선택한 계정에서 [Codex CLI](https://developers.openai.com/codex/cli/)의 `codex exec --json`을 실행합니다. 모델이 Codex의 Video Understanding 플러그인을 통해 `video_understanding.video_view`를 사용합니다. 외부 하네스는 `video_understand`가 반환한 답변과 프레임 증거를 읽습니다. 별도 영상 분석 모델을 선택할 필요가 없습니다.
+
+ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 계정에 플러그인이 없다면 해당 컴퓨터의 터미널에서 `node bin/ai-account-hub.js enable-video codex-local`로 설치를 시도합니다. 마켓플레이스나 조직 정책에 따라 설치가 제한될 수 있습니다. 모델 기본값은 `gpt-6.3-astra`이며 서비스의 `AI_HUB_CODEX_MODEL`로 바꿀 수 있습니다. 일반 OpenAI API 키는 분석 계정으로 선택되지 않습니다.
+
+| mode | 입력 | 용도 |
+| --- | --- | --- |
+| `summary` | `videoPath` | 한 영상의 개요와 주요 장면 |
+| `query` | `videoPath`, `question` | 구체적인 질문 또는 특정 장면 탐색 |
+| `interval` | `videoPath`, `startSeconds`, `endSeconds` | 원본 기준 절대 시간 구간 분석 |
+| `compare` | `videoPath`, `comparePath` | 서로 다른 두 파일의 내용이나 연결부 비교 |
+
+```json
+{
+  "videoPath": "/srv/approved/shot-a.mp4",
+  "mode": "interval",
+  "startSeconds": 1.5,
+  "endSeconds": 2.5,
+  "question": "화면의 색이 전환되는 시점을 알려줘.",
+  "audio": false,
+  "idempotencyKey": "demo-transition-01"
+}
+```
+
+입력은 절대 경로의 MP4 또는 WebM입니다. `/srv/approved`는 관리자가 `AI_HUB_WORKSPACES`에 허용했다는 예시입니다. Windows에서는 `D:/approved/shot-a.mp4`처럼 표기할 수 있습니다. URL을 자동 다운로드하지 않습니다. 기본 제한은 10분, 최대 60분입니다.
+
+`answer`가 모델의 답변입니다. `clips`에는 파일별로 관찰한 프레임 수, 페이지 수, 방문 시각, 오디오 유무가 들어갑니다. 네이티브 도구 호출에서 파일 식별자, 페이지 및 실제 이미지가 연결되는지 검사합니다. 구간 분석은 지정한 범위 안의 프레임이 확인되어야 하고, 비교는 양쪽 파일에 모두 프레임이 있어야 합니다. `audio:true`를 요청해도 `audioObserved:false`이면 소리 관련 근거가 부족합니다. `timestamps`는 앞쪽 최대 40개를 보여 줍니다. 관찰하지 않은 프레임까지 정확한 시각을 보장하지 않습니다.
+
+## 이미지 생성과 편집
+
+`image_generate`와 `image_edit`는 OpenAI [Images API](https://developers.openai.com/api/docs/guides/image-generation) 또는 Codex 로그인 계정의 내장 이미지 생성 도구를 사용합니다. 계정 순서를 명시하는 방법은 [설치와 운영](operations.md)에 있습니다. 유료 호출이므로 작업마다 안정적인 `idempotencyKey`가 필요합니다.
+
+```json
+{
+  "prompt": "흰 배경에 청록색 도자기 잔 하나를 부드러운 창가 조명으로 촬영한 제품 사진",
+  "idempotencyKey": "ceramic-product-01",
+  "size": "1024x1024",
+  "quality": "low",
+  "format": "png",
+  "includeImage": true
+}
+```
+
+편집은 첫 번째 이미지를 대상으로 하고 나머지는 순서대로 참고합니다.
+
+```json
+{
+  "images": ["/srv/approved/cup.png"],
+  "prompt": "잔의 표면만 주황색으로 바꾸고 구도, 그림자, 손잡이와 배경은 유지해 주세요.",
+  "idempotencyKey": "ceramic-edit-01",
+  "includeImage": true
+}
+```
+
+- PNG, JPEG, WebP를 1~16개 입력할 수 있습니다. 파일당 최대 32 MiB, 전체 80 MiB입니다. 기본 제한은 15분이고 최대 60분입니다.
+- `size`는 `auto`, `1024x1024`, `1536x1024`, `1024x1536`입니다. `quality`는 `auto`, `low`, `medium`, `high`입니다.
+- API 기본 모델은 `gpt-image-2.6-flare`입니다. 모델을 명시하거나 출력 형식을 JPEG 또는 WebP로 정하면 API 계정이 필요합니다. 로그인 계정과의 폴백을 허용하려면 `model`을 생략하고 PNG를 사용합니다.
+- Codex 로그인 방식의 크기와 품질은 생성 지시입니다. `width`, `height`, `format`, `bytes`와 `sha256`은 실제 결과 기준입니다. `requestedSize`, `warning`도 확인하세요. 원본의 크기를 강제로 변환하지 않습니다.
+- 기본 응답은 호스트의 `imagePath`와 메타데이터입니다. `includeImage:true`는 읽기 검증을 통과한 이미지를 MCP 이미지 콘텐츠로 함께 반환합니다. 클라이언트의 첨부 크기 제한에 유의하세요.
+
+## 재조회와 중복 방지
+
+| 작업 | 조회 도구 |
+| --- | --- |
+| 영상 분석 | `analysis_status` |
+| 이미지 생성·편집 | `image_status` |
+| Muse·Grok 영상 생성 | `llm_video_status` |
+
+```json
+{"idempotencyKey":"ceramic-product-01"}
+```
+
+`nonce`와 `idempotencyKey` 중 하나만 지정합니다. 생성에 사용한 호스트와 같은 관리 폴더에서 조회해야 합니다. 두 컴퓨터가 서로의 키를 공유하지 않으므로 호스트를 바꿔서 재시도하지 마세요. `image_status`에도 `includeImage:true`를 지정할 수 있습니다. 긴 작업 중 연결이 끊어지면 조회 도구를 먼저 사용하세요.
+
+- `completed`면 저장된 결과를 사용합니다. 파일이 사라졌거나 바뀌어 무결성을 확인할 수 없으면 이미지 조회가 `unknown`으로 돌아올 수 있습니다.
+- `running`이면 같은 작업을 계속 확인합니다. `unknown`이면 결과가 남아 있는지 확인합니다. 다른 키로 다시 제출하면 중복 과금될 수 있습니다. 공급자의 작업 내역도 확인하세요.
+- 분석만 `retryFailed:true`로 실패 또는 중단된 작업을 같은 입력과 키로 다시 실행할 수 있습니다. 분석을 다시 실행하면 해당 계정 사용량이 발생할 수 있습니다.
+- Muse의 `submission.verified`는 실제 네이티브 도구 인수를 확인했다는 의미입니다. `matchesRequest`는 이미지 순서와 이전 영상 참조를 비교합니다. 지시가 문장 단위로 유지됐는지는 `submission.prompt`에서 확인합니다. 영상이 실제로 같은 구도와 시각을 재현했는지는 별도로 확인하세요.
+
+## 하네스에서 스킬 사용
+
+[영상 분석 스킬](../skills/hub-video-understanding/SKILL.md)과 [이미지 스킬](../skills/hub-imagegen/SKILL.md)은 각 도구의 선택, 재조회와 결과 해석을 안내합니다. 대상 하네스의 스킬 폴더에 원하는 디렉터리를 등록하고 MCP를 연결합니다. 계정 선택과 재시도 정책은 서버가 관리합니다. 스킬 안에는 키가 필요하지 않습니다. 기존 개인 스킬을 덮어쓰거나 아직 개발 중인 클라이언트 구성을 바꾸지 않습니다.

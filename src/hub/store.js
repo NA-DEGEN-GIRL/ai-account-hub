@@ -75,6 +75,7 @@ export class Hub {
     this.home = privateDir(ensureHome(home));
     this.activeRequests = new Set();
     this.draining = false;
+    this.stopping = new AbortController();
     this.state = privateDir(path.join(this.home, "state"));
     this.profiles = privateDir(path.join(this.home, "profiles"));
     this.exchange = privateDir(path.join(this.home, "exchange"));
@@ -166,8 +167,14 @@ export class Hub {
     const compatible = selected.filter((a) => a.provider === provider && supports(a, purpose));
     let ready = compatible.filter((a) => a.enabled);
     // Mixed API/subscription billing is opt-in via an explicit purpose route.
-    if (!account && !route && ready.length)
-      ready = ready.filter((a) => (a.mode === "key") === (compatible[0].mode === "key"));
+    if (!account && !route && ready.length) {
+      // Do not activate API billing merely by disabling a subscription.
+      // A disabled key, however, should not block remaining login profiles.
+      const useApi = compatible[0].mode === "key" && ready[0].mode === "key";
+      ready = ready.filter((a) => (a.mode === "key") === useApi);
+      if (!ready.length)
+        throw Error("No enabled login account. Select an explicit route to allow API billing.");
+    }
     if (!ready.length) throw Error("No enabled, compatible account for " + provider + "/" + purpose);
     return ready;
   }

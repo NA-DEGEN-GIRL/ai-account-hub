@@ -264,3 +264,13 @@ test("waiting behind a normal probe preserves the explicitly preferred billing r
     release();
   }
 });
+
+test("disabling the only key makes a remaining login usable without opting into paid API fallback", (t) => {
+  const h = setup(t);
+  h.add({ id: "api", provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST_X", priority: 1, enabled: false });
+  h.add({ id: "login", provider: "codex", priority: 2 });
+  assert.deepEqual(
+    h.candidates("codex", "image").map((a) => a.id),
+    ["login"],
+  );
+});

@@ -35,6 +35,7 @@ function mockNative(thread = "12345678-1234-1234-1234-123456789abc") {
   return async (cmd, args, opts) => {
     assert.equal(cmd, "codex");
     assert.ok(args.includes("image_generation"));
+    assert.ok(args.includes('cli_auth_credentials_store="file"'));
     opts.onStdoutLine(JSON.stringify({ type: "thread.started", thread_id: thread }));
     const dir = path.join(current().env.CODEX_HOME, "generated_images", thread);
     await fs.mkdir(dir, { recursive: true });

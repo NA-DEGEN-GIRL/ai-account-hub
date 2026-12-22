@@ -102,7 +102,7 @@ export async function generateMuseVideo(options = {}, ask = headlessAsk) {
   if (previous?.id) settings.previousId = previous.id;
   const sessionId = randomUUID();
   const job = await beginVideo(
-    { ...options, previous_video: previous },
+    { ...options, previous_video: previous, nativeMuse: ask === headlessAsk },
     "muse",
     settings,
     references,

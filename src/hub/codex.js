@@ -33,6 +33,7 @@ export async function codexNative({
     "--ephemeral",
     "-c",
     "features.multi_agent=false",
+    ...(account.mode === "profile" ? ["-c", 'cli_auth_credentials_store="file"'] : []),
     "-c",
     "web_search=disabled",
     "--disable",

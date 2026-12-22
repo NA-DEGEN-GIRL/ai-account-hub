@@ -37,8 +37,8 @@ function keyPath(stateDir, key) {
   return path.join(stateDir, "video-jobs", digest(key.trim()) + ".key");
 }
 
-export async function hasVideoReservation(stateDir, key) {
-  return !!(await readJson(keyPath(stateDir, key)));
+export async function videoReservation(stateDir, key) {
+  return readJson(keyPath(stateDir, key));
 }
 
 function jobPath(stateDir, nonce) {
@@ -60,12 +60,18 @@ export async function beginVideo(options, provider, settings, references, sessio
       hashOnly: true,
       ...(provider === "grok" ? { minSide: 1 } : {}),
     });
-    const previous = key && (await readJson(key));
+    const previous =
+      typeof options.replayOnly === "object" ? options.replayOnly : key && (await readJson(key));
     if (!previous || previous.fingerprint !== digest(JSON.stringify({ provider, settings, hashes })))
       throw new LlmRouterError("Video replay key changed or is bound to a different video request.", {
         code: "IDEMPOTENCY_CONFLICT",
       });
-    return { reused: { ...(await videoStatus({ stateDir, nonce: previous.nonce })), reused: true } };
+    return {
+      reused: {
+        ...(await videoStatus({ stateDir, nonce: previous.nonce, account: options.account })),
+        reused: true,
+      },
+    };
   }
   const cwd = await createVideoWorkspace(stateDir, nonce);
   const { filenames, hashes } = await stageReferences(
@@ -108,6 +114,7 @@ export async function beginVideo(options, provider, settings, references, sessio
       : {}),
     ...(provider === "muse"
       ? {
+          nativeMuse: options.nativeMuse !== false,
           submission: {
             verified: false,
             source: null,
@@ -140,7 +147,12 @@ export async function beginVideo(options, provider, settings, references, sessio
             retryable: false,
           });
         }
-        return { reused: { ...(await videoStatus({ stateDir, nonce: previous.nonce })), reused: true } };
+        return {
+          reused: {
+            ...(await videoStatus({ stateDir, nonce: previous.nonce, account: options.account })),
+            reused: true,
+          },
+        };
       }
     }
     prepared = true;
@@ -243,7 +255,7 @@ function describe(record) {
   };
 }
 
-export async function videoStatus(options = {}) {
+export async function videoStatus(options = {}, recoverSubmission = captureMuseSubmission) {
   if ((options.nonce === undefined) === (options.idempotencyKey === undefined)) {
     throw new LlmRouterError("Supply exactly one of nonce or idempotencyKey");
   }
@@ -261,29 +273,32 @@ export async function videoStatus(options = {}) {
   ) {
     throw new LlmRouterError("No video job record in this stateDir", { code: "VIDEO_NOT_FOUND", nonce });
   }
+  if (options.account && options.account !== record.accountId)
+    throw new LlmRouterError("Existing video job belongs to a different account", {
+      code: "ACCOUNT_MISMATCH",
+    });
   if (record.provider === "muse") await mergeReceipt(filename, record);
   const status = liveStatus(record);
   if (status === "running" || status === "failed_not_submitted") return describe(record);
   await mergeReceipt(filename, record);
   const file = await recoverFile(record).catch(() => null);
   if (
-    file &&
     record.provider === "muse" &&
     !record.submission?.verified &&
     record.sessionId &&
-    current()?.hub &&
-    record.accountId
+    record.nativeMuse !== false
   ) {
-    const hub = current().hub;
-    const account = hub.get(record.accountId);
-    if (account.provider === "muse" && account.enabled) {
-      try {
-        await withAccount(hub, account, () =>
-          captureMuseSubmission({ record, filename, filenames: record.filenames, expected: record.expected }),
-        );
-      } catch {
-        /* An offline export cannot prevent recovery of a validated file. */
+    const hub = current()?.hub;
+    const recover = () =>
+      recoverSubmission({ record, filename, filenames: record.filenames || [], expected: record.expected });
+    try {
+      if (!hub && !record.accountId) await recover();
+      if (hub && record.accountId) {
+        const account = hub.get(record.accountId);
+        if (account.provider === "muse") await withAccount(hub, account, recover, { localOnly: true });
       }
+    } catch {
+      /* A local export cannot prevent recovery of an otherwise valid file. */
     }
   }
   if (file) {

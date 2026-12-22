@@ -137,6 +137,12 @@ test("managed paid video replay requires no enabled account and does not submit 
     generateMuseVideo(args, () => assert.fail()),
   );
   assert.equal(replay.accountId, "m1");
+  await assert.rejects(
+    dispatch(h, "llm_muse_video", { ...options, account: "m2" }, {}, (args) =>
+      generateMuseVideo(args, () => assert.fail()),
+    ),
+    /different account/,
+  );
   assert.equal(replay.reused, true);
   assert.equal(replay.status, "unknown");
   assert.equal(calls, 1);
@@ -211,4 +217,38 @@ test("unapproved HTTP paths give the same error for missing and existing files",
   };
   assert.match(error(path.join(h.home, "hub.sqlite")), /permitted workspaces/);
   assert.equal(error(path.join(h.home, "hub.sqlite")), error(path.join(h.home, "missing.file")));
+});
+
+test("a removed API key cannot wedge a pinned session's local cleanup", async (t) => {
+  const h = await setup(t);
+  const a = h.add({
+    id: "expired",
+    provider: "claude",
+    mode: "key",
+    keyRef: "HUB_KEY_MISSING_TEST",
+    enabled: false,
+  });
+  pin(h, "claude", "old", a.id);
+  await dispatch(h, "llm_tmux_kill", { provider: "claude", sessionName: "old" }, {}, () => {
+    assert.equal(current().env.ANTHROPIC_API_KEY, undefined);
+    assert.equal(current().account.id, a.id);
+    return { killed: true };
+  });
+  assert.equal(pinned(h, "claude", "old"), undefined);
+});
+test("non-generating HTTP work receives the service shutdown signal", async (t) => {
+  const h = await setup(t);
+  const waiting = dispatch(
+    h,
+    "hub_accounts",
+    {},
+    {},
+    (_, extra) =>
+      new Promise((resolve) => {
+        extra.signal.addEventListener("abort", () => resolve({ cancelled: true }), { once: true });
+      }),
+    true,
+  );
+  h.stopping.abort();
+  assert.deepEqual(await waiting, { cancelled: true });
 });

@@ -2,6 +2,13 @@
 
 Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI 계정을 관리하는 로컬 앱입니다. Node.js 22.13 이상과 사용할 공급자의 CLI가 필요합니다. 저장소에는 관리자 화면, 계정 CLI, stdio 및 Streamable HTTP MCP 서버가 함께 들어 있습니다. 이전 계정 관리 프로그램이나 별도 라우터 프로세스에 의존하지 않습니다.
 
+| 바로가기 | 내용 |
+| --- | --- |
+| [설치와 운영](docs/operations.md) | Windows 실행, Ubuntu 사용자 서비스, SSH, 프로필과 API 키 |
+| [영상 분석과 이미지 도구](docs/media.md) | MCP 연결 예시, 영상 4가지 분석 방식, 이미지 생성·편집과 복구 |
+| [기존 라우터](docs/router.md) | 호환 도구 17개, tmux, headless, Grok·Muse·X 검색 |
+| [검증 기록](docs/verification.md) | 두 OS의 테스트, 실제 과금 요청, 독립 코드 검토와 제한 |
+
 ## 빠른 시작
 
 ```shell
@@ -9,7 +16,7 @@ npm ci --ignore-scripts
 node bin/ai-account-hub.js init --adopt
 node bin/ai-account-hub.js probe
 node bin/ai-account-hub.js token admin
-node bin/ai-account-hub.js web
+node bin/ai-account-hub.js serve
 ```
 
 [로컬 관리 화면](http://127.0.0.1:4765)에서 관리 키를 입력합니다. 키는 브라우저 탭의 세션 저장소에만 보관하며 **잠금**으로 지울 수 있습니다. `--adopt`는 현재 OS 사용자의 표준 CLI 로그인 경로를 공급자당 하나씩 등록합니다. 별도 프로필에서 실행 중인 셸의 CODEX_HOME 등은 상속하지 않습니다. 각 CLI가 자체 인증 파일을 관리합니다. 로그인 문제가 생기면 해당 ID로 로그인한 뒤 다시 검사합니다.
@@ -36,11 +43,17 @@ node bin/ai-account-hub.js status
 
 ## MCP
 
-`node bin/ai-account-hub.js mcp`를 stdio 서버로 지정합니다. `node bin/ai-account-hub.js serve`는 관리 웹과 `http://127.0.0.1:4765/mcp`를 함께 제공합니다. HTTP MCP는 `token mcp`에서 얻은 별도 Bearer 키를 씁니다. Ubuntu에서 외부로 공개하지 않고 `ssh -N -L 4765:127.0.0.1:4765 ubuntu-server`처럼 같은 포트로 연결할 수 있습니다. 로컬에서 이미 4765를 사용한다면 원격 서버와 터널 양쪽에 다른 동일 포트를 선택하세요.
+`node bin/ai-account-hub.js mcp`를 stdio 서버로 지정합니다. `node bin/ai-account-hub.js serve`는 관리 웹과 `http://127.0.0.1:4765/mcp`를 함께 제공합니다. HTTP MCP는 `token mcp`에서 얻은 별도 Bearer 키를 씁니다. Ubuntu에서 외부로 공개하지 않고 `ssh -N -L 127.0.0.1:4766:127.0.0.1:4766 ubuntu-server`로 연결할 수 있습니다. Ubuntu용 설치 스크립트는 기본 4766 포트를 사용합니다.
 
 로컬 파일은 계정 저장소의 `exchange` 폴더나 운영자가 `AI_HUB_WORKSPACES`에 설정한 경로에서 읽습니다. Windows는 세미콜론, Linux는 콜론으로 여러 루트를 구분합니다. stdio는 현재 작업 디렉터리도 포함합니다. HTTP에서 임의 명령과 작업 폴더 신뢰 승인은 허용되지 않습니다. 관리형 서버는 하나의 상태 경로를 사용합니다. 신뢰된 stdio에서만 `AI_HUB_ALLOW_COMMANDS=1`로 사용자 지정 tmux 실행 명령을 허용할 수 있습니다.
 
 `hub_accounts`는 계정 ID와 경로를 조회합니다. [기존 17개 도구와 인수](docs/router.md)의 사용 예시도 참고하세요. 해당 문서에서 기존 실행 파일과 기본 권한을 설명하는 부분은 호환 모드 전용입니다. 관리형 서버는 공급자별 제한된 실행 모드를 사용합니다. `node bin/ai-account-hub.js call TOOL`에 표준 입력으로 JSON 객체 하나를 전달하면 실제 MCP와 같은 스키마로 단건 호출합니다.
+
+## 영상 분석과 이미지 생성
+
+`video_understand`는 계정별 Codex Video Understanding의 실제 `video_view` 호출과 프레임을 확인합니다. `summary`, `query`, `interval`, `compare`를 지원합니다. `analysis_status`는 분석을 반복하지 않고 저장한 결과를 조회합니다.
+
+`image_generate`, `image_edit`, `image_status`는 OpenAI Images API 및 Codex 로그인 기반 생성·편집, 파일 검증과 중복 방지를 제공합니다. API 계정과 로그인 계정 사이의 순서는 `route codex image`로 명시합니다. [하네스용 스킬 두 개](skills)와 [MCP 예시](docs/media.md)를 제공합니다.
 
 ## Muse Code
 

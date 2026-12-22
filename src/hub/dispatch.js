@@ -2,7 +2,7 @@ import path from "node:path";
 import { prepareImage, imageReplay, imageStatus } from "./images.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
-import { hasVideoReservation } from "../video-jobs.js";
+import { videoReservation } from "../video-jobs.js";
 import { hasSession, normalizeProvider, resolveSessionName, validateSessionName } from "../core.js";
 import { withAccount, withHub } from "./context.js";
 import { route } from "./accounts.js";
@@ -38,7 +38,12 @@ export function managedSchema(name, spec) {
 }
 export async function dispatch(hub, name, input, extra, handler, http = false) {
   if (hub.draining) throw Error("Service is stopping. No request submitted.");
-  const request = dispatchRequest(hub, name, input, extra, handler, http);
+  const paid = ["image_generate", "image_edit", "llm_muse_video", "llm_grok_video"].includes(name);
+  if (http && !paid) {
+    const signals = [hub.stopping.signal, extra?.signal].filter(Boolean);
+    extra = { ...extra, signal: AbortSignal.any(signals) };
+  }
+  const request = dispatchRequest(hub, name, input, extra, handler, http, paid);
   if (!http) return request;
   hub.activeRequests.add(request);
   try {
@@ -47,14 +52,13 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     hub.activeRequests.delete(request);
   }
 }
-async function dispatchRequest(hub, name, input, extra, handler, http) {
+async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   const args = scopedInput(hub, input, http);
   if (
     name === "video_understand" &&
     [input.videoPath, input.comparePath].some((file) => file && !path.isAbsolute(file))
   )
     throw Error("Provide an absolute video path on the MCP host");
-  const paid = ["image_generate", "image_edit", "llm_muse_video", "llm_grok_video"].includes(name);
   const call = () =>
     handler(
       args,
@@ -80,13 +84,14 @@ async function dispatchRequest(hub, name, input, extra, handler, http) {
     const prior = await analysisReplay(hub, args);
     if (prior) return prior;
   }
-  if (
-    purpose === "video" &&
-    args.idempotencyKey &&
-    (await hasVideoReservation(hub.state, args.idempotencyKey))
-  ) {
-    args.replayOnly = true;
-    return withHub(hub, call);
+  if (purpose === "video" && args.idempotencyKey) {
+    const reservation = await videoReservation(hub.state, args.idempotencyKey);
+    if (reservation) {
+      args.replayOnly = reservation;
+      const previous = await withHub(hub, call);
+      if (previous.status !== "failed_not_submitted") return previous;
+      delete args.replayOnly;
+    }
   }
   const signal = extra?.signal;
   async function invoke(account, session) {
@@ -112,7 +117,9 @@ async function dispatchRequest(hub, name, input, extra, handler, http) {
       // accounts, and only after querying the former account's own socket.
       let alive = true;
       try {
-        alive = await withAccount(hub, hub.get(bound), () => hasSession({ ...args, strict: true }));
+        alive = await withAccount(hub, hub.get(bound), () => hasSession({ ...args, strict: true }), {
+          localOnly: true,
+        });
       } catch {}
       if (alive === false) {
         unpin(hub, provider, session, bound);
@@ -136,12 +143,20 @@ async function dispatchRequest(hub, name, input, extra, handler, http) {
     if (a.provider !== provider) throw Error("Wrong account provider");
     if (!a.enabled && name !== "llm_tmux_kill") throw Error("Account is disabled");
     const inspect = () =>
-      withAccount(hub, a, async () => {
-        const body = await call();
-        if (name === "llm_tmux_kill" && (body.killed || (await hasSession(args).catch(() => true)) === false))
-          unpin(hub, provider, session, id);
-        return { ...body, accountId: id };
-      });
+      withAccount(
+        hub,
+        a,
+        async () => {
+          const body = await call();
+          if (
+            name === "llm_tmux_kill" &&
+            (body.killed || (await hasSession(args).catch(() => true)) === false)
+          )
+            unpin(hub, provider, session, id);
+          return { ...body, accountId: id };
+        },
+        { localOnly: true },
+      );
     return inspect();
   };
   return ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask", "llm_tmux_kill"].includes(name)

@@ -132,3 +132,26 @@ test("Muse preserves keyframe directions, stages continuation and never accepts 
     generateMuseVideo({ ...options, previous_video: { path: source, id: "both" } }, () => assert.fail()),
   );
 });
+
+test("a late native receipt restores submission evidence even without the MP4", async (t) => {
+  const stateDir = await tempDir(t, "hub-late-receipt-");
+  const job = await beginVideo(
+    { stateDir, idempotencyKey: "late-proof" },
+    "muse",
+    { prompt: "submitted" },
+    [],
+    "owned",
+  );
+  await assert.rejects(finishVideo(job, {}, Error("interrupted before export")));
+  const query = { stateDir, idempotencyKey: "late-proof" };
+  const first = await videoStatus(query, (j) =>
+    captureMuseSubmission(j, async (cmd, args) => {
+      assert.equal(cmd, "muse");
+      await fs.writeFile(args.at(-1), JSON.stringify(sample("owned")));
+    }),
+  );
+  assert.equal(first.status, "unknown");
+  assert.equal(first.submission.verified, true);
+  const second = await videoStatus(query, () => assert.fail("receipt should be durable"));
+  assert.equal(second.submission.prompt, "Final tool prompt");
+});

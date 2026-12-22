@@ -24,7 +24,9 @@ export const analysisSchema = {
   retryFailed: z
     .boolean()
     .default(false)
-    .describe("Explicitly retry a failed analysis under the same key. Completed jobs are never repeated."),
+    .describe(
+      "Explicitly retry a failed or interrupted analysis under the same key. Completed jobs are never repeated.",
+    ),
   idempotencyKey: requestKey.optional(),
   timeoutMs: z.number().int().min(1000).max(3600000).default(600000),
 };
