@@ -5,12 +5,13 @@ import { refreshLimits } from "../src/hub/limits.js";
 import { installVideo } from "../src/hub/plugins.js";
 import { parseArgs } from "node:util";
 import { Hub } from "../src/hub/store.js";
-import { probe, adopt, login } from "../src/hub/accounts.js";
+import { probe, adopt } from "../src/hub/accounts.js";
+import { changeLogin } from "../src/hub/auth.js";
 import { listen, serviceToken } from "../src/hub/web.js";
 import { terminateChildren } from "../src/process.js";
 
 const usage =
-  "ai-account-hub [--home DIR] init [--adopt] | accounts | add PROVIDER ID [--system | --key-ref HUB_KEY_NAME] [--priority N] | login ID [--device] | probe [ID] | limits ID | enable-video ID | enable ID | disable ID | priority ID N | route PROVIDER PURPOSE [ID ...] | status | web [--port 4765] | token [admin|mcp] | call TOOL < input.json | mcp | serve";
+  "ai-account-hub [--home DIR] init [--adopt] | accounts | add PROVIDER ID [--system | --key-ref HUB_KEY_NAME] [--priority N] | login ID [--device] | relogin ID [--device] | logout ID | probe [ID] | limits ID | enable-video ID | enable ID | disable ID | priority ID N | route PROVIDER PURPOSE [ID ...] | status | web [--port 4765] | token [admin|mcp] | call TOOL < input.json | mcp | serve";
 const print = (data) => console.log(JSON.stringify(data, null, 2));
 async function start() {
   const {
@@ -77,8 +78,12 @@ async function start() {
         print(await installVideo(h, h.get(first)));
         break;
       case "login":
-        await login(h, h.get(first), v.device);
-        print({ id: first, status: await probe(h, h.get(first)) });
+      case "relogin":
+      case "logout":
+        print({
+          id: first,
+          status: await changeLogin(h, h.get(first), cmd, { interactive: true, device: v.device }),
+        });
         break;
       case "probe":
         print(

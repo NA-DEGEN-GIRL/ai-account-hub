@@ -1,6 +1,7 @@
 import { hasVideoPlugin } from "./plugins.js";
 import { exhausted, probeRoutingLimits } from "./limits.js";
-import { BusyError, serialized } from "./locks.js";
+import { acquire, BusyError, serialized } from "./locks.js";
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { childEnv, findExecutable, resolveSpawn, runCommand } from "../process.js";
 import { PROVIDERS } from "../providers.js";
@@ -31,7 +32,7 @@ export function adopt(hub) {
 export function probe(hub, a, purpose = "chat", signal) {
   return serialized(hub, "probe:" + a.id, signal, () => probeUnderLock(hub, a, purpose, signal));
 }
-async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = false) {
+export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = false) {
   let status;
   try {
     status = await withAccount(hub, a, async () => {
@@ -118,70 +119,82 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
       reasons.push(candidate.id + "=cooldown");
       continue;
     }
-    let status;
-    try {
-      status = await serialized(
-        hub,
-        "probe:" + candidate.id,
-        signal,
-        () =>
-          check === probe
-            ? probeUnderLock(hub, candidate, purpose, signal, !account && candidates.length > 1)
-            : check(hub, candidate, purpose, signal),
-        90000,
-      );
-    } catch (e) {
-      if (!(e instanceof BusyError)) throw e;
-      status = "busy";
-    }
-    const a = hub.get(candidate.id);
-    if (!a.enabled || !usable(status)) {
-      hub.event(a.id, purpose, "skipped");
-      reasons.push(a.id + "=" + (a.enabled ? status : "disabled"));
+    const releaseUse = acquire(hub, "use:" + candidate.id + ":" + randomUUID(), {
+      excludes: "auth:" + candidate.id,
+    });
+    if (!releaseUse) {
+      hub.event(candidate.id, purpose, "skipped");
+      reasons.push(candidate.id + "=signing-in");
       continue;
     }
-    signal?.throwIfAborted();
-    const at = Date.now();
-    let result,
-      entered = false;
     try {
-      const call = () => {
-        entered = true;
-        if (!hub.get(a.id).enabled) throw new NotSubmitted("Disabled");
-        if (!account && hub.cooling(a.id)) throw new NotSubmitted("Cooldown");
-        return withAccount(hub, a, () => execute(a));
-      };
-      result = ["chat", "search"].includes(purpose)
-        ? await call()
-        : await serialized(hub, "media:" + a.id, signal, call, wait);
-    } catch (e) {
-      const busy = !entered && e instanceof BusyError;
-      const skipped = busy || e instanceof NotSubmitted;
-      hub.event(a.id, purpose, skipped ? "skipped" : "error", Date.now() - at);
-      if (!skipped) throw e;
-      if (busy) {
-        reasons.push(a.id + "=busy");
+      let status;
+      try {
+        status = await serialized(
+          hub,
+          "probe:" + candidate.id,
+          signal,
+          () =>
+            check === probe
+              ? probeUnderLock(hub, candidate, purpose, signal, !account && candidates.length > 1)
+              : check(hub, candidate, purpose, signal),
+          90000,
+        );
+      } catch (e) {
+        if (!(e instanceof BusyError)) throw e;
+        status = "busy";
+      }
+      const a = hub.get(candidate.id);
+      if (!a.enabled || !usable(status)) {
+        hub.event(a.id, purpose, "skipped");
+        reasons.push(a.id + "=" + (a.enabled ? status : "disabled"));
         continue;
       }
-      if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
-      reasons.push(
-        a.id +
-          "=" +
-          (e.message === "Request requires an OpenAI Images API key" ? "api-key-required" : "rejected"),
-      );
-      continue;
+      signal?.throwIfAborted();
+      const at = Date.now();
+      let result,
+        entered = false;
+      try {
+        const call = () => {
+          entered = true;
+          if (!hub.get(a.id).enabled) throw new NotSubmitted("Disabled");
+          if (!account && hub.cooling(a.id)) throw new NotSubmitted("Cooldown");
+          return withAccount(hub, a, () => execute(a));
+        };
+        result = ["chat", "search"].includes(purpose)
+          ? await call()
+          : await serialized(hub, "media:" + a.id, signal, call, wait);
+      } catch (e) {
+        const busy = !entered && e instanceof BusyError;
+        const skipped = busy || e instanceof NotSubmitted;
+        hub.event(a.id, purpose, skipped ? "skipped" : "error", Date.now() - at);
+        if (!skipped) throw e;
+        if (busy) {
+          reasons.push(a.id + "=busy");
+          continue;
+        }
+        if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
+        reasons.push(
+          a.id +
+            "=" +
+            (e.message === "Request requires an OpenAI Images API key" ? "api-key-required" : "rejected"),
+        );
+        continue;
+      }
+      try {
+        hub.event(
+          a.id,
+          purpose,
+          result?.isError || result?.ok === false || result?.success === false ? "error" : "ok",
+          Date.now() - at,
+        );
+      } catch {
+        console.error("Activity log unavailable after execution");
+      }
+      return result;
+    } finally {
+      releaseUse();
     }
-    try {
-      hub.event(
-        a.id,
-        purpose,
-        result?.isError || result?.ok === false || result?.success === false ? "error" : "ok",
-        Date.now() - at,
-      );
-    } catch {
-      console.error("Activity log unavailable after execution");
-    }
-    return result;
   }
   throw Error("No available " + provider + " account (" + reasons.join(", ") + ")");
 }

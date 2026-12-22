@@ -265,7 +265,39 @@ nav .active {
   flex: 1;
 }
 .identity + .identity {
-  width: 190px;
+  width: 165px;
+}
+.accountName,
+.accountMeta,
+.actions,
+#authActions,
+#managedAccount,
+.copyRow {
+  display: flex;
+  gap: 6px 10px;
+  align-items: center;
+}
+.accountName,
+.accountMeta {
+  flex-wrap: wrap;
+}
+.accountName:empty {
+  display: none;
+}
+.accountName:not(:empty) + .accountMeta strong {
+  font-size: 12px;
+  font-weight: 550;
+  color: #42554d;
+}
+.accountName .alias {
+  background: #edf5ef;
+  color: #22624c;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+.actions {
+  gap: 6px;
 }
 .row span,
 .priority,
@@ -330,6 +362,11 @@ nav .active {
   background: #fff;
   color: var(--ink);
 }
+.manage {
+  background: #f3f8f5;
+  border-color: #ccdcd3;
+  color: var(--leaf);
+}
 .switch {
   border: 0;
   min-width: 76px;
@@ -391,8 +428,106 @@ code {
   overflow-wrap: anywhere;
   user-select: all;
 }
-#formError:empty {
+#formError:empty,
+#manager p:empty {
   display: none;
+}
+#manager {
+  max-width: 490px;
+}
+#managedAccount {
+  margin-top: 10px;
+  background: #f4f8f5;
+  border-radius: 12px;
+  padding: 16px;
+  justify-content: space-between;
+}
+#managedAccount .badge {
+  flex: none;
+}
+.accountMeta span {
+  color: var(--muted);
+  font-size: 12px;
+}
+#aliasForm {
+  gap: 8px;
+  margin: 22px 0;
+}
+#aliasForm label {
+  display: block;
+}
+#aliasForm label span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 4px;
+}
+#alias {
+  min-width: 0;
+  flex: 1;
+  font-weight: 400;
+}
+#aliasForm button,
+#authActions button {
+  padding: 11px 14px;
+  font-size: 14px;
+}
+.signIn {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.signIn h3 {
+  font-size: 16px;
+  margin: 0;
+}
+.signIn .danger {
+  color: #a74031;
+  margin-left: auto;
+}
+#authActions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#authMessage,
+#aliasMessage {
+  color: var(--leaf);
+}
+#authError {
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+#authSteps {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8faf9;
+}
+#authUrl {
+  color: var(--leaf);
+  font-weight: 600;
+  text-underline-offset: 4px;
+}
+.copyRow {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+#authCode {
+  font-size: 19px;
+  letter-spacing: 1px;
+  font-weight: 700;
+}
+#authCommand {
+  white-space: pre-wrap;
+}
+#checkLogin {
+  margin-top: 12px;
+  width: 100%;
 }
 .panel {
   padding: 26px;
@@ -417,8 +552,8 @@ code {
   height: 30px;
   flex: none;
 }
-.orderRow span {
-  margin-right: auto;
+.orderRow .accountInfo {
+  flex: 1;
 }
 .orderRow .small {
   padding: 6px 11px;
@@ -439,7 +574,7 @@ code {
   z-index: 5;
   max-width: 94%;
 }
-@media (max-width: 820px) {
+@media (max-width: 940px) {
   header > div,
   main {
     padding: 0 16px;
@@ -497,7 +632,7 @@ code {
     grid-template-areas:
       "mark name toggle"
       "status status status"
-      "priority priority check";
+      "priority priority priority";
     row-gap: 12px;
   }
   .account .mark {
@@ -518,16 +653,12 @@ code {
     flex-wrap: wrap;
     width: auto;
   }
-  .account .small {
-    grid-area: check;
+  .account .actions {
+    grid-area: priority;
     justify-self: end;
   }
   .account .priority {
     grid-area: priority;
-  }
-  .account code {
-    min-width: 0;
-    max-width: 100%;
   }
   .identity span {
     font-size: 11px;
@@ -561,9 +692,47 @@ code {
     grid-template-columns: 1fr;
   }
   .orderRow {
+    gap: 6px;
+  }
+  dialog {
+    padding: 22px;
+  }
+}
+@media (max-width: 520px) {
+  .orderRow {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .orderRow .accountInfo {
+    flex: 0 0 calc(100% - 36px);
+  }
+  .orderRow .badge {
+    margin-right: auto;
+  }
+  .orderRow .small {
+    min-width: 38px;
+  }
+  #managedAccount {
     flex-wrap: wrap;
   }
-  .orderRow strong {
-    max-width: 58%;
+}
+@media (max-width: 370px) {
+  .account {
+    grid-template-areas:
+      "mark name toggle"
+      "status status status"
+      "priority priority priority"
+      "check check check";
+  }
+  .account .actions {
+    grid-area: check;
+    justify-self: stretch;
+  }
+  .account .actions button {
+    flex: 1;
+  }
+  nav {
+    gap: 8px;
   }
 }

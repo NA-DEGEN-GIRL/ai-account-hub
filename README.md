@@ -28,6 +28,10 @@ node bin/ai-account-hub.js serve
 
 ## 계정과 호출 순서
 
+`codex-local`, `claude-local` 등은 허브에서 쓰는 고정 ID입니다. **계정**과 **호출 순서** 탭에는 확인 가능한 로그인 이메일도 함께 표시됩니다. **계정 관리 → 별칭 저장**에서 `업무용`, `개인용`처럼 이름을 붙일 수 있습니다. 별칭을 바꿔도 CLI와 MCP에서 쓰는 ID와 호출 순서는 그대로 유지됩니다.
+
+두 번째 계정은 **계정 추가 → 새 로그인 전용 프로필**로 등록한 뒤 목록에서 **로그인 · 관리**를 누르세요. 기존 계정의 **계정 관리**에서도 로그인, 재로그인, 로그아웃을 선택할 수 있습니다. **기본 CLI**에서 로그아웃하면 같은 로그인을 공유하는 프로그램에도 영향을 줍니다. 허브에서만 잠시 제외하려면 **사용 중**을 끄세요. [Windows와 Ubuntu에서 로그인하는 방법](docs/operations.md#로그인-관리)을 참고하세요.
+
 ```shell
 node bin/ai-account-hub.js add codex codex-02 --priority 10
 node bin/ai-account-hub.js login codex-02 --device
@@ -38,7 +42,7 @@ node bin/ai-account-hub.js accounts
 node bin/ai-account-hub.js status
 ```
 
-- `codex`, `claude`, `antigravity`, `grok`, `muse`마다 별도의 프로필을 원하는 수만큼 등록합니다. Claude는 `claude auth login`, Antigravity는 `agy login`, 나머지는 해당 CLI의 로그인 명령을 호출합니다. Codex와 Grok은 기기 코드, Antigravity는 브라우저 없는 로그인 옵션을 지원합니다. 다른 CLI는 자체 로그인 절차를 따릅니다.
+- `codex`, `claude`, `antigravity`, `grok`, `muse`마다 여러 프로필을 등록할 수 있습니다. CLI에서도 `login ID [--device]`, `relogin ID [--device]`, `logout ID`를 지원합니다. 재로그인은 먼저 로그아웃하며, 중간에 취소해도 기존 로그인이 복구되지 않습니다.
 - `chat`, `analysis`, `image`, `video`, `search`별 순서는 화면 또는 `route`로 지정합니다. 명시적 순서는 지정된 계정만 사용합니다. 빈 순서는 우선순위 숫자 오름차순, 동률이면 ID 순서입니다. 기본 모드에서 키와 로그인 계정을 자동으로 섞지 않습니다. 비용이 달라지는 경로는 명시적으로 지정합니다.
 - `enable ID`, `disable ID`, `priority ID N`으로 관리합니다. 도구 인수 `account`는 한 계정에 고정합니다. 실행 중인 tmux 세션도 시작 계정에 고정됩니다. 프로필 폴더를 재사용해 다른 사람의 로그인으로 바꾸지 마세요.
 - 키는 전용 `HUB_KEY_*` 환경 변수에 주입하고 **변수 이름**만 등록합니다. 사용자 환경이나 서비스에서 관리하세요. 계정과 도구 결과에 키 값이 표시되지 않도록 설계했습니다. 키나 인증 파일의 존재만 확인된 상태는 원격 인증 성공을 의미하지 않습니다. 사용량은 허브의 실행 기록이며 실제 제공사 요금이나 잔여량은 아닙니다.

@@ -95,6 +95,55 @@
         <p role="alert" id="formError"></p>
       </form>
     </dialog>
+    <dialog id="manager" aria-labelledby="managerTitle">
+      <div class="split">
+        <h2 id="managerTitle">계정 관리</h2>
+        <button type="button" id="closeManager" class="ghost" aria-label="닫기" autofocus>✕</button>
+      </div>
+      <div id="managedAccount"></div>
+      <form id="aliasForm">
+        <label for="alias">별칭 <span>선택 사항</span></label>
+        <div class="split">
+          <input id="alias" maxlength="50" placeholder="예) 개인용, 회사용" autocomplete="off" />
+          <button id="saveAlias" class="small">별칭 저장</button>
+        </div>
+        <p id="aliasMessage" role="status" class="tip"></p>
+      </form>
+      <section class="signIn">
+        <h3 id="signInTitle">로그인 관리</h3>
+        <p class="tip" id="scope"></p>
+        <div id="authActions">
+          <button id="login">로그인</button>
+          <button id="relogin" class="small">재로그인</button>
+          <button id="providerLogout" class="small danger">로그아웃</button>
+        </div>
+        <p id="authMessage" class="tip" role="status"></p>
+        <p id="authTimeout" class="tip" hidden>
+          인증은 최대 15분 동안 기다립니다. 이 창을 닫아도 계속 진행됩니다.
+        </p>
+        <p id="authError" class="tip error" role="alert"></p>
+        <div id="authSteps" hidden>
+          <a id="authUrl" target="_blank" rel="noopener noreferrer" hidden>인증 페이지 열기 ↗</a>
+          <div id="deviceStep" hidden>
+            <p class="tip">인증 페이지에 아래 코드를 입력하세요. 다른 사람에게 공유하지 마세요.</p>
+            <div class="copyRow">
+              <code id="authCode"></code>
+              <button class="small" id="copyCode">코드 복사</button>
+            </div>
+          </div>
+          <div id="commandStep" hidden>
+            <p class="tip" id="commandHint"></p>
+            <div class="copyRow">
+              <code id="authCommand"></code>
+              <button class="small" id="copyCommand">명령 복사</button>
+            </div>
+            <button class="small" id="checkLogin">로그인 완료 확인</button>
+          </div>
+          <p id="copyMessage" class="tip" role="status"></p>
+        </div>
+        <button class="small" id="cancelAuth" hidden>인증 취소</button>
+      </section>
+    </dialog>
     <div role="status" id="toast" hidden></div>
   </body>
 </html>

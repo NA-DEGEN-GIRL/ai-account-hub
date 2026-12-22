@@ -144,6 +144,24 @@ export class Hub {
   recordProbe(id, status) {
     this.db.prepare("UPDATE account SET status=?,checkedAt=? WHERE id=?").run(status, Date.now(), id);
   }
+  setAlias(id, alias) {
+    this.get(id);
+    const value = z
+      .string()
+      .trim()
+      .max(50)
+      .regex(/^[^\p{Cc}\p{Cf}]*$/u)
+      .parse(alias);
+    if (value) this.db.prepare("INSERT OR REPLACE INTO account_alias VALUES (?,?)").run(id, value);
+    else this.db.prepare("DELETE FROM account_alias WHERE accountId=?").run(id);
+  }
+  clearLoginState(id) {
+    this.transaction(() => {
+      for (const table of ["limits", "limit_backoff", "cooldown"])
+        this.db.prepare("DELETE FROM " + table + " WHERE accountId=?").run(id);
+      this.db.prepare("UPDATE account SET status='unchecked',checkedAt=NULL WHERE id=?").run(id);
+    });
+  }
   setRoute(data) {
     const { provider, purpose, order } = routeInput.parse(data);
     return this.transaction(() => {
@@ -215,7 +233,7 @@ export class Hub {
       .all(since);
     const leases = this.db
       .prepare(
-        "SELECT pid FROM lease WHERE expires>? AND (name LIKE 'media:%' OR name LIKE 'session:%' OR name LIKE 'request:%')",
+        "SELECT pid FROM lease WHERE expires>? AND (name LIKE 'media:%' OR name LIKE 'session:%' OR name LIKE 'request:%' OR name LIKE 'auth:%')",
       )
       .all(Date.now())
       .filter(({ pid }) => ownerAlive(pid)).length;
@@ -254,6 +272,7 @@ CREATE TABLE IF NOT EXISTS account(
   enabled INTEGER NOT NULL, keyRef TEXT UNIQUE, status TEXT NOT NULL DEFAULT 'unchecked', checkedAt INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS system_login ON account(provider) WHERE mode='system';
+CREATE TABLE IF NOT EXISTS account_alias(accountId TEXT PRIMARY KEY REFERENCES account(id), alias TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS limits(accountId TEXT PRIMARY KEY REFERENCES account(id),data TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS limit_backoff(accountId TEXT PRIMARY KEY REFERENCES account(id),retryAfter INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS pin(provider TEXT,session TEXT,accountId TEXT REFERENCES account(id),PRIMARY KEY(provider,session)) STRICT;

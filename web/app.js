@@ -74,7 +74,7 @@ function notice(message) {
   clearTimeout(timer);
   timer = setTimeout(() => ($("toast").hidden = true), 4500);
 }
-async function request(url = "/api/summary", data) {
+async function api(url, data) {
   const r = await fetch(url, {
     method: data ? "POST" : "GET",
     mode: "same-origin",
@@ -85,10 +85,56 @@ async function request(url = "/api/summary", data) {
   });
   const json = await r.json();
   if (!r.ok) throw Error(json.error);
-  view = json;
+  return json;
+}
+async function request(url = "/api/summary", data, identityId) {
+  view = await api(url, data);
+  if (url === "/api/probe" || url === "/api/accounts") identityId = data.id;
+  // A completed login or probe may have changed the person behind the same ID.
+  if (identityId) identities.delete(identityId);
   render();
   $("main").hidden = false;
   $("startup").hidden = true;
+  for (const a of view.accounts) {
+    if (a.mode === "key") continue;
+    if (identityId ? a.id === identityId : url === "/api/summary") refreshIdentity(a.id);
+  }
+}
+const identities = new Map();
+const lookups = new Map();
+const byId = (id) => view.accounts.find((a) => a.id === id);
+async function refreshIdentity(id) {
+  const lookup = api("/api/identity", { id });
+  lookups.set(id, lookup);
+  const result = await lookup.catch(() => null);
+  if (lookups.get(id) !== lookup) return;
+  lookups.delete(id);
+  identities.set(id, result?.identity || null);
+  // Preserve focus, number inputs and unsaved route order while CLIs respond.
+  for (const el of document.querySelectorAll(".accountName")) {
+    if (el.dataset.id === id) showName(el, byId(id));
+  }
+}
+function showName(el, a) {
+  const name = a.mode === "key" ? a.keyRef : identities.get(a.id);
+  el.replaceChildren();
+  if (name) el.append(node("b", name));
+  if (a.alias && name !== a.alias) el.append(node("b", a.alias, name ? "alias" : ""));
+  if (!name && !a.alias) {
+    if (!identities.has(a.id)) el.append(node("span", "계정 정보 확인 중…"));
+    else if (!["unchecked", "login-required"].includes(a.status))
+      el.append(node("span", "사용자 정보 없음 · 별칭 설정 가능"));
+  }
+}
+function accountInfo(a) {
+  const info = node("div", undefined, "identity accountInfo");
+  const name = node("div", undefined, "accountName");
+  name.dataset.id = a.id;
+  showName(name, a);
+  const meta = node("div", undefined, "accountMeta");
+  meta.append(node("strong", a.id), node("span", providers[a.provider] + " · " + modes[a.mode]));
+  info.append(name, meta);
+  return info;
 }
 function options(select, entries) {
   select.replaceChildren(...entries.map(([k, v]) => new Option(v, k)));
@@ -145,14 +191,7 @@ function render() {
 function account(a) {
   const row = node("div", undefined, "row account" + (a.enabled ? "" : " off"));
   const mark = node("b", providers[a.provider][0], "mark " + a.provider);
-  const id = node("div", undefined, "identity");
-  id.append(node("strong", a.id), node("span", providers[a.provider] + " · " + modes[a.mode]));
-  if (a.mode === "profile") {
-    const quoted =
-      view.platform === "win32" ? view.home.replaceAll("'", "''") : view.home.replaceAll("'", "'\\''");
-    id.append(node("code", "node bin/ai-account-hub.js --home '" + quoted + "' login " + a.id));
-  }
-  if (a.mode === "key") id.append(node("code", a.keyRef));
+  const id = accountInfo(a);
   const status = node("div", undefined, "identity");
   status.append(
     node("b", states[a.status] || a.status, "badge " + a.status),
@@ -206,6 +245,11 @@ function account(a) {
       check.textContent = "상태 확인";
     }
   });
+  const actions = node("div", undefined, "actions");
+  const manage = button(manageLabel(a), () => openManager(a.id), "small manage");
+  manage.dataset.id = a.id;
+  manage.setAttribute("aria-haspopup", "dialog");
+  actions.append(check, manage);
   const toggle = button(
     a.enabled ? "사용 중" : "꺼짐",
     () => request("/api/update", { id: a.id, patch: { enabled: !a.enabled } }),
@@ -213,9 +257,201 @@ function account(a) {
   );
   toggle.setAttribute("aria-pressed", String(a.enabled));
   toggle.setAttribute("aria-label", a.id + " 활성화");
-  row.append(mark, id, status, rank, check, toggle);
+  toggle.title = "허브 호출만 켜거나 끕니다. 로그인 상태는 유지됩니다.";
+  row.append(mark, id, status, rank, actions, toggle);
   return row;
 }
+const authLabels = { login: "로그인", relogin: "재로그인", logout: "로그아웃" };
+const authJobs = new Map();
+let managedId;
+function manageLabel(a) {
+  const action = authJobs.get(a.id)?.action || a.auth;
+  if (action) return authLabels[action] + " 진행 중";
+  return a.mode !== "key" &&
+    (a.status === "login-required" || (a.mode === "profile" && a.status === "unchecked"))
+    ? "로그인 · 관리"
+    : "계정 관리";
+}
+function showManagedAccount(a) {
+  const status = node("b", states[a.status] || a.status, "badge " + a.status);
+  $("managedAccount").replaceChildren(accountInfo(a), status);
+  const signedIn = ["ready", "file-present", "api-login", "plugin-missing", "quota-exhausted"].includes(
+    a.status,
+  );
+  $("login").classList.toggle("small", signedIn);
+  $("relogin").classList.toggle("small", !signedIn);
+}
+function openManager(id) {
+  managedId = id;
+  const a = byId(id);
+  showManagedAccount(a);
+  $("alias").value = a.alias || "";
+  $("aliasMessage").textContent = "";
+  $("signInTitle").textContent = a.mode === "key" ? "API 키 연결" : "로그인 관리";
+  $("scope").textContent = {
+    system:
+      "허브가 실행되는 컴퓨터의 기본 CLI와 로그인을 공유합니다. 허브 호출만 중단하려면 목록에서 ‘사용 중’을 끄세요.",
+    profile: "이 전용 프로필의 로그인만 변경합니다. 허브 호출만 중단하려면 목록에서 ‘사용 중’을 끄세요.",
+    key:
+      "서버의 환경 변수 " +
+      a.keyRef +
+      "에서 키를 읽습니다. 키를 변경한 뒤 서비스를 다시 시작하세요. 별칭에는 키 값을 입력하지 마세요.",
+  }[a.mode];
+  const action = authJobs.get(id)?.action || a.auth;
+  showAuth(action ? { state: "pending", action } : { state: "idle" });
+  $("manager").showModal();
+  if (action && !authJobs.has(id)) runAuth(id, action, "status");
+}
+$("closeManager").onclick = () => $("manager").close();
+$("manager").onclose = () => {
+  managedId = undefined;
+  clearSteps();
+};
+$("aliasForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const id = managedId;
+  $("saveAlias").disabled = true;
+  try {
+    await request("/api/alias", { id, alias: $("alias").value.trim() });
+    if (id !== managedId) return;
+    showManagedAccount(byId(id));
+    $("aliasMessage").textContent = "별칭을 저장했습니다.";
+  } catch (error) {
+    if (id === managedId) $("aliasMessage").textContent = error.message;
+  } finally {
+    $("saveAlias").disabled = false;
+  }
+};
+$("alias").oninput = () => ($("aliasMessage").textContent = "");
+function clearSteps() {
+  $("authSteps").hidden = $("authUrl").hidden = $("deviceStep").hidden = $("commandStep").hidden = true;
+  $("authUrl").removeAttribute("href");
+  $("authCode").textContent = $("authCommand").textContent = $("copyMessage").textContent = "";
+}
+function showAuth({ state, action, message, url, code, command }) {
+  const pending = state === "pending";
+  $("authActions").hidden = byId(managedId).mode === "key" || pending;
+  $("cancelAuth").hidden = !pending;
+  $("authTimeout").hidden = !pending;
+  $("authError").textContent = state === "error" ? message || "인증을 완료하지 못했습니다." : "";
+  $("authMessage").textContent =
+    state === "error"
+      ? ""
+      : message ||
+        (pending
+          ? authLabels[action] + " 진행 중입니다."
+          : state === "done"
+            ? authLabels[action] + "을 완료했습니다."
+            : "");
+  const link = URL.canParse(url) ? new URL(url) : null;
+  const safe = link?.protocol === "https:" && !link.username && !link.password;
+  $("authUrl").hidden = !safe;
+  if (safe) $("authUrl").href = link.href;
+  else $("authUrl").removeAttribute("href");
+  $("deviceStep").hidden = !code;
+  $("commandStep").hidden = !command;
+  $("authSteps").hidden = !safe && !code && !command;
+  if ($("authCode").textContent !== (code || "") || $("authCommand").textContent !== (command || ""))
+    $("copyMessage").textContent = "";
+  if ($("authCode").textContent !== (code || "")) $("authCode").textContent = code || "";
+  if ($("authCommand").textContent !== (command || "")) $("authCommand").textContent = command || "";
+  $("commandHint").textContent =
+    view.platform === "win32"
+      ? "이 허브가 실행 중인 컴퓨터의 PowerShell에서 아래 명령을 실행하세요."
+      : "허브를 실행 중인 서버의 터미널에서 아래 명령을 실행하세요. 원격 서버라면 먼저 SSH로 접속하세요.";
+  $("checkLogin").textContent = action === "logout" ? "로그아웃 완료 확인" : "로그인 완료 확인";
+}
+for (const [buttonId, source] of [
+  ["copyCode", "authCode"],
+  ["copyCommand", "authCommand"],
+]) {
+  $(buttonId).onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($(source).textContent);
+      $("copyMessage").textContent = "복사했습니다.";
+    } catch {
+      $("copyMessage").textContent = "자동 복사를 사용할 수 없습니다. 텍스트를 직접 선택해 복사하세요.";
+    }
+  };
+}
+for (const [action, label] of Object.entries(authLabels)) {
+  $(action === "logout" ? "providerLogout" : action).onclick = () => {
+    const a = byId(managedId);
+    const target = [identities.get(a.id), a.alias, a.id].filter(Boolean).join(" · ");
+    const scope =
+      a.mode === "system"
+        ? "기본 CLI와 이 로그인을 사용하는 다른 프로그램에도 영향을 줍니다."
+        : "이 전용 프로필의 로그인에만 영향을 줍니다.";
+    const warning = action === "login" ? "" : "\n현재 로그인 정보와 저장된 API 키가 삭제될 수 있습니다.";
+    const signOut =
+      action === "relogin" ? "\n먼저 로그아웃합니다. 중간에 취소해도 기존 로그인은 복원되지 않습니다." : "";
+    if (window.confirm(target + "\n" + label + "하시겠어요?\n\n" + scope + warning + signOut))
+      runAuth(a.id, action, "start");
+  };
+}
+$("cancelAuth").onclick = () => {
+  const action = authJobs.get(managedId)?.action || byId(managedId).auth;
+  runAuth(managedId, action, "cancel");
+};
+// Closing the dialog leaves the provider running. Reopening joins its next poll.
+async function runAuth(id, action, op) {
+  clearTimeout(authJobs.get(id)?.timer);
+  const job = { action };
+  authJobs.set(id, job);
+  if (managedId === id && op !== "status") {
+    showAuth({
+      state: "pending",
+      action,
+      message: op === "cancel" ? "취소 중입니다." : "인증을 준비하고 있습니다.",
+    });
+    $("cancelAuth").disabled = true;
+  }
+  const rowButton = document.querySelector('.manage[data-id="' + id + '"]');
+  if (rowButton) rowButton.textContent = manageLabel(byId(id));
+  let result;
+  try {
+    result =
+      op === "start"
+        ? await api("/api/auth", { id, action, confirm: true })
+        : await api("/api/auth/" + op, { id });
+  } catch (error) {
+    result = { state: "error", action, message: error.message };
+  }
+  // A cancel request can overtake an in-flight poll.
+  if (authJobs.get(id) !== job) return;
+  if (managedId === id) {
+    $("cancelAuth").disabled = false;
+    showAuth(result);
+  }
+  if (result.state === "pending") {
+    job.timer = setTimeout(() => runAuth(id, action, "status"), 1500);
+    return;
+  }
+  authJobs.delete(id);
+  try {
+    await request("/api/summary", undefined, id);
+    if (managedId === id) showManagedAccount(byId(id));
+  } catch (error) {
+    if (managedId === id) $("authError").textContent = error.message;
+    else notice(error.message);
+  }
+}
+$("checkLogin").onclick = async () => {
+  const id = managedId;
+  $("checkLogin").disabled = true;
+  try {
+    await request("/api/probe", { id });
+    if (managedId !== id) return;
+    const a = byId(id);
+    showManagedAccount(a);
+    $("authMessage").textContent = "현재 상태 · " + (states[a.status] || a.status);
+    $("authError").textContent = "";
+  } catch (error) {
+    if (managedId === id) $("authError").textContent = error.message;
+  } finally {
+    $("checkLogin").disabled = false;
+  }
+};
 function setPurpose() {
   options(
     $("purpose"),
@@ -248,11 +484,8 @@ function renderOrder() {
     if (!a) continue;
     const i = order.indexOf(id);
     const row = node("div", undefined, "orderRow");
-    row.append(
-      node("b", i < 0 ? "–" : String(i + 1), "rank"),
-      node("strong", id),
-      node("span", modes[a.mode] + (!a.enabled ? " · 꺼짐" : "")),
-    );
+    row.append(node("b", i < 0 ? "–" : String(i + 1), "rank"), accountInfo(a));
+    if (!a.enabled) row.append(node("span", "꺼짐", "badge"));
     if (i >= 0) {
       for (const [delta, icon] of [
         [-1, "↑"],
@@ -313,7 +546,7 @@ function mode() {
   $("create").elements.keyRef.required = m === "key";
   $("create").elements.keyRef.disabled = m !== "key";
   $("hint").textContent = {
-    profile: "등록 후 표시된 로그인 명령을 터미널에서 실행하세요.",
+    profile: "등록 후 계정 목록에서 로그인하세요. 기존 기본 CLI 로그인과 별개로 관리합니다.",
     system: "이 운영체제 사용자의 기본 로그인 경로를 참조합니다. 서비스마다 하나만 등록할 수 있습니다.",
     key: "키 값은 입력하지 마세요. 서버가 환경 변수에서 읽습니다.",
   }[m];
@@ -335,7 +568,11 @@ $("create").onsubmit = async (e) => {
     await request("/api/accounts", data);
     $("dialog").close();
     document.querySelector('[data-tab="accounts"]').click();
-    notice("계정을 등록했습니다.");
+    notice(
+      data.mode === "profile"
+        ? "계정을 등록했습니다. 목록에서 ‘로그인 · 관리’를 누르세요."
+        : "계정을 등록했습니다.",
+    );
   } catch (err) {
     $("formError").textContent = err.message;
   }

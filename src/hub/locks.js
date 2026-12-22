@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-export function acquire(hub, name) {
+export function acquire(hub, name, { excludes } = {}) {
   const db = hub.db,
     owner = randomUUID();
   return hub.transaction(() => {
-    const row = db.prepare("SELECT pid,expires FROM lease WHERE name=?").get(name);
-    if (row && row.expires > Date.now()) {
+    // Check conflicting readers/writers in the same transaction as the new lease.
+    const rows = db
+      .prepare("SELECT pid,expires FROM lease WHERE name=? OR name GLOB ?")
+      .all(name, excludes ?? null);
+    for (const row of rows) {
+      if (row.expires <= Date.now()) continue;
       try {
         process.kill(row.pid, 0);
         return null;

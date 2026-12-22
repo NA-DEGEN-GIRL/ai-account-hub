@@ -5,6 +5,9 @@ import path from "node:path";
 import { z } from "zod";
 import { refreshLimits } from "./limits.js";
 import { probe } from "./accounts.js";
+import { authManager, AuthError, cliPath } from "./auth.js";
+import { readIdentity } from "./identity.js";
+import { serialized } from "./locks.js";
 
 const assets = new Map([
   ["/", "index.html"],
@@ -60,6 +63,23 @@ async function body(req) {
 export function createWeb(hub, { mcp } = {}) {
   const client = mcp ? serviceToken(hub, "mcp") : null;
   const checking = new Map();
+  const identities = new Map();
+  const auth = authManager(hub);
+  function snapshot() {
+    const data = hub.snapshot();
+    const labels = new Map(
+      hub.db
+        .prepare("SELECT accountId,alias FROM account_alias")
+        .all()
+        .map((r) => [r.accountId, r.alias]),
+    );
+    for (const a of data.accounts) {
+      a.alias = labels.get(a.id) ?? "";
+      const progress = auth.status(a.id);
+      a.auth = progress.state === "pending" ? progress.action : null;
+    }
+    return { ...data, cliPath };
+  }
   return http.createServer({ requestTimeout: 120000, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "same-origin");
@@ -84,12 +104,12 @@ export function createWeb(hub, { mcp } = {}) {
       res.setHeader("Content-Type", mime[file.split(".").pop()] + "; charset=utf-8");
       return res.end(readFileSync(new URL("../../web/" + file, import.meta.url)));
     }
-    const auth = req.headers.authorization;
+    const authorization = req.headers.authorization;
     if (route === "/mcp") {
       if (!mcp) return reply(res, 404, { error: "Not found" });
-      if (!matches(auth, client)) return reply(res, 401, { error: "MCP 키를 확인하세요." });
-    } else if (auth !== undefined) {
-      if (!matchesAdmin(hub, auth)) return reply(res, 401, { error: "Invalid credentials" });
+      if (!matches(authorization, client)) return reply(res, 401, { error: "MCP 키를 확인하세요." });
+    } else if (authorization !== undefined) {
+      if (!matchesAdmin(hub, authorization)) return reply(res, 401, { error: "Invalid credentials" });
     } else {
       // A non-simple header prevents cross-origin browser requests without CORS.
       // Any local process can set it. Only use this interface on a trusted host.
@@ -101,10 +121,38 @@ export function createWeb(hub, { mcp } = {}) {
     }
     try {
       if (route === "/mcp") return await mcp(req, res);
-      if (req.method === "GET" && route === "/api/summary") return reply(res, 200, hub.snapshot());
+      if (req.method === "GET" && route === "/api/summary") return reply(res, 200, snapshot());
       if (req.method !== "POST") return reply(res, 405, { error: "Method not allowed" });
       const data = await body(req);
       switch (route) {
+        case "/api/identity": {
+          const a = hub.get(data.id);
+          if (a.mode === "key" || auth.status(a.id).state === "pending")
+            return reply(res, 200, { identity: null });
+          if (!identities.has(a.id)) {
+            const lookup = serialized(
+              hub,
+              "probe:" + a.id,
+              hub.stopping.signal,
+              () => readIdentity(hub, a, hub.stopping.signal),
+              1500,
+            )
+              .catch(() => null)
+              .finally(() => identities.delete(a.id));
+            identities.set(a.id, lookup);
+          }
+          const identity = await identities.get(a.id);
+          return reply(res, 200, { identity: auth.status(a.id).state === "pending" ? null : identity });
+        }
+        case "/api/alias":
+          hub.setAlias(data.id, data.alias);
+          break;
+        case "/api/auth":
+          return reply(res, 200, auth.begin(data));
+        case "/api/auth/status":
+          return reply(res, 200, auth.status(hub.get(data.id).id));
+        case "/api/auth/cancel":
+          return reply(res, 200, auth.cancel(hub.get(data.id).id));
         case "/api/accounts":
           hub.add(data);
           break;
@@ -130,18 +178,20 @@ export function createWeb(hub, { mcp } = {}) {
         default:
           return reply(res, 404, { error: "Not found" });
       }
-      reply(res, 200, hub.snapshot());
+      reply(res, 200, snapshot());
     } catch (e) {
       if (res.headersSent) {
         res.end();
         return;
       }
       const error =
-        e instanceof z.ZodError
-          ? "입력 형식을 확인하세요."
-          : /^(Account name|Unknown account|Duplicate account|Incompatible account)/.test(e.message)
-            ? e.message
-            : "요청을 처리할 수 없습니다.";
+        e instanceof AuthError
+          ? e.message
+          : e instanceof z.ZodError
+            ? "입력 형식을 확인하세요."
+            : /^(Account name|Unknown account|Duplicate account|Incompatible account)/.test(e.message)
+              ? e.message
+              : "요청을 처리할 수 없습니다.";
       reply(res, 400, { error });
     }
   });

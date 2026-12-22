@@ -1,0 +1,214 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Hub } from "../src/hub/store.js";
+import { listen } from "../src/hub/web.js";
+import { authManager, changeLogin, challenge } from "../src/hub/auth.js";
+import { route } from "../src/hub/accounts.js";
+import { pin } from "../src/hub/locks.js";
+import { IS_WINDOWS, installFakeClis, shellQuote, tempDir } from "./helpers.js";
+
+async function fixture(t) {
+  let h;
+  t.after(async () => {
+    if (!h) return;
+    h.stopping.abort();
+    await Promise.allSettled([...h.activeRequests]);
+    h.close();
+  });
+  h = new Hub(await tempDir(t, "hub-auth-"));
+  h.add({ id: "one", provider: "codex" });
+  return h;
+}
+
+async function mockCodex(t, hub) {
+  const bin = await installFakeClis(t);
+  const script = path.join(bin, "auth.cjs");
+  await fs.writeFile(
+    script,
+    [
+      'const fs = require("node:fs"), path = require("node:path");',
+      "if (process.env.CODEX_HOME !== " +
+        JSON.stringify(path.join(hub.profiles, "one", ".codex")) +
+        ") process.exit(2);",
+      'const file = path.join(process.env.CODEX_HOME, "auth.json");',
+      'const command = process.argv.slice(2).join(" ");',
+      'if (command === "login status") process.exit(fs.existsSync(file) ? 0 : 1);',
+      'fs.appendFileSync(path.join(process.env.HOME,"actions"), command + "\\n");',
+      'console.error("private-cli-data");',
+      'if (command === "logout") fs.unlinkSync(file);',
+      'else if (command === "login --device-auth") {',
+      ' const id_token = "hdr."+Buffer.from(JSON.stringify({email:"sample@example.test"})).toString("base64url")+".sig";',
+      ' fs.writeFileSync(file,JSON.stringify({auth_mode:"chatgpt", tokens:{id_token,access_token:"private-token"}}));',
+      "} else process.exit(3);",
+    ].join("\n"),
+  );
+  if (IS_WINDOWS)
+    await fs.writeFile(
+      path.join(bin, "codex.cmd"),
+      '@echo off\r\n"' + process.execPath + '" "' + script + '" %*\r\n',
+    );
+  else
+    await fs.writeFile(
+      path.join(bin, "codex"),
+      "#!/bin/sh\nexec " + shellQuote(process.execPath) + " " + shellQuote(script) + ' "$@"\n',
+      { mode: 0o755 },
+    );
+}
+
+test("local dashboard manages one profile, never returning CLI output or publishing identity to MCP", async (t) => {
+  const h = await fixture(t);
+  await mockCodex(t, h);
+  const server = await listen(h, 0);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const call = async (name, data, status = 200) => {
+    const res = await fetch(origin + "/api/" + name, {
+      method: data ? "POST" : "GET",
+      headers: { "Content-Type": "application/json", "X-AI-Hub": "local-ui", Origin: origin },
+      body: JSON.stringify(data),
+    });
+    assert.equal(res.status, status);
+    const text = await res.text();
+    assert.doesNotMatch(text, /private-token|private-cli-data|id_token/);
+    return JSON.parse(text);
+  };
+  const id = "one";
+  assert.equal((await call("alias", { id, alias: "  업무  " })).accounts[0].alias, "업무");
+  await call("alias", { id, alias: "\u202eABC" }, 400);
+  await call("alias", { id, alias: "a".repeat(51) }, 400);
+  await call("auth", { id, action: "logout" }, 400);
+  await call("auth", { id, action: "login", confirm: true, command: "arbitrary" }, 400);
+  assert.equal((await call("identity", { id })).identity, null);
+  const change = async (action) => {
+    assert.equal((await call("auth", { id, action, confirm: true })).state, "pending");
+    await Promise.allSettled([...h.activeRequests]);
+    const result = await call("auth/status", { id });
+    assert.equal(result.state, "done", JSON.stringify(result));
+    assert.equal((await call("summary")).accounts[0].auth, null);
+  };
+  await change("login");
+  assert.equal((await call("identity", { id })).identity, "sample@example.test");
+  assert.doesNotMatch(JSON.stringify(await call("summary")), /sample@example/);
+  assert.doesNotMatch(JSON.stringify(h.snapshot()), /sample@example|업무/);
+  h.cool(id, 60000);
+  h.db.prepare("INSERT INTO limits VALUES(?,?)").run(id, "{}");
+  h.db.prepare("INSERT INTO limit_backoff VALUES(?,?)").run(id, Date.now() + 60000);
+  await change("relogin");
+  assert.equal(h.cooling(id), false);
+  assert.equal(h.limits(id), null);
+  assert.equal(h.db.prepare("SELECT count(*) n FROM limit_backoff").get().n, 0);
+  assert.equal(h.get(id).status, "ready");
+  await change("logout");
+  assert.equal(h.get(id).status, "login-required");
+  assert.equal((await call("identity", { id })).identity, null);
+  assert.equal((await call("summary")).accounts[0].alias, "업무");
+  assert.equal((await call("alias", { id, alias: "" })).accounts[0].alias, "");
+  assert.equal(
+    await fs.readFile(path.join(h.profiles, id, "actions"), "utf8"),
+    "login --device-auth\nlogout\nlogin --device-auth\nlogout\n",
+  );
+  const key = h.add({ id: "key", provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST" });
+  await call("auth", { id: key.id, action: "login", confirm: true }, 400);
+  assert.equal((await call("identity", { id: key.id })).identity, null);
+});
+
+test("login excludes active calls and pins, and a pending login routes to the next eligible account", async (t) => {
+  let other;
+  t.after(() => other?.close());
+  const h = await fixture(t),
+    a = h.get("one");
+  h.add({ id: "two", provider: "codex", priority: 200 });
+  other = new Hub(h.home);
+  const check = async () => "ready";
+  const end = async () => assert.fail("unexpected logout");
+  const call = (fn) => route(h, { provider: "codex", check }, fn);
+  await call(async (candidate) => {
+    assert.equal(candidate.id, "one");
+    await assert.rejects(changeLogin(other, a, "logout", { end, check }), /진행 중/);
+  });
+  await changeLogin(other, a, "login", {
+    start: async () => {
+      assert.equal(await call(async (candidate) => candidate.id), "two");
+      await assert.rejects(changeLogin(h, a, "logout", { end, check }), /진행 중/);
+    },
+    check,
+  });
+  assert.equal(await call(async (candidate) => candidate.id), "one");
+  pin(h, "codex", "session", a.id);
+  await assert.rejects(changeLogin(other, a, "logout", { end, check }), /tmux/);
+  assert.equal(h.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
+});
+
+test("auth cancellation promptly discards challenge details and rechecks a partially signed-out account", async (t) => {
+  const h = await fixture(t);
+  const seen = [];
+  const mgr = authManager(h, (hub, a, action, opts) =>
+    changeLogin(hub, a, action, {
+      ...opts,
+      end: async () => seen.push("end"),
+      start: async (_h, _a, signal, publish) => {
+        publish({ code: "TEST-1234" });
+        await sleep(60000, null, { signal });
+      },
+      check: async () => {
+        seen.push("check");
+        return "login-required";
+      },
+    }),
+  );
+  const request = { id: "one", action: "relogin", confirm: true };
+  mgr.begin(request);
+  await sleep(5);
+  assert.equal(mgr.status("one").code, "TEST-1234");
+  assert.throws(() => mgr.begin(request), /진행 중/);
+  assert.equal(mgr.cancel("one").code, undefined);
+  await Promise.allSettled([...h.activeRequests]);
+  assert.equal(mgr.status("one").state, "error");
+  assert.match(mgr.status("one").message, /취소/);
+  assert.deepEqual(seen, ["end", "check"]);
+  assert.equal(h.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
+});
+
+test("provider-specific authentication challenges only expose the approved fields", () => {
+  assert.deepEqual(
+    challenge(
+      "codex",
+      "other secrets\nhttps://auth.openai.com/codex/device?discard=secret\n  \x1b[32mAAAA-12345\x1b[0m\n",
+    ),
+    { url: "https://auth.openai.com/codex/device", code: "AAAA-12345" },
+  );
+  assert.deepEqual(challenge("muse", "https://auth.meta.com/oauth/device/?code=ABCD1234\nABCD-1234\n"), {
+    url: "https://auth.meta.com/oauth/device/?code=ABCD1234",
+    code: "ABCD-1234",
+  });
+  for (const text of [
+    "https://auth.openai.com.invalid/codex/device",
+    "https://secret@auth.openai.com/codex/device",
+    "http://auth.openai.com/codex/device",
+  ])
+    assert.equal(challenge("codex", text + "\nAAAA-11111\n"), null);
+  assert.equal(challenge("muse", "https://auth.meta.com/oauth/device/?code=OTHER\nABCD-1234\n"), null);
+  const url =
+    "https://cursor.com/api/auth/login?redirect_uri=" +
+    encodeURIComponent("/loginDeepControl?challenge=sample&uuid=example&redirectTarget=cli") +
+    "&force_authkit=1";
+  assert.deepEqual(challenge("grok", url + "\n"), { url });
+  assert.equal(
+    challenge("grok", "https://cursor.com/api/auth/login?redirect_uri=https%3A%2F%2Fexample.test\n"),
+    null,
+  );
+});
+
+if (!IS_WINDOWS)
+  test("remote terminal logins never start logout before the operator runs the command", async (t) => {
+    const h = await fixture(t);
+    const a = h.add({ id: "terminal", provider: "claude" });
+    const mgr = authManager(h, async () => assert.fail("unexpected automatic change"));
+    const r = mgr.begin({ id: a.id, action: "relogin", confirm: true });
+    assert.equal(r.state, "idle");
+    assert.match(r.command, /--home .+ relogin terminal --device$/);
+    assert.equal(h.activeRequests.size, 0);
+  });
