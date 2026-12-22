@@ -1,3 +1,4 @@
+import { current } from "./hub/context.js";
 import path from "node:path";
 
 import { IS_WINDOWS, LlmRouterError, defaultStateDir, normalizeTimeout } from "./runtime.js";
@@ -150,6 +151,7 @@ export const PROVIDERS = {
     tmuxArgs(model, { requestDir, permissions }) {
       return [
         "agy",
+        ...(current()?["--no-server"]:[]),
         ...(model ? ["--model", model] : []),
         // Without it agy asks before touching files outside its workspace.
         "--add-dir",
@@ -159,6 +161,7 @@ export const PROVIDERS = {
     },
     headless({ model, prompt, promptPath, timeoutMs, permissions, inputMode, checkEnd }) {
       const args = [
+        ...(current()?["--no-server"]:[]),
         "--print-timeout",
         durationForAgy(timeoutMs),
         ...(model ? ["--model", model] : []),
@@ -202,10 +205,10 @@ export const PROVIDERS = {
       // --yolo would also trust an arbitrary caller-supplied workspace.
       return ["muse", ...museArgs(model, permissions)];
     },
-    headless({ model, promptPath, permissions, museVideo, museImages = [] }) {
+    headless({ model, promptPath, permissions, museVideo, museSessionId, museImages = [] }) {
       return {
         args: [
-          "exec", "--prompt-file", promptPath, "--no-session-log",
+          "exec", "--prompt-file", promptPath, ...(museVideo && museSessionId ? ["--session-id",museSessionId] : ["--no-session-log"]),
           ...museImages.flatMap((filename) => ["--image", filename]),
           ...museArgs(model, museVideo ? "scoped" : permissions),
           ...(museVideo ? ["--disable-web-tools", "--disable-reminders", "--no-foreign-personal-context"] : [])
@@ -230,7 +233,7 @@ export const OUTPUT_MODES = ["file", "pane"];
 export function resolvePermissions(provider) {
   const override = provider && `LLM_ROUTER_MCP_${providerConfig(provider).envName}_PERMISSIONS`;
   const key = override && process.env[override] ? override : "LLM_ROUTER_MCP_PERMISSIONS";
-  const level = process.env[key] || "full";
+  const level = current()?.hub ? "scoped" : process.env[key] || "full";
   if (!PERMISSION_LEVELS.includes(level)) {
     throw new LlmRouterError(`${key} must be one of: ${PERMISSION_LEVELS.join(", ")}`, {
       permissions: level

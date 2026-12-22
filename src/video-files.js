@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { current } from "./hub/context.js";
 import os from "node:os";
 import { constants, createReadStream } from "node:fs";
 import fs from "node:fs/promises";
@@ -167,7 +168,7 @@ export async function saveGrokVideo(media, cwd, startedAt) {
   if (typeof source !== "string" || !path.isAbsolute(source) || path.basename(source) !== media.filename ||
       !/\.mp4$/i.test(source)) throw new LlmRouterError("Grok returned no local MP4 asset");
   const dir = path.dirname(await fs.realpath(source));
-  const root = path.join(os.homedir(), ".grok", "agent-host", "projects");
+  const root = path.join(current()?.env.GROK_HOME || path.join(os.homedir(), ".grok"), "agent-host", "projects");
   const projects = await fs.realpath(root).catch(() => root);
   const inAssets = path.basename(dir) === "assets" && path.relative(projects, path.dirname(path.dirname(dir))) === "";
   if ((!inAssets && path.relative(await fs.realpath(cwd), dir) !== "") ||

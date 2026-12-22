@@ -6,6 +6,11 @@ import path from "node:path";
 const args = process.argv.slice(2);
 const POINTER = /Read the Markdown request file at (.+?) and follow its instructions exactly\./;
 
+if (args[0] === "export" && args.includes("--session") && args.includes("--out")) {
+  // Exercise the unavailable-evidence branch without creating another clip.
+  process.exit(1);
+}
+
 if (args.includes("--version") || args.includes("version")) {
   console.log("fake-llm 0.1.0");
   process.exit(0);
@@ -96,7 +101,7 @@ if (args.includes("--input-format") && args[args.indexOf("--input-format") + 1] 
     if (process.env.FAKE_MUSE_VIDEO_CALLS) {
       fs.appendFileSync(process.env.FAKE_MUSE_VIDEO_CALLS, JSON.stringify({ args, prompt }) + "\n");
     }
-    const required = ["--disable-shell", "--disable-web-tools", "--disable-request-user-input", "--no-session-log"];
+    const required = ["--disable-shell", "--disable-web-tools", "--disable-request-user-input", "--session-id", "--no-foreign-personal-context"];
     if (!required.every((flag) => args.includes(flag)) || args.includes("--disable-sandbox")) {
       throw new Error("unexpected video tool permissions");
     }

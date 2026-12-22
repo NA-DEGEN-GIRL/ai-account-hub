@@ -1,3 +1,4 @@
+import { current } from "./hub/context.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -9,6 +10,7 @@ import { PROVIDERS, normalizeProvider, requestDirFor } from "./providers.js";
 // Only operational fields belong in the index. In particular, no raw CLI
 // output, prompt, answer, idempotency key or command arguments.
 const fields = [
+  "accountId",
   "nonce", "mode", "provider", "sessionName", "sessionId", "startedAt", "finishedAt", "status",
   "model", "requestedModel", "runningModel", "confirmedModel", "effort", "requestedEffort", "permissions", "inputMode", "outputMode",
   "promptBytes", "inputEndConfirmed", "inputPath", "promptPath", "cwd", "answerPath", "responsePath",
@@ -49,7 +51,7 @@ export async function reserveRequest(dir, fields) {
   const base = safeFilePart(nonce);
   const responseDir = path.resolve(dir, "../..", "responses", provider);
   await ensurePrivateDir(dir);
-  const record = { ...summary(fields), status: "running", startedAt: new Date().toISOString(), pid: process.pid };
+  const record = { ...summary(fields), accountId: current()?.account?.id, status: "running", startedAt: new Date().toISOString(), pid: process.pid };
   try {
     // Include artifacts written before the router had a request index.
     for (const [folder, suffixes] of [
@@ -192,9 +194,8 @@ export async function pruneState(stateDir = defaultStateDir(), days = retentionD
         const stats = await fs.stat(entryPath).catch(() => null);
         if (stats && stats.mtimeMs < cutoff) {
           if (dir === jobsDir) {
-            const jobId = entry.name.endsWith(".key")
-              ? (await readJson(entryPath).catch(() => null))?.nonce
-              : entry.name.split(".")[0];
+            if (entry.name.endsWith(".key")) continue; // Preserve paid replay tombstones even after media expires.
+            const jobId = entry.name.split(".")[0];
             if (jobId && await active(jobId)) continue;
           }
           await fs.rm(entryPath, { force: true }).catch(() => {});

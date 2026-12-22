@@ -104,10 +104,10 @@ export async function atomicWrite(filename, content, { exclusive = false } = {})
   }
 }
 
-export async function readJson(filename) {
+export async function readJson(filename, maxBytes = 65536) {
   try {
     const stat = await fs.lstat(filename);
-    if (!stat.isFile() || stat.size > 65536) throw new LlmRouterError("Invalid router record");
+    if (!stat.isFile() || stat.size > maxBytes) throw new LlmRouterError("Invalid router record");
     return JSON.parse(await fs.readFile(filename, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return null;

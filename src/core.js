@@ -1,3 +1,4 @@
+import { current } from "./hub/context.js";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -1139,6 +1140,7 @@ export async function headlessAsk(options = {}) {
         timeoutMs,
         signal: options.signal,
         museVideo: options.museVideo,
+        museSessionId: options.museSessionId,
         museImages: options.museImages
       })
     );
@@ -1481,7 +1483,7 @@ async function readAnswerFile(answerPath) {
 
 async function runHeadlessProvider({
   provider, model, effort, inputMode, checkEnd,
-  museVideo,
+  museVideo, museSessionId,
   museImages,
   prompt,
   promptPath,
@@ -1494,7 +1496,7 @@ async function runHeadlessProvider({
   const command = config.executable;
   const spec = config.headless({
     model, inputMode, checkEnd,
-    museVideo,
+    museVideo, museSessionId,
     museImages,
     prompt,
     promptPath,
@@ -1773,6 +1775,11 @@ function joinWrappedLines() {
 }
 
 function tmuxGlobalArgs() {
+  const scope=current();
+  if(scope?.account){
+    const id=crypto.createHash("sha256").update(scope.hub.home+"\0"+scope.account.id).digest("hex").slice(0,20);
+    return ["-L","aihub-"+id];
+  }
   if (process.env.LLM_ROUTER_MCP_TMUX_SOCKET) {
     return ["-S", process.env.LLM_ROUTER_MCP_TMUX_SOCKET];
   }
@@ -1994,7 +2001,7 @@ ${full ? paneTail || "" : tailLines(paneTail || "", 240)}
   return fallbackPath;
 }
 
-function resolveSessionName(provider, sessionName) {
+export function resolveSessionName(provider, sessionName) {
   const config = providerConfig(provider);
   return (
     sessionName ||

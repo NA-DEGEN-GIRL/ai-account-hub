@@ -1,3 +1,4 @@
+import { ensureHome } from "./private.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, lstatSync, chmodSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -43,7 +44,7 @@ export function supports(a,purpose) {
 }
 export class Hub {
   constructor(home=defaultHome()){
-    this.home=privateDir(path.resolve(home));
+    this.home=privateDir(ensureHome(home));
     this.state=privateDir(path.join(this.home,"state"));
     this.profiles=privateDir(path.join(this.home,"profiles"));
     this.db=new DatabaseSync(path.join(this.home,"hub.sqlite"));
@@ -110,8 +111,15 @@ export class Hub {
     if(!ready.length) throw Error("No enabled, compatible account for "+provider+"/"+purpose);
     return ready;
   }
+  cooling(id){
+    return this.db.prepare("SELECT untilTime FROM cooldown WHERE accountId=?").get(id)?.untilTime>Date.now();
+  }
+  cool(id,ms){
+    this.db.prepare("INSERT OR REPLACE INTO cooldown VALUES(?,?)").run(id,Date.now()+ms);
+  }
   event(id,purpose,status,elapsed=0){
     this.db.prepare("INSERT INTO activity(accountId,purpose,status,elapsed,at) VALUES(?,?,?,?,?)").run(id,purpose,status,elapsed,Date.now());
+    this.db.prepare("DELETE FROM activity WHERE at<?").run(Date.now()-90*86400000);
   }
   snapshot(){
     const since=Date.now()-86400000;
@@ -126,6 +134,9 @@ CREATE TABLE IF NOT EXISTS account(
   enabled INTEGER NOT NULL, keyRef TEXT UNIQUE, status TEXT NOT NULL DEFAULT 'unchecked', checkedAt INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS system_login ON account(provider) WHERE mode='system';
+CREATE TABLE IF NOT EXISTS pin(provider TEXT,session TEXT,accountId TEXT REFERENCES account(id),PRIMARY KEY(provider,session)) STRICT;
+CREATE TABLE IF NOT EXISTS lease(name TEXT PRIMARY KEY,owner TEXT NOT NULL,pid INTEGER NOT NULL,expires INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS cooldown(accountId TEXT PRIMARY KEY REFERENCES account(id),untilTime INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS route(provider TEXT,purpose TEXT,ids TEXT NOT NULL,PRIMARY KEY(provider,purpose)) STRICT;
 CREATE TABLE IF NOT EXISTS activity(sequence INTEGER PRIMARY KEY,accountId TEXT REFERENCES account(id),
   purpose TEXT NOT NULL,status TEXT NOT NULL,elapsed INTEGER NOT NULL,at INTEGER NOT NULL) STRICT;

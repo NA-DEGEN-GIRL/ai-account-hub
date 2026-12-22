@@ -3,7 +3,8 @@ const providers={codex:"Codex",claude:"Claude",antigravity:"Antigravity",grok:"G
 const purposes={chat:"대화",image:"이미지 생성·편집",analysis:"영상 분석",video:"영상 생성",search:"X 검색"};
 const per={codex:["chat","analysis","image"],claude:["chat"],antigravity:["chat"],grok:["chat","search","video"],muse:["chat","video"]};
 const modes={profile:"전용 프로필",key:"API 키",system:"기본 CLI"};
-const states={ready:"로그인 확인","key-present":"키 설정됨","file-present":"인증 파일 있음","login-required":"로그인 필요","key-missing":"키 누락","cli-missing":"CLI 미설치",unchecked:"미확인","probe-error":"확인 실패","api-login":"API 로그인",ok:"성공",error:"오류",skipped:"건너뜀"};
+const states={ready:"로그인 확인","key-present":"키 설정됨","file-present":"인증 파일 있음","login-required":"로그인 필요","key-missing":"키 누락","cli-missing":"CLI 미설치",unchecked:"미확인","probe-error":"확인 실패","api-login":"API 키로 별도 등록 필요",ok:"성공",error:"오류",skipped:"건너뜀"};
+let generation=0;
 let view,filter="all",order=[],timer;
 let token=sessionStorage.getItem("hub")||"";
 function node(tag,text,cl){
@@ -23,14 +24,16 @@ function notice(message){
   clearTimeout(timer);timer=setTimeout(()=>$("toast").hidden=true,4500);
 }
 function lock(){
-  sessionStorage.removeItem("hub");token="";view=null;
+  generation++;sessionStorage.removeItem("hub");token="";view=null;
   $("main").hidden=$("logout").hidden=true;$("gate").hidden=false;$("dialog").close();
   for(const id of ["rows","recent","stats","order"])$(id).replaceChildren();
 }
 async function request(url="/api/summary",data){
+  const attempt=generation;
   const r=await fetch(url,{method:data?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:data?JSON.stringify(data):undefined});
-  if(r.status===401)lock();
   const json=await r.json();
+  if(generation!==attempt)return;
+  if(r.status===401)lock();
   if(!r.ok)throw Error(json.error);
   view=json;sessionStorage.setItem("hub",token);
   $("main").hidden=$("logout").hidden=false;$("gate").hidden=true;render();

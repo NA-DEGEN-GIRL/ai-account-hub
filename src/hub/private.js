@@ -1,0 +1,38 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+
+const secured=new Set();
+let sid;
+function windowsTool(command,args){
+  return execFileSync(path.join(process.env.SystemRoot,"System32",command+".exe"),args,
+    {encoding:"utf8",windowsHide:true,stdio:["ignore","pipe","pipe"]});
+}
+// The state root is dedicated to this application. Never change permissions on
+// a pre-existing unrelated directory (in particular HOME or a workspace).
+export function ensureHome(home){
+  const dest=path.resolve(home);
+  if(!existsSync(dest))mkdirSync(dest,{recursive:true,mode:0o700});
+  const stat=lstatSync(dest);
+  if(!stat.isDirectory() || stat.isSymbolicLink())throw Error("Unsafe hub home");
+  const dir=realpathSync(dest);
+  if(dir===realpathSync(homedir()) || dir===path.parse(dir).root)throw Error("Use a dedicated hub directory");
+  if(!secured.has(dir)){
+    const entries=readdirSync(dir);
+    if(entries.length && !entries.includes("hub.sqlite") && entries.some(e=>!["profiles","state"].includes(e)))
+      throw Error("AI_HUB_HOME must be a dedicated empty directory or an existing Account Hub home");
+    if(process.platform==="win32"){
+      if(dir.startsWith("\\\\"))throw Error("Use a local NTFS directory for account storage");
+      sid??=windowsTool("whoami",["/user","/fo","csv","/nh"]).match(/S-1-[0-9-]+/)?.[0];
+      if(!sid)throw Error("Unable to determine Windows user SID");
+      windowsTool("icacls",[dir,"/inheritance:r","/grant:r","*"+sid+":(OI)(CI)F","*S-1-5-18:(OI)(CI)F"]);
+    }
+    secured.add(dir);
+  }
+  for(const entry of ["hub.sqlite","hub.sqlite-shm","hub.sqlite-wal"]){
+    const file=path.join(dir,entry);
+    if(existsSync(file)&&!lstatSync(file).isFile())throw Error("Invalid hub database path");
+  }
+  return dir;
+}

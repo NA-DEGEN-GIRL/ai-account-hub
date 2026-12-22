@@ -1,3 +1,4 @@
+import { dispatch, managedSchema } from "./hub/dispatch.js";
 import { readFileSync } from "node:fs";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -32,7 +33,7 @@ import { listRequests, publicResult } from "./history.js";
 import { videoStatus } from "./video-jobs.js";
 import { MEDIA_MODES, xSearch } from "./x-search.js";
 import { generateGrokVideo, grokVideoSchema } from "./grok-video.js";
-import { MUSE_ASPECT_RATIOS, generateMuseVideo, museReferenceImagesSchema } from "./muse-video.js";
+import { MUSE_ASPECT_RATIOS, generateMuseVideo, museReferenceImagesSchema, previousMuseVideoSchema } from "./muse-video.js";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -136,13 +137,19 @@ const outputModeSchema = z
     "Read the answer from a Markdown file (default) or the tmux pane between the markers. Scoped Muse Code defaults to pane because its file writes are workspace-limited."
   );
 
-export async function main() {
+export function createServer(hub, {http=false}={}) {
   const server = new McpServer({
-    name: "llm-router-mcp",
+    name: hub?"ai-account-hub":"llm-router-mcp",
     version
   });
 
-  server.registerTool(
+  const register=(name,spec,handler)=>server.registerTool(name,hub?managedSchema(name,spec):spec,
+    tool(hub?(args,extra)=>dispatch(hub,name,args,extra,handler,http):handler));
+  if(hub)register("hub_accounts",{
+    title:"Account routing",description:"List account IDs, providers, enabled state, priority and explicit routes. Credentials are never returned.",inputSchema:{}
+  },()=>({accounts:hub.list().map(({id,provider,enabled,priority,status,mode})=>({id,provider,enabled,priority,status,mode})),routes:hub.routes()}));
+
+  register(
     "llm_list_providers",
     {
       title: "List LLM providers",
@@ -155,14 +162,14 @@ export async function main() {
           .describe("Also look up tmux and each provider CLI on PATH.")
       }
     },
-    tool(async ({ check }) => ({
+    (async ({ check }) => ({
       routerVersion: version,
       providers: listProviders(),
       ...(check ? { check: await checkProviders() } : {})
     }))
   );
 
-  server.registerTool(
+  register(
     "llm_requests",
     {
       title: "List recent router requests",
@@ -177,10 +184,10 @@ export async function main() {
         stateDir: optionalCommon.stateDir
       }
     },
-    tool(listRequests)
+    listRequests
   );
 
-  server.registerTool(
+  register(
     "llm_write_input",
     {
       title: "Write Markdown input",
@@ -196,10 +203,10 @@ export async function main() {
         stateDir: optionalCommon.stateDir
       }
     },
-    tool(async (args) => await writeInputFile(args))
+    (async (args) => await writeInputFile(args))
   );
 
-  server.registerTool(
+  register(
     "llm_tmux_start",
     {
       title: "Start persistent LLM tmux session",
@@ -214,10 +221,10 @@ export async function main() {
         ...sessionCreation
       }
     },
-    tool(async (args, extra) => await ensureSession({ ...args, signal: extra.signal }))
+    (async (args, extra) => await ensureSession({ ...args, signal: extra.signal }))
   );
 
-  server.registerTool(
+  register(
     "llm_tmux_send",
     {
       title: "Send Markdown input to persistent LLM",
@@ -236,10 +243,10 @@ export async function main() {
         ...sessionCreation
       }
     },
-    tool(async (args, extra) => await sendInput({ ...args, signal: extra.signal }))
+    (async (args, extra) => await sendInput({ ...args, signal: extra.signal }))
   );
 
-  server.registerTool(
+  register(
     "llm_tmux_wait_start",
     {
       title: "Wait for persistent LLM start marker",
@@ -255,10 +262,10 @@ export async function main() {
         stateDir: optionalCommon.stateDir
       }
     },
-    tool(async (args, extra) => await waitForStart({ ...args, signal: extra.signal }))
+    (async (args, extra) => await waitForStart({ ...args, signal: extra.signal }))
   );
 
-  server.registerTool(
+  register(
     "llm_tmux_wait",
     {
       title: "Wait for persistent LLM response",
@@ -275,7 +282,7 @@ export async function main() {
         stateDir: optionalCommon.stateDir
       }
     },
-    tool(
+    (
       async (args, extra) =>
         await waitForResponse({
           ...args,
@@ -285,7 +292,7 @@ export async function main() {
     )
   );
 
-  server.registerTool(
+  register(
     "llm_tmux_ask",
     {
       title: "Ask persistent LLM and wait",
@@ -307,13 +314,13 @@ export async function main() {
         ...sessionCreation
       }
     },
-    tool(
+    (
       async (args, extra) =>
         await tmuxAsk({ ...args, signal: extra.signal, onProgress: progressSender(extra) })
     )
   );
 
-  server.registerTool(
+  register(
     "llm_headless_ask",
     {
       title: "Ask LLM once without persistent context",
@@ -336,12 +343,12 @@ export async function main() {
         stateDir: optionalCommon.stateDir
       }
     },
-    tool(async (args, extra) =>
+    (async (args, extra) =>
       await headlessAsk({ ...args, signal: extra.signal, onProgress: progressSender(extra) })
     )
   );
 
-  server.registerTool(
+  register(
     "llm_tmux_status",
     {
       title: "Check persistent LLM tmux status",
@@ -358,10 +365,10 @@ export async function main() {
         stateDir: optionalCommon.stateDir
       }
     },
-    tool(async (args) => await status(args))
+    (async (args) => await status(args))
   );
 
-  server.registerTool(
+  register(
     "llm_tmux_capture",
     {
       title: "Capture persistent LLM tmux pane",
@@ -372,10 +379,10 @@ export async function main() {
         lines: z.number().int().positive().optional()
       }
     },
-    tool(async (args) => ({ paneText: await capturePane(args) }))
+    (async (args) => ({ paneText: await capturePane(args) }))
   );
 
-  server.registerTool(
+  register(
     "llm_tmux_release",
     {
       title: "Release an abandoned tmux request",
@@ -385,10 +392,10 @@ export async function main() {
         nonce: z.string().describe("The activeNonce from llm_tmux_status.")
       }
     },
-    tool(releaseSessionTurn)
+    releaseSessionTurn
   );
 
-  server.registerTool(
+  register(
     "llm_tmux_kill",
     {
       title: "Kill persistent LLM tmux session",
@@ -399,20 +406,20 @@ export async function main() {
         sessionName: optionalCommon.sessionName
       }
     },
-    tool(async (args) => ({ killed: await killSession(args) }))
+    (async (args) => ({ killed: await killSession(args) }))
   );
 
-  server.registerTool(
+  register(
     "llm_video_status",
     {
       title: "Check or recover a video job",
       description: "Look up one Muse or Grok video by nonce or idempotencyKey. Recheck the local MP4 without generating or billing another clip.",
       inputSchema: { nonce: nonceSchema, idempotencyKey, stateDir: optionalCommon.stateDir }
     },
-    tool(async (args) => ({ ...await videoStatus(args), ok: true }))
+    (async (args) => ({ ...await videoStatus(args), ok: true }))
   );
 
-  server.registerTool(
+  register(
     "llm_grok_video",
     {
       title: "Generate a video with Grok Imagine",
@@ -426,20 +433,21 @@ export async function main() {
         stateDir: optionalCommon.stateDir
       }
     },
-    tool(async (args, extra) =>
+    (async (args, extra) =>
       await generateGrokVideo({ ...args, signal: extra.signal, onProgress: progressSender(extra) })
     )
   );
 
-  server.registerTool(
+  register(
     "llm_muse_video",
     {
       title: "Generate a video with Muse Code",
       description:
-        "Ask Muse Code 1.5+ for one Muse Video 2 clip from text and optionally 1–20 reference images. Uses subscription allowance or API billing and may take several minutes. Returns a local MP4 path. Check for an existing job before retrying an interrupted request.",
+        "Ask Muse Code 1.5+ for one Muse Video 2 clip from text and optionally 1–20 reference images. referenceImages can guide the opening, middle and last frames with roles such as First frame, State at about 5 seconds and Last frame. Example: Open directly on @Image1 … reaching the state in @Image2 around 5 seconds … ending on @Image3. These are instructions, not guaranteed frame locks. Optional previous_video continues a local clip or existing video ID. Uses subscription allowance or API billing and may take several minutes. Returns a local MP4 path. Check for an existing job before retrying an interrupted request.",
       inputSchema: {
         prompt: z.string().trim().min(1).describe("Scene, action, camera, style and sound for one shot."),
         referenceImages: museReferenceImagesSchema,
+        previous_video: previousMuseVideoSchema,
         effort, idempotencyKey,
         durationSeconds: z.number().int().min(4).max(30).optional().describe("Requested length in seconds, default 4."),
         aspectRatio: z.enum(MUSE_ASPECT_RATIOS).optional().describe("Requested frame shape, default 16:9."),
@@ -448,12 +456,12 @@ export async function main() {
         stateDir: optionalCommon.stateDir
       }
     },
-    tool(async (args, extra) =>
+    (async (args, extra) =>
       await generateMuseVideo({ ...args, signal: extra.signal, onProgress: progressSender(extra) })
     )
   );
 
-  server.registerTool(
+  register(
     "llm_x_search",
     {
       title: "Search X (Twitter) through Grok",
@@ -481,11 +489,16 @@ export async function main() {
         stateDir: optionalCommon.stateDir
       }
     },
-    tool(async (args, extra) => await xSearch({ ...args, signal: extra.signal, onProgress: progressSender(extra) }))
+    (async (args, extra) => await xSearch({ ...args, signal: extra.signal, onProgress: progressSender(extra) }))
   );
 
+  return server;
+}
+
+export async function main(hub) {
+  const server=createServer(hub);
   // Old prompts, answers, and media go after the retention period.
-  const prune = () => pruneState().catch(() => {});
+  const prune = () => pruneState(hub?.state).catch(() => {});
   prune();
   setInterval(prune, 60 * 60 * 1000).unref();
 

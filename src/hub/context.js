@@ -1,12 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { homedir } from "node:os";
+import { createHash } from "node:crypto";
 import path from "node:path";
-import { existsSync, writeFileSync } from "node:fs";
+import { readFileSync, lstatSync, writeFileSync } from "node:fs";
 import { privateDir } from "./store.js";
 
 const active=new AsyncLocalStorage();
 export const current=()=>active.getStore();
-const safe=/^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|PROCESSOR_ARCHITECTURE|LANG|LC_ALL|TERM|COLORTERM|NO_COLOR|USER|USERNAME|LOGNAME|SHELL|DISPLAY|WAYLAND_DISPLAY|SYSTEMDRIVE|TZ|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
+export const withHub=(hub,fn)=>active.run({hub,env:environment(hub,{mode:"system",provider:"none"})},fn);
+const safe=/^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|PROCESSOR_ARCHITECTURE|LANG|LC_ALL|TERM|COLORTERM|NO_COLOR|USER|USERNAME|LOGNAME|SHELL|DISPLAY|WAYLAND_DISPLAY|SYSTEMDRIVE|TZ|SSL_CERT_FILE|SSL_CERT_DIR|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS)$/i;
 export const keyNames={codex:"CODEX_API_KEY",claude:"ANTHROPIC_API_KEY",grok:"XAI_API_KEY",muse:"META_API_KEY"};
 
 export function environment(hub,a,source=process.env) {
@@ -25,7 +27,18 @@ export function environment(hub,a,source=process.env) {
     env.HOMEPATH=home.slice(2);
     if(isolated){privateDir(env.APPDATA);privateDir(local)}
   }
+  if(!isolated){
+    for(const key of ["DBUS_SESSION_BUS_ADDRESS","XDG_RUNTIME_DIR"])if(source[key])env[key]=source[key];
+  }
   switch(a.provider){
+    case "antigravity":
+      if(isolated){
+        env.ANTIGRAVITY_GEMINI_DIR=privateDir(path.join(home,".gemini"));
+        env.ANTIGRAVITY_APP_DATA_DIR=privateDir(path.join(env.ANTIGRAVITY_GEMINI_DIR,"antigravity-cli"));
+        env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE="1";
+        env.ANTIGRAVITY_CREDENTIAL_SCOPE="aihub-"+createHash("sha256").update(home).digest("hex").slice(0,24);
+      }
+      break;
     case "codex":
       env.CODEX_HOME=path.join(home,".codex");
       if(isolated){
@@ -49,7 +62,13 @@ export function environment(hub,a,source=process.env) {
 
 export function hasLocalAuth(env,provider){
   const file=provider==="grok"?path.join(env.GROK_HOME,"auth.json"):env.MUSE_AUTH_PATH;
-  return !!file && existsSync(file);
+  try{
+    const stat=lstatSync(file);
+    if(!stat.isFile() || stat.size>1024*1024)return false;
+    const data=JSON.parse(readFileSync(file,"utf8"));
+    const entries=provider==="grok"?Object.values(data):[data?.providers?.meta];
+    return entries.some(x=>x && [x.key,x.access_token,x.api_key,x.refresh_token].some(s=>typeof s==="string"&&s.trim().length>0));
+  }catch{return false}
 }
 
 export function withAccount(hub,a,fn){

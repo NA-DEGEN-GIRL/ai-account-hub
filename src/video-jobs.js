@@ -1,6 +1,7 @@
+import { current } from "./hub/context.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import { renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -38,11 +39,25 @@ export async function beginVideo(options, provider, settings, references, sessio
   const cwd = await createVideoWorkspace(stateDir, nonce);
   const { filenames, hashes } = await stageReferences(references, cwd, options.signal,
     provider === "grok" ? { minSide: 1 } : {});
+  if (provider === "muse" && options.previous_video?.path) {
+    const previous = path.join(cwd, "previous.mp4");
+    try {
+      await fs.copyFile(options.previous_video.path, previous, constants.COPYFILE_EXCL);
+      if (!(await validateMp4(previous)) || (await videoDigest(previous)) !== settings.previousDigest)
+        throw new LlmRouterError("Previous clip changed during staging");
+    } catch (error) {
+      await fs.unlink(previous).catch(()=>{});
+      for(const name of filenames) await fs.unlink(path.join(cwd,name)).catch(()=>{});
+      await fs.rmdir(cwd).catch(()=>{});
+      throw error;
+    }
+  }
   const fingerprint = digest(JSON.stringify({ provider, settings, hashes }));
   const record = {
-    mode: "video", provider, nonce, sessionId, cwd, model: settings.model || null, effort: settings.effort,
+    mode: "video", provider, nonce, accountId: current()?.account?.id, sessionId, cwd, model: settings.model || null, effort: settings.effort,
     status: "running", startedAt: new Date().toISOString(), deadline: Date.now() + timeoutMs + 60000,
-    fingerprint, pid: process.pid
+    fingerprint, pid: process.pid,
+    ...(provider === "muse" ? {submission:{verified:false,source:null,prompt:null,imageOrder:null,reason:"No verified Muse tool call available"}} : {})
   };
   let created = false;
   let prepared = false;
@@ -72,6 +87,7 @@ export async function beginVideo(options, provider, settings, references, sessio
   } finally {
     if (!prepared) {
       if (created) await fs.unlink(filename).catch(() => {});
+      if (settings.previousDigest) await fs.unlink(path.join(cwd,"previous.mp4")).catch(()=>{});
       for (const name of filenames) await fs.unlink(path.join(cwd, name)).catch(() => {});
       await fs.rmdir(cwd).catch(() => {});
     }
@@ -101,6 +117,13 @@ export function noteGrokCompletion({ record, filename }, media, videoTool) {
 }
 
 async function mergeReceipt(filename, record) {
+  if (record.provider === "muse") {
+    if (!record.submission?.verified && record.sessionId) {
+      const proof = await readJson(filename + ".receipt").catch(()=>null);
+      if (proof?.sessionId === record.sessionId && proof.submission) record.submission = proof.submission;
+    }
+    return;
+  }
   if (record.provider !== "grok" || record.media) return;
   const receipt = await readJson(filename + ".receipt");
   if (receipt?.sessionId && receipt.sessionId === record.sessionId) {
@@ -138,6 +161,7 @@ async function recoverFile(record) {
 function describe(record) {
   return {
     ...summary(record), success: record.status === "completed", retryable: record.status === "failed_not_submitted",
+    ...(record.submission ? { submission: record.submission } : {}),
     ...(record.bytes ? { bytes: record.bytes } : {}),
     ...(record.videoTool ? { videoTool: record.videoTool } : {}),
     ...(record.jobCompleted ? { jobCompleted: true } : {})
@@ -156,6 +180,7 @@ export async function videoStatus(options = {}) {
   if (!record || record.nonce !== nonce || typeof record.cwd !== "string" || path.relative(record.cwd, path.join(stateDir, "media", nonce)) !== "") {
     throw new LlmRouterError("No video job record in this stateDir", { code: "VIDEO_NOT_FOUND", nonce });
   }
+  if (record.provider === "muse") await mergeReceipt(filename, record);
   const status = liveStatus(record);
   if (status === "running" || status === "failed_not_submitted") return describe(record);
   await mergeReceipt(filename, record);

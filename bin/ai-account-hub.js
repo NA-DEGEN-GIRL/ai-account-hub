@@ -5,7 +5,7 @@ import { probe, adopt, login } from "../src/hub/accounts.js";
 import { listen, serviceToken } from "../src/hub/web.js";
 import { terminateChildren } from "../src/process.js";
 
-const usage="ai-account-hub [--home DIR] init [--adopt] | accounts | add PROVIDER ID [--system | --key-ref HUB_KEY_NAME] [--priority N] | login ID [--device] | probe [ID] | enable ID | disable ID | priority ID N | route PROVIDER PURPOSE [ID ...] | status | web [--port 4765] | token [admin|mcp] | mcp | serve";
+const usage="ai-account-hub [--home DIR] init [--adopt] | accounts | add PROVIDER ID [--system | --key-ref HUB_KEY_NAME] [--priority N] | login ID [--device] | probe [ID] | enable ID | disable ID | priority ID N | route PROVIDER PURPOSE [ID ...] | status | web [--port 4765] | token [admin|mcp] | call TOOL < input.json | mcp | serve";
 const print=data=>console.log(JSON.stringify(data,null,2));
 async function start(){
   const {values:v,positionals:[cmd,...args]}=parseArgs({allowPositionals:true,options:{
@@ -42,6 +42,10 @@ async function start(){
         const stop=()=>{terminateChildren();server.close(()=>h.close());server.closeAllConnections()};
         process.once("SIGINT",stop);process.once("SIGTERM",stop);
         running=true;break;
+      }
+      case "call":{
+        const {invoke,jsonInput}=await import("../src/hub/invoke.js");
+        print(await invoke(h,first,await jsonInput()));break;
       }
       case "mcp":await (await import("../src/server.js")).main(h);running=true;break;
       default:throw Error(usage);
