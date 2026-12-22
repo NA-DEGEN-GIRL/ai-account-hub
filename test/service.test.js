@@ -82,7 +82,7 @@ if (process.platform === "win32") {
       "if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath './private data/admin.secret')) { throw 'Unexpected data folder' }",
       "if ($env:AI_HUB_HOME -ne 'caller-value') { throw 'Launcher changed parent environment' }",
     ].join("; ");
-    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+    execFileSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
       cwd: root,
       env: { ...process.env, TEST_HUB_DIR: dir },
       windowsHide: true,

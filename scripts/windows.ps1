@@ -16,7 +16,8 @@ function Get-HubServer {
   if (-not (Test-Path -LiteralPath $Record -PathType Leaf)) { return }
   $Info=Get-Content -Raw -LiteralPath $Record | ConvertFrom-Json
   $Existing=Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = "+[int]$Info.processId)
-  if ($Existing -and $Existing.ExecutablePath -eq $Node -and ($Existing.CommandLine.IndexOf('"'+$Cli+'" serve --port '+[int]$Info.port,[StringComparison]::OrdinalIgnoreCase) -ge 0) -and $Existing.CreationDate.ToUniversalTime().Ticks.ToString() -eq $Info.started) { return $Info }
+  $ExpectedNode=if ($Info.executablePath) { $Info.executablePath } else { $Node }
+  if ($Existing -and $Existing.ExecutablePath -eq $ExpectedNode -and ($Existing.CommandLine.IndexOf('"'+$Cli+'" serve --port '+[int]$Info.port,[StringComparison]::OrdinalIgnoreCase) -ge 0) -and $Existing.CreationDate.ToUniversalTime().Ticks.ToString() -eq $Info.started) { return $Info }
 }
 if ($Action -eq 'Install') {
   if (Get-HubServer) { throw 'Stop the managed process before replacing dependencies.' }
@@ -83,6 +84,6 @@ if (-not $Ready -or -not $Instance -or $Child.HasExited) {
   if (-not $Child.HasExited) { $Child.Kill() }
   throw "Server startup failed. Check $Log"
 }
-@{processId=$Child.Id;port=$Port;instance=$InstanceId;started=$Instance.CreationDate.ToUniversalTime().Ticks.ToString()} | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding ASCII
+@{processId=$Child.Id;port=$Port;instance=$InstanceId;executablePath=$Instance.ExecutablePath;started=$Instance.CreationDate.ToUniversalTime().Ticks.ToString()} | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
 Write-Output "AI Account Hub http://127.0.0.1:$Port"
 Write-Output 'Use .\scripts\windows.ps1 Token for the local admin key.'

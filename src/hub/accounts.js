@@ -1,5 +1,5 @@
 import { hasVideoPlugin } from "./plugins.js";
-import { exhausted, readLimitsUnderLock } from "./limits.js";
+import { exhausted, probeRoutingLimits } from "./limits.js";
 import { BusyError, serialized } from "./locks.js";
 import { spawn } from "node:child_process";
 import { childEnv, findExecutable, resolveSpawn, runCommand } from "../process.js";
@@ -62,11 +62,7 @@ async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = fa
       )
         return "plugin-missing";
       if (a.provider === "codex") {
-        const cached = hub.limits(a.id);
-        if (checkLimits && (!cached || Date.now() - cached.checkedAt > 300000)) {
-          signal?.throwIfAborted();
-          await readLimitsUnderLock(hub, a, signal).catch(() => null);
-        }
+        if (checkLimits) await probeRoutingLimits(hub, a, signal);
         if (exhausted(hub.limits(a.id))) return "quota-exhausted";
       }
       return "ready";

@@ -88,6 +88,9 @@ if [[ "${1:-}" == "--start" ]]; then
       pid="$(systemctl --user show ai-account-hub.service --property=MainPID --value)"
       if ! ss -Hltnp "sport = :$port" | grep -F "pid=$pid," >/dev/null; then sleep 0.5; continue; fi
       printf 'AI Account Hub http://127.0.0.1:%s\n' "$port"
+      if ! systemctl --user is-enabled --quiet ai-account-hub.service; then
+        printf '%s\n' 'Automatic startup is off. To opt in: systemctl --user enable ai-account-hub.service'
+      fi
       if [[ "$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || :)" != yes ]]; then
         printf '%s\n' 'User lingering is off. Logout can stop this service. See the server guide.'
       fi

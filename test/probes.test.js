@@ -94,3 +94,34 @@ test("controllers ignore dead owners and the activity log counts legacy success:
     db.close();
   }
 });
+
+test("a failed quota endpoint pauses only its own automatic reads across processes, never the account", async (t) => {
+  const { probeRoutingLimits } = await import("../src/hub/limits.js");
+  const home = await tempDir(t, "quota-retry-");
+  const first = new Hub(home),
+    other = new Hub(home);
+  try {
+    const a = first.add({ provider: "codex", id: "one" });
+    const b = first.add({ provider: "codex", id: "two" });
+    const attempted = [];
+    const fail = async (hub, account, signal) => {
+      attempted.push(account.id);
+      signal.throwIfAborted();
+      throw Error("no quota response");
+    };
+    await probeRoutingLimits(first, a, undefined, fail);
+    await probeRoutingLimits(other, a, undefined, fail);
+    await probeRoutingLimits(other, b, undefined, fail);
+    assert.deepEqual(attempted, ["one", "two"]);
+    assert.equal(other.cooling(a.id), false);
+    first.db.prepare("UPDATE limit_backoff SET retryAfter=0").run();
+    await probeRoutingLimits(other, a, undefined, fail);
+    assert.deepEqual(attempted, ["one", "two", "one"]);
+    await assert.rejects(probeRoutingLimits(first, b, AbortSignal.abort(), fail), { name: "AbortError" });
+    await probeRoutingLimits(other, b, undefined, fail);
+    assert.deepEqual(attempted, ["one", "two", "one", "two"]);
+  } finally {
+    other.close();
+    first.close();
+  }
+});

@@ -29,10 +29,22 @@ export function codexProbe(cwd, method, signal) {
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", cancel);
+      const complete = () => {
+        if (value !== undefined) resolve(value);
+        else reject(signal?.reason ?? Error("Codex account information unavailable"));
+      };
+      if (!child.pid || child.exitCode !== null || child.signalCode) return complete();
+      // taskkill runs asynchronously on Windows. Returning while it is still
+      // pending leaves a locked working directory and overlaps the next probe.
+      const onClosed = () => {
+        clearTimeout(bound);
+        child.off("close", onClosed);
+        complete();
+      };
+      const bound = setTimeout(onClosed, 3000);
+      child.once("close", onClosed);
       child.stdin.end();
-      if (child.exitCode === null && !child.signalCode) killProcessTree(child, group);
-      if (value !== undefined) resolve(value);
-      else reject(signal?.reason ?? Error("Codex account information unavailable"));
+      killProcessTree(child, group);
     };
     const timer = setTimeout(cancel, plugins ? 10000 : 20000);
     signal?.addEventListener("abort", cancel, { once: true });
