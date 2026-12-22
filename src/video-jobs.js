@@ -1,0 +1,211 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import { renameSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+import {
+  LlmRouterError, defaultStateDir, ensurePrivateDir, makeNonce, normalizeTimeout,
+  readJson, throwIfAborted, validateNonce, writeJson
+} from "./runtime.js";
+import { liveStatus, summary } from "./history.js";
+import { createVideoWorkspace, findMuseVideo, saveGrokVideo, stageReferences, validateMp4, videoDigest } from "./video-files.js";
+
+function digest(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function keyPath(stateDir, key) {
+  if (typeof key !== "string" || !key.trim() || key.length > 200) {
+    throw new LlmRouterError("idempotencyKey must contain 1 to 200 characters");
+  }
+  return path.join(stateDir, "video-jobs", digest(key.trim()) + ".key");
+}
+
+function jobPath(stateDir, nonce) {
+  validateNonce(nonce);
+  return path.join(stateDir, "video-jobs", nonce + ".json");
+}
+
+// The journal lives outside the agent's working directory. The key never
+// reaches the CLI. File names are irrelevant, ordered content and roles count.
+export async function beginVideo(options, provider, settings, references, sessionId) {
+  const stateDir = path.resolve(options.stateDir || defaultStateDir());
+  const timeoutMs = normalizeTimeout(options.timeoutMs, 1_500_000);
+  const key = options.idempotencyKey === undefined ? null : keyPath(stateDir, options.idempotencyKey);
+  const nonce = makeNonce();
+  const filename = jobPath(stateDir, nonce);
+  throwIfAborted(options.signal);
+  const cwd = await createVideoWorkspace(stateDir, nonce);
+  const { filenames, hashes } = await stageReferences(references, cwd, options.signal,
+    provider === "grok" ? { minSide: 1 } : {});
+  const fingerprint = digest(JSON.stringify({ provider, settings, hashes }));
+  const record = {
+    mode: "video", provider, nonce, sessionId, cwd, model: settings.model || null, effort: settings.effort,
+    status: "running", startedAt: new Date().toISOString(), deadline: Date.now() + timeoutMs + 60000,
+    fingerprint, pid: process.pid
+  };
+  let created = false;
+  let prepared = false;
+  try {
+    await ensurePrivateDir(path.dirname(filename));
+    throwIfAborted(options.signal);
+    await writeJson(filename, record, { exclusive: true });
+    created = true;
+    if (key) {
+      // The immutable pointer is published only after its target exists. A
+      // retry after a proven launch failure gets a fresh workspace and nonce.
+      try {
+        await writeJson(key, { nonce, fingerprint }, { exclusive: true });
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        const previous = await readJson(key);
+        if (previous?.fingerprint !== fingerprint) {
+          throw new LlmRouterError("This idempotencyKey is already bound to a different video request.", {
+            code: "IDEMPOTENCY_CONFLICT", nonce: previous?.nonce, retryable: false
+          });
+        }
+        return { reused: { ...await videoStatus({ stateDir, nonce: previous.nonce }), reused: true } };
+      }
+    }
+    prepared = true;
+    return { record, filename, filenames, stateDir, timeoutMs, key };
+  } finally {
+    if (!prepared) {
+      if (created) await fs.unlink(filename).catch(() => {});
+      for (const name of filenames) await fs.unlink(path.join(cwd, name)).catch(() => {});
+      await fs.rmdir(cwd).catch(() => {});
+    }
+  }
+}
+
+// Checkpoint the small, matched tool receipt before the CLI exits. The
+// readline callback is synchronous. Never save the full event or user prompt.
+export function noteGrokCompletion({ record, filename }, media, videoTool) {
+  if (typeof media.path !== "string" || !path.isAbsolute(media.path) ||
+      media.filename !== path.basename(media.path) || !/\.mp4$/i.test(media.path)) {
+    throw new LlmRouterError("Grok returned no local MP4 asset");
+  }
+  record.media = { path: media.path, filename: media.filename };
+  record.jobCompleted = true;
+  record.videoTool = videoTool;
+  const tmp = filename + "." + makeNonce() + ".tmp";
+  try {
+    // stdout can deliver the final line after a timeout rejected the run.
+    // Keep this proof independent from any in-flight terminal journal write.
+    const proof = { sessionId: record.sessionId, media: record.media, videoTool, jobCompleted: true };
+    writeFileSync(tmp, JSON.stringify(proof), { flag: "wx", mode: 0o600 });
+    renameSync(tmp, filename + ".receipt");
+  } finally {
+    try { unlinkSync(tmp); } catch { /* already renamed */ }
+  }
+}
+
+async function mergeReceipt(filename, record) {
+  if (record.provider !== "grok" || record.media) return;
+  const receipt = await readJson(filename + ".receipt");
+  if (receipt?.sessionId && receipt.sessionId === record.sessionId) {
+    record.media = receipt.media;
+    record.jobCompleted = true;
+    record.videoTool = receipt.videoTool;
+  }
+}
+
+async function locateVideo(record) {
+  const { cwd, provider } = record;
+  for (const dir of [path.dirname(cwd), cwd]) {
+    if (!(await fs.lstat(dir).catch(() => null))?.isDirectory()) return null;
+  }
+  const startedAt = Date.parse(record.startedAt);
+  if (!Number.isFinite(startedAt)) return null;
+  if (provider === "muse") return findMuseVideo(cwd, startedAt, record.videoPath);
+  if (provider !== "grok" || !record.media) return null;
+  const videoPath = path.join(cwd, "grok.mp4");
+  if (record.videoPath === videoPath) {
+    const bytes = await validateMp4(videoPath);
+    if (bytes && (await fs.lstat(videoPath)).mtimeMs >= startedAt - 2000) return { videoPath, bytes };
+  }
+  return saveGrokVideo(record.media, cwd, startedAt);
+}
+
+async function recoverFile(record) {
+  const file = await locateVideo(record);
+  if (!file) return null;
+  const checksum = await videoDigest(file.videoPath);
+  if (record.checksum && record.checksum !== checksum) return null;
+  return { ...file, checksum };
+}
+
+function describe(record) {
+  return {
+    ...summary(record), success: record.status === "completed", retryable: record.status === "failed_not_submitted",
+    ...(record.bytes ? { bytes: record.bytes } : {}),
+    ...(record.videoTool ? { videoTool: record.videoTool } : {}),
+    ...(record.jobCompleted ? { jobCompleted: true } : {})
+  };
+}
+
+export async function videoStatus(options = {}) {
+  if ((options.nonce === undefined) === (options.idempotencyKey === undefined)) {
+    throw new LlmRouterError("Supply exactly one of nonce or idempotencyKey");
+  }
+  const stateDir = path.resolve(options.stateDir || defaultStateDir());
+  const nonce = options.nonce ?? (await readJson(keyPath(stateDir, options.idempotencyKey)))?.nonce;
+  if (!nonce) throw new LlmRouterError("No video job for this key in this stateDir", { code: "VIDEO_NOT_FOUND" });
+  const filename = jobPath(stateDir, nonce);
+  const record = await readJson(filename);
+  if (!record || record.nonce !== nonce || typeof record.cwd !== "string" || path.relative(record.cwd, path.join(stateDir, "media", nonce)) !== "") {
+    throw new LlmRouterError("No video job record in this stateDir", { code: "VIDEO_NOT_FOUND", nonce });
+  }
+  const status = liveStatus(record);
+  if (status === "running" || status === "failed_not_submitted") return describe(record);
+  await mergeReceipt(filename, record);
+  const file = await recoverFile(record).catch(() => null);
+  if (file) {
+    if (record.status === "completed") return describe({ ...record, ...file });
+    const updated = { ...record, ...file, status: "completed", recovered: true, finishedAt: new Date().toISOString() };
+    await writeJson(filename, updated);
+    return describe(updated);
+  }
+  return { ...describe({ ...record, status: "unknown", videoPath: undefined, bytes: undefined }),
+    warning: "No verified local MP4. Check the provider before requesting a different key." };
+}
+
+// Called after both normal and exceptional CLI exits. A timeout after a paid
+// render is not proof of failure. Never generate a second clip here.
+export async function finishVideo(job, details, failure) {
+  const { record, filename } = job;
+  const completed = { ...record, ...summary(details), finishedAt: new Date().toISOString(),
+    videoTool: details.videoTool, jobCompleted: details.jobCompleted,
+    timedOut: failure?.details?.timedOut ?? details.timedOut, cancelled: failure?.details?.cancelled ?? details.cancelled };
+  let file;
+  try {
+    await mergeReceipt(filename, completed);
+    file = await recoverFile(completed);
+  } catch (error) {
+    failure ??= error;
+  }
+  if (!file) {
+    const notSubmitted = failure?.details?.notSubmitted === true && !completed.jobCompleted;
+    completed.status = notSubmitted ? "failed_not_submitted" : "unknown";
+    await writeJson(filename, completed);
+    if (notSubmitted && job.key && (await readJson(job.key))?.nonce === record.nonce) {
+      await fs.unlink(job.key);
+    }
+    const missing = record.provider === "muse" ? "Muse Code produced no valid MP4 in generated_videos/" : "No verified MP4 found";
+    throw new LlmRouterError(failure?.message || missing, {
+      ...details, ...describe(completed), hint: failure?.details?.hint,
+      ...(record.provider === "muse" && failure?.details?.stderr ? {
+        stderr: String(failure.details.stderr).replace(/https?:\/\/\S+/gi, "[url]").slice(-1500)
+      } : {})
+    });
+  }
+  Object.assign(completed, file, { status: "completed" });
+  if (failure || details.exitCode) completed.recovered = true;
+  const result = { ...details, ...describe(completed) };
+  try {
+    await writeJson(filename, completed);
+  } catch {
+    result.warning = "MP4 verified, but the final job record could not be saved. Keep the returned videoPath.";
+  }
+  return result;
+}

@@ -1,0 +1,23 @@
+{
+  "name": "llm-router-mcp",
+  "version": "0.4.0",
+  "description": "Local MCP server for Codex, Claude, Grok, Antigravity and Muse Code with tmux sessions, one-shot calls and Grok Imagine and Muse video generation.",
+  "type": "module",
+  "bin": {
+    "llm-router-mcp": "./bin/llm-router-mcp.js"
+  },
+  "scripts": {
+    "start": "node ./bin/llm-router-mcp.js",
+    "test": "node --test test/*.test.js",
+    "test:real": "node ./scripts/e2e-real.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.21.1",
+    "image-size": "2.1.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {}
+}
