@@ -221,3 +221,30 @@ test("a busy media lease can fall back before submission, never after a handler 
   );
   assert.deepEqual(submitted, ["second", "first"]);
 });
+
+test("allow preconfigured owner-only service.env, refuse a shared file on Linux", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-service-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "service.env");
+  fs.writeFileSync(file, "HUB_KEY_EXAMPLE=unit-test\n", { mode: 0o600 });
+  const h = new Hub(dir);
+  h.close();
+  if (process.platform !== "win32") {
+    fs.chmodSync(file, 0o644);
+    assert.throws(() => new Hub(dir), /owner-only/);
+  }
+});
+test("the media lock rechecks an account that started cooling during probe", async (t) => {
+  const h = setup(t);
+  for (const id of ["a", "b"]) h.add({ provider: "muse", id });
+  const plan = {
+    provider: "muse",
+    purpose: "video",
+    check: async (db, a) => {
+      if (a.id === "a") db.cool(a.id, 20000);
+      return "ready";
+    },
+  };
+  const actual = await route(h, plan, (a) => a.id);
+  assert.equal(actual, "b");
+});

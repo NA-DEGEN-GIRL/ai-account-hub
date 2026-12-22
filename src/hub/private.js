@@ -27,7 +27,7 @@ export function ensureHome(home) {
     if (
       entries.length &&
       !entries.includes("hub.sqlite") &&
-      entries.some((e) => !["profiles", "state", "exchange"].includes(e))
+      entries.some((e) => !["profiles", "state", "exchange", "service.env"].includes(e))
     )
       throw Error("AI_HUB_HOME must be a dedicated empty directory or an existing Account Hub home");
     if (process.platform === "win32") {
@@ -43,6 +43,16 @@ export function ensureHome(home) {
       ]);
     }
     secured.add(dir);
+  }
+  const envFile = path.join(dir, "service.env");
+  if (existsSync(envFile)) {
+    const s = lstatSync(envFile);
+    if (
+      !s.isFile() ||
+      s.nlink !== 1 ||
+      (process.platform !== "win32" && (s.uid !== process.getuid() || s.mode & 0o077))
+    )
+      throw Error("Use an owner-only service.env file (chmod 600)");
   }
   for (const entry of ["hub.sqlite", "hub.sqlite-shm", "hub.sqlite-wal"]) {
     const file = path.join(dir, entry);

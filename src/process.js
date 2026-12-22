@@ -384,7 +384,7 @@ export function terminateChildren() {
   liveChildren.clear();
 }
 
-function killProcessTree(child, groupKill) {
+export function killProcessTree(child, groupKill) {
   if (!child.pid) {
     return;
   }

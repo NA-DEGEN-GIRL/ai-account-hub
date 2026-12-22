@@ -199,3 +199,16 @@ test("shutdown tracks HTTP work past disconnect and rejects new submissions", as
   assert.deepEqual(await request, { ok: true });
   assert.equal(h.activeRequests.size, 0);
 });
+
+test("unapproved HTTP paths give the same error for missing and existing files", async (t) => {
+  const h = await setup(t);
+  const error = (file) => {
+    try {
+      allowedPath(h, file, true);
+    } catch (e) {
+      return e.message;
+    }
+  };
+  assert.match(error(path.join(h.home, "hub.sqlite")), /permitted workspaces/);
+  assert.equal(error(path.join(h.home, "hub.sqlite")), error(path.join(h.home, "missing.file")));
+});

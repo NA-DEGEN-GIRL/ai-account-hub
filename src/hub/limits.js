@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { withAccount } from "./context.js";
-import { childEnv, findExecutable, resolveSpawn } from "../process.js";
+import { childEnv, findExecutable, resolveSpawn, killProcessTree } from "../process.js";
 import { serialized } from "./locks.js";
 
 export function publicLimits(result) {
@@ -49,7 +49,7 @@ function query(hub) {
       settled = true;
       clearTimeout(timer);
       child.stdin.end();
-      child.kill();
+      if (child.exitCode === null && !child.signalCode) killProcessTree(child, false);
       if (value) resolve(value);
       else reject(Error("Codex rate limits unavailable"));
     };
@@ -88,9 +88,11 @@ function query(hub) {
 }
 export async function refreshLimits(hub, a) {
   if (a.provider !== "codex" || a.mode === "key") throw Error("Limit reporting requires a Codex login");
-  return serialized(hub, "probe:" + a.id, undefined, async () => {
-    const data = await withAccount(hub, a, () => query(hub));
-    hub.db.prepare("INSERT OR REPLACE INTO limits VALUES(?,?)").run(a.id, JSON.stringify(data));
-    return data;
-  });
+  return serialized(hub, "probe:" + a.id, undefined, () => readLimitsUnderLock(hub, a));
+}
+// The routing preflight already holds the account's probe lease.
+export async function readLimitsUnderLock(hub, a) {
+  const data = await withAccount(hub, a, () => query(hub));
+  hub.db.prepare("INSERT OR REPLACE INTO limits VALUES(?,?)").run(a.id, JSON.stringify(data));
+  return data;
 }

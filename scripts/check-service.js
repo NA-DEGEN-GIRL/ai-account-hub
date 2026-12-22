@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// Operates only on loopback. Never print tokens, account identities or prompts.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { parseArgs } from "node:util";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { defaultHome } from "../src/hub/store.js";
+
+const { values } = parseArgs({
+  options: {
+    port: { type: "string" },
+    home: { type: "string" },
+    probe: { type: "boolean" },
+  },
+});
+const port = Number(values.port ?? (process.platform === "win32" ? 4765 : 4766));
+if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw Error("Provide a valid port");
+const base = "http://127.0.0.1:" + port;
+const home = values.home || defaultHome();
+const token = async (name) => {
+  const raw = await readFile(path.join(home, name + ".secret"), "utf8");
+  if (!/^[A-Za-z0-9_-]{43}$/.test(raw)) throw Error("Invalid local service credentials");
+  return { authorization: "Bearer " + raw };
+};
+const [admin, mcp] = await Promise.all([token("admin"), token("mcp")]);
+const local = async (uri, headers, body) => {
+  const res = await fetch(base + uri, {
+    headers: { "content-type": "application/json", ...headers },
+    signal: AbortSignal.timeout(60000),
+    redirect: "error",
+    ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+  });
+  await res.body?.cancel();
+  return res.status;
+};
+assert.equal(await local("/api/summary", {}), 401);
+assert.equal(await local("/api/summary", mcp), 401);
+assert.equal(await local("/mcp", admin, {}), 401);
+assert.equal(await local("/api/summary", admin), 200);
+const client = new Client({ name: "account-hub-install-check", version: "1" });
+try {
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(base + "/mcp"), {
+      requestInit: { headers: mcp, redirect: "error" },
+    }),
+  );
+  const names = (await client.listTools()).tools.map((t) => t.name);
+  assert.equal(names.length, 23);
+  for (const required of [
+    "video_understand",
+    "llm_muse_video",
+    "image_edit",
+    "image_generate",
+    "llm_headless_ask",
+    "hub_accounts",
+  ]) {
+    assert.ok(names.includes(required), "Missing " + required);
+  }
+  const summary = async () => {
+    const r = await client.callTool({ name: "hub_accounts", arguments: {} });
+    assert.ok(!r.isError);
+    return JSON.parse(r.content[0].text);
+  };
+  if (values.probe) {
+    for (const { id, enabled } of (await summary()).accounts) {
+      if (enabled) assert.equal(await local("/api/probe", admin, { id }), 200);
+    }
+  }
+  const { accounts } = await summary();
+  console.log(
+    JSON.stringify(
+      {
+        url: base,
+        tools: names.length,
+        separateTokens: true,
+        accounts: accounts.length,
+        statuses: accounts.map(({ provider, status }) => ({ provider, status })),
+      },
+      null,
+      2,
+    ),
+  );
+} finally {
+  await client.close();
+}

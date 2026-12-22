@@ -1,5 +1,5 @@
 import { hasVideoPlugin } from "./plugins.js";
-import { exhausted } from "./limits.js";
+import { exhausted, readLimitsUnderLock } from "./limits.js";
 import { BusyError, serialized } from "./locks.js";
 import { spawn } from "node:child_process";
 import { childEnv, findExecutable, resolveSpawn, runCommand } from "../process.js";
@@ -28,7 +28,10 @@ export function adopt(hub) {
   }
   return hub.list();
 }
-export async function probe(hub, a, purpose = "chat", signal) {
+export function probe(hub, a, purpose = "chat", signal) {
+  return serialized(hub, "probe:" + a.id, signal, () => probeUnderLock(hub, a, purpose, signal));
+}
+async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = false) {
   let status;
   try {
     status = await withAccount(hub, a, async () => {
@@ -58,7 +61,14 @@ export async function probe(hub, a, purpose = "chat", signal) {
         (await hasVideoPlugin(current().env.CODEX_HOME, hub.state, signal)) === false
       )
         return "plugin-missing";
-      if (a.provider === "codex" && exhausted(hub.limits(a.id))) return "quota-exhausted";
+      if (a.provider === "codex") {
+        const cached = hub.limits(a.id);
+        if (checkLimits && (!cached || Date.now() - cached.checkedAt > 300000)) {
+          signal?.throwIfAborted();
+          await readLimitsUnderLock(hub, a).catch(() => null);
+        }
+        if (exhausted(hub.limits(a.id))) return "quota-exhausted";
+      }
       return "ready";
     });
   } catch (e) {
@@ -118,7 +128,10 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
         hub,
         "probe:" + candidate.id,
         signal,
-        () => check(hub, candidate, purpose, signal),
+        () =>
+          check === probe
+            ? probeUnderLock(hub, candidate, purpose, signal, !account && candidates.length > 1)
+            : check(hub, candidate, purpose, signal),
         wait,
       );
     } catch (e) {
@@ -139,6 +152,7 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
       const call = () => {
         entered = true;
         if (!hub.get(a.id).enabled) throw new NotSubmitted("Disabled");
+        if (!account && hub.cooling(a.id)) throw new NotSubmitted("Cooldown");
         return withAccount(hub, a, () => execute(a));
       };
       result = ["chat", "search"].includes(purpose)

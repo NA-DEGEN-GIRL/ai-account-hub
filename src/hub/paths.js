@@ -14,39 +14,51 @@ export function allowedPath(hub, filename, http = false, dir = false) {
   )
     throw Error("Use a local file path on this host");
   const target = path.resolve(filename);
-  const st = lstatSync(target);
-  if (st.isSymbolicLink() || !(dir ? st.isDirectory() : st.isFile()))
-    throw Error("Expected regular local " + (dir ? "directory" : "file"));
-  const resolved = realpathSync(target);
-  const exchange = hub.exchange;
-  const statePaths = dir
+  const allowedRoots = (process.env.AI_HUB_WORKSPACES || "").split(path.delimiter).filter(Boolean);
+  if (!http) allowedRoots.push(process.cwd());
+  const internal = dir
     ? []
     : ["inputs", "media", "images", "analysis", "responses"].map((k) => path.join(hub.state, k));
-  if (within(exchange, resolved) || statePaths.some((p) => within(p, resolved))) return resolved;
-  const roots = (process.env.AI_HUB_WORKSPACES || "").split(path.delimiter).filter(Boolean);
-  if (!http) roots.push(process.cwd());
-  if (
-    within(hub.home, resolved) ||
-    (dir && within(resolved, hub.home)) ||
-    resolved
-      .split(path.sep)
-      .some((s) =>
-        /^(?:\.ssh|\.aws|\.gnupg|\.grok|\.gemini|\.claude|\.codex|\.config|\.env(?:\..*)?|auth\.json|.*\.secret)$/i.test(
-          s,
-        ),
-      ) ||
-    !roots.some((r) => {
-      try {
-        return within(realpathSync(r), resolved);
-      } catch {
-        return false;
-      }
-    })
-  )
-    throw Error(
-      "Path outside permitted workspaces. Use the exchange directory or configure AI_HUB_WORKSPACES.",
+  const denied = () =>
+    Error(
+      "Path outside permitted workspaces or unavailable. Use the exchange directory or configure AI_HUB_WORKSPACES.",
     );
-  return resolved;
+  if (![hub.exchange, ...internal, ...allowedRoots].some((root) => within(path.resolve(root), target)))
+    throw denied();
+  try {
+    const st = lstatSync(target);
+    if (st.isSymbolicLink() || !(dir ? st.isDirectory() : st.isFile()))
+      throw Error("Expected regular local " + (dir ? "directory" : "file"));
+    const resolved = realpathSync(target);
+    const exchange = hub.exchange;
+    const statePaths = internal;
+    if (within(exchange, resolved) || statePaths.some((p) => within(p, resolved))) return resolved;
+    const roots = allowedRoots;
+    if (
+      within(hub.home, resolved) ||
+      (dir && within(resolved, hub.home)) ||
+      resolved
+        .split(path.sep)
+        .some((s) =>
+          /^(?:\.ssh|\.aws|\.gnupg|\.grok|\.gemini|\.claude|\.codex|\.config|\.env(?:\..*)?|auth\.json|.*\.secret)$/i.test(
+            s,
+          ),
+        ) ||
+      !roots.some((r) => {
+        try {
+          return within(realpathSync(r), resolved);
+        } catch {
+          return false;
+        }
+      })
+    )
+      throw Error(
+        "Path outside permitted workspaces. Use the exchange directory or configure AI_HUB_WORKSPACES.",
+      );
+    return resolved;
+  } catch {
+    throw denied();
+  }
 }
 export function scopedInput(hub, args, http) {
   const a = { ...args };
@@ -60,7 +72,8 @@ export function scopedInput(hub, args, http) {
   for (const k of ["inputPath", "firstFramePath", "lastFramePath", "videoPath", "comparePath", "maskPath"]) {
     if (a[k] !== undefined) a[k] = allowedPath(hub, a[k], http);
   }
-  if (a.previous_video?.path) a.previous_video = { path: allowedPath(hub, a.previous_video.path, http) };
+  if (a.previous_video?.path)
+    a.previous_video = { ...a.previous_video, path: allowedPath(hub, a.previous_video.path, http) };
   for (const k of ["referenceImages", "keyframes", "images"]) {
     if (a[k])
       a[k] = a[k].map((x) =>

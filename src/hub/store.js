@@ -196,11 +196,23 @@ export class Hub {
         "SELECT accountId,count(*) calls,sum(status='ok') succeeded,sum(status='skipped') skipped FROM activity WHERE at>=? GROUP BY accountId",
       )
       .all(since);
-    const running = this.db
+    const leases = this.db
       .prepare(
         "SELECT count(*) AS n FROM lease WHERE expires>? AND (name LIKE 'media:%' OR name LIKE 'session:%')",
       )
       .get(Date.now()).n;
+    const inProgress = this.db
+      .prepare("SELECT owner FROM job WHERE state='running' AND deadline>?")
+      .all(Date.now())
+      .filter((row) => {
+        try {
+          process.kill(row.owner, 0);
+          return true;
+        } catch (e) {
+          return e.code !== "ESRCH";
+        }
+      }).length;
+    const running = Math.max(leases, inProgress, this.activeRequests.size);
     const jobs = this.db
       .prepare("SELECT nonce,kind,accountId,state,started,finished FROM job ORDER BY started DESC LIMIT 30")
       .all();

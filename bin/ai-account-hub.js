@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { unlinkSync } from "node:fs";
+import path from "node:path";
 import { refreshLimits } from "../src/hub/limits.js";
 import { installVideo } from "../src/hub/plugins.js";
 import { parseArgs } from "node:util";
@@ -98,9 +100,11 @@ async function start() {
         console.error(
           "AI Account Hub http://127.0.0.1:" + server.address().port + "  •  ai-account-hub token admin",
         );
+        let control;
         const stop = async () => {
           if (h.draining) return;
           h.draining = true;
+          clearInterval(control);
           const closed = new Promise((resolve) => server.close(resolve));
           // A disconnected HTTP client can still have a paid job committing.
           await Promise.allSettled([...h.activeRequests]);
@@ -108,6 +112,20 @@ async function start() {
           await closed;
           h.close();
         };
+        // Windows has no POSIX signal delivery. The launcher writes a
+        // per-instance stop request in the owner's private state directory.
+        const instance = process.env.AI_HUB_WINDOWS_INSTANCE;
+        if (process.platform === "win32" && /^[a-f0-9]{32}$/.test(instance || "")) {
+          const request = path.join(h.home, ".stop-" + instance);
+          control = setInterval(() => {
+            try {
+              unlinkSync(request);
+            } catch {
+              return;
+            }
+            void stop();
+          }, 1000).unref();
+        }
         process.once("SIGINT", stop);
         process.once("SIGTERM", stop);
         running = true;
