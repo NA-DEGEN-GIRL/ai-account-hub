@@ -79,3 +79,18 @@ test("workspace policy rejects canonical escapes and access to account state",as
   await fs.symlink(h.home,alias,process.platform==="win32"?"junction":"dir");
   assert.throws(()=>allowedPath(h,path.join(alias,"hub.sqlite"),true));
 });
+
+test("managed paid video replay requires no enabled account and does not submit twice",async t=>{
+  const h=await setup(t);
+  const a=h.add({id:"m1",provider:"muse"});
+  const {withAccount}=await import("../src/hub/context.js");
+  const {generateMuseVideo}=await import("../src/muse-video.js");
+  const options={stateDir:h.state,prompt:"quiet river",idempotencyKey:"river-v1"};
+  let calls=0;
+  await assert.rejects(withAccount(h,a,()=>generateMuseVideo(options,async()=>{calls++;throw Error("lost result")})));
+  h.update(a.id,{enabled:false});
+  const replay=await dispatch(h,"llm_muse_video",options,{},args=>generateMuseVideo(args,()=>assert.fail()));
+  assert.equal(replay.accountId,"m1");assert.equal(replay.reused,true);assert.equal(replay.status,"unknown");
+  assert.equal(calls,1);
+  await assert.rejects(dispatch(h,"llm_muse_video",{...options,prompt:"different"}, {},args=>generateMuseVideo(args,()=>assert.fail())),/different video/);
+});

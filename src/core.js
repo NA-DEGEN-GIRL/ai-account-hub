@@ -1060,6 +1060,7 @@ export async function waitForStart(options = {}) {
 
 export async function tmuxAsk(options = {}) {
   const sent = await sendInput(options);
+  options.onSent?.();
   const waited = await waitForResponse({
     provider: sent.provider,
     sessionName: sent.sessionName,

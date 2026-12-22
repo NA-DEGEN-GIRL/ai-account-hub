@@ -54,6 +54,7 @@ export async function generateMuseVideo(options = {}, ask = headlessAsk) {
   const settings = { prompt: prompt.trim(), durationSeconds, aspectRatio, model, effort, roles: references.map((ref) => ref.role) };
   const previous = previousMuseVideoSchema.parse(options.previous_video);
   if (previous?.path) {
+    if (/^(?:[a-z]+:\/\/|[\\/]{2})/i.test(previous.path)) throw new LlmRouterError("previous_video requires a local MP4");
     const bytes = await validateMp4(previous.path);
     if (!bytes || bytes > 500_000_000) throw new LlmRouterError("previous_video requires a valid local MP4 up to 500 MB");
     settings.previousDigest = await videoDigest(previous.path);
@@ -62,6 +63,7 @@ export async function generateMuseVideo(options = {}, ask = headlessAsk) {
   const sessionId = randomUUID();
   const job = await beginVideo({ ...options, previous_video: previous }, "muse", settings, references, sessionId);
   if (job.reused) return job.reused;
+  job.expected={previousPath:!!previous?.path,previousId:previous?.id};
   const { nonce, cwd } = job.record;
   const { stateDir, filenames: images } = job;
   const details = { provider: "muse", nonce, cwd };

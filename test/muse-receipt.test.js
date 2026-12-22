@@ -38,11 +38,13 @@ test("Muse receipt requires actual committed arguments, matching session, execut
 test("Muse stores verified order and prompt even when local MP4 has not arrived",async t=>{
   const stateDir=await tempDir(t,"hub-receipt-");
   const job=await beginVideo({stateDir,idempotencyKey:"pending"},"muse",{prompt:"requested"},[],"owned");
+  job.expected={previousPath:true};
   let temporary;
   await captureMuseSubmission(job,async(cmd,args)=>{
     assert.equal(cmd,"muse");assert.deepEqual(args.slice(0,4),["export","--session","owned","--out"]);
     temporary=args.at(-1);await fs.writeFile(temporary,JSON.stringify(sample("owned")));
   });
+  assert.equal(job.record.submission.matchesRequest,false);
   await assert.rejects(fs.access(temporary));
   await assert.rejects(finishVideo(job,{},Error("interrupted")));
   const record=await videoStatus({stateDir,idempotencyKey:"pending"});

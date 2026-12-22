@@ -23,7 +23,11 @@ export async function serialized(hub,name,signal,fn,timeout=60000){
   for(;;){
     signal?.throwIfAborted();
     const release=acquire(hub,name);
-    if(release)try{return await fn()}finally{release()}
+    if(release){
+      let held=true;
+      const unlock=()=>{if(held){held=false;release()}};
+      try{return await fn(unlock)}finally{unlock()}
+    }
     if(Date.now()>until)throw Error("Account or session is busy. No request submitted.");
     await delay(150,undefined,{signal});
   }

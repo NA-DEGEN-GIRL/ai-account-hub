@@ -1,5 +1,6 @@
 import { accountId } from "./store.js";
-import { normalizeProvider, resolveSessionName, validateSessionName } from "../core.js";
+import { hasVideoReservation } from "../video-jobs.js";
+import { hasSession, normalizeProvider, resolveSessionName, validateSessionName } from "../core.js";
 import { withAccount, withHub } from "./context.js";
 import { route } from "./accounts.js";
 import { pin,pinned,serialized,unpin } from "./locks.js";
@@ -19,18 +20,29 @@ export async function dispatch(hub,name,input,extra,handler,http=false){
   const call=()=>handler(args,extra);
   if(direct.has(name))return withHub(hub,call);
   const [provider,purpose]=media[name]||[normalizeProvider(args.provider),"chat"];
+  if(purpose==="video" && args.idempotencyKey && await hasVideoReservation(hub.state,args.idempotencyKey)){
+    args.replayOnly=true;
+    return withHub(hub,call);
+  }
   const signal=extra?.signal;
   async function invoke(account,session){
     return route(hub,{provider,purpose,account,signal},async a=>{
       if(session)pin(hub,provider,session,a.id);
-      const body=await call();
-      return {...body,accountId:body.accountId??a.id};
+      try {
+        const body=await call();
+        return {...body,accountId:body.accountId??a.id};
+      }catch(e){
+        if(session && !args.sent && await hasSession(args).catch(()=>true)===false)unpin(hub,provider,session,a.id);
+        throw e;
+      }
     });
   }
   if(!name.startsWith("llm_tmux_"))return invoke(args.account);
   const session=resolveSessionName(provider,args.sessionName);
   validateSessionName(session);
+  const manage=async unlock=>{
   const bound=pinned(hub,provider,session);
+  if(unlock)args.onSent=()=>{args.sent=true;unlock()};
   if(bound && args.account && bound!==args.account)throw Error("Session is pinned to a different account");
   if(["llm_tmux_start","llm_tmux_send","llm_tmux_ask"].includes(name)){
     // Existing sessions never fall through to a fresh account after an error.
@@ -43,8 +55,11 @@ export async function dispatch(hub,name,input,extra,handler,http=false){
   if(!a.enabled && name!=="llm_tmux_kill")throw Error("Account is disabled");
   const inspect=()=>withAccount(hub,a,async()=>{
     const body=await call();
-    if(name==="llm_tmux_kill" && body.killed)unpin(hub,provider,session,id);
+    if(name==="llm_tmux_kill" && (body.killed || await hasSession(args).catch(()=>true)===false))unpin(hub,provider,session,id);
     return {...body,accountId:id};
   });
-  return name==="llm_tmux_kill"?serialized(hub,"kill:"+provider+":"+session,signal,inspect):inspect();
+  return inspect();
+  };
+  return ["llm_tmux_start","llm_tmux_send","llm_tmux_ask","llm_tmux_kill"].includes(name)
+    ?serialized(hub,"session:"+provider+":"+session,signal,manage):manage();
 }

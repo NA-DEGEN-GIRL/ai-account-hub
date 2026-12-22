@@ -84,7 +84,7 @@ export async function route(hub,{provider,purpose="chat",account,signal,check=pr
         if(!hub.get(a.id).enabled)throw new NotSubmitted("Disabled");
         return withAccount(hub,a,()=>execute(a));
       };
-      result=purpose==="chat"?await call():await serialized(hub,"media:"+a.id,signal,call);
+      result=["chat","search"].includes(purpose)?await call():await serialized(hub,"media:"+a.id,signal,call);
     }
     catch(e){
       const skipped=e instanceof NotSubmitted;

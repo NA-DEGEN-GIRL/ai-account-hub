@@ -1,4 +1,5 @@
-import { current } from "./hub/context.js";
+import { current,withAccount } from "./hub/context.js";
+import { captureMuseSubmission } from "./muse-receipt.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { constants, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -22,6 +23,10 @@ function keyPath(stateDir, key) {
   return path.join(stateDir, "video-jobs", digest(key.trim()) + ".key");
 }
 
+export async function hasVideoReservation(stateDir,key){
+  return !!await readJson(keyPath(stateDir,key));
+}
+
 function jobPath(stateDir, nonce) {
   validateNonce(nonce);
   return path.join(stateDir, "video-jobs", nonce + ".json");
@@ -36,6 +41,13 @@ export async function beginVideo(options, provider, settings, references, sessio
   const nonce = makeNonce();
   const filename = jobPath(stateDir, nonce);
   throwIfAborted(options.signal);
+  if (options.replayOnly) {
+    const {hashes}=await stageReferences(references,null,options.signal,{hashOnly:true,...(provider==="grok"?{minSide:1}:{})});
+    const previous=key && await readJson(key);
+    if(!previous || previous.fingerprint!==digest(JSON.stringify({provider,settings,hashes})))
+      throw new LlmRouterError("Video replay key changed or is bound to a different video request.",{code:"IDEMPOTENCY_CONFLICT"});
+    return {reused:{...await videoStatus({stateDir,nonce:previous.nonce}),reused:true}};
+  }
   const cwd = await createVideoWorkspace(stateDir, nonce);
   const { filenames, hashes } = await stageReferences(references, cwd, options.signal,
     provider === "grok" ? { minSide: 1 } : {});
@@ -43,6 +55,7 @@ export async function beginVideo(options, provider, settings, references, sessio
     const previous = path.join(cwd, "previous.mp4");
     try {
       await fs.copyFile(options.previous_video.path, previous, constants.COPYFILE_EXCL);
+      await fs.chmod(previous,0o600);
       if (!(await validateMp4(previous)) || (await videoDigest(previous)) !== settings.previousDigest)
         throw new LlmRouterError("Previous clip changed during staging");
     } catch (error) {
@@ -57,6 +70,7 @@ export async function beginVideo(options, provider, settings, references, sessio
     mode: "video", provider, nonce, accountId: current()?.account?.id, sessionId, cwd, model: settings.model || null, effort: settings.effort,
     status: "running", startedAt: new Date().toISOString(), deadline: Date.now() + timeoutMs + 60000,
     fingerprint, pid: process.pid,
+    ...(provider==="muse"?{expected:{previousPath:!!settings.previousDigest,previousId:settings.previousId},filenames}:{}),
     ...(provider === "muse" ? {submission:{verified:false,source:null,prompt:null,imageOrder:null,reason:"No verified Muse tool call available"}} : {})
   };
   let created = false;
@@ -147,7 +161,10 @@ async function locateVideo(record) {
     const bytes = await validateMp4(videoPath);
     if (bytes && (await fs.lstat(videoPath)).mtimeMs >= startedAt - 2000) return { videoPath, bytes };
   }
-  return saveGrokVideo(record.media, cwd, startedAt);
+  const hub=current()?.hub;
+  const account=hub && record.accountId ? hub.get(record.accountId) : null;
+  const grokHome=account && account.mode!=="system" ? path.join(hub.profiles,account.id,".grok") : undefined;
+  return saveGrokVideo(record.media, cwd, startedAt, grokHome);
 }
 
 async function recoverFile(record) {
@@ -185,6 +202,15 @@ export async function videoStatus(options = {}) {
   if (status === "running" || status === "failed_not_submitted") return describe(record);
   await mergeReceipt(filename, record);
   const file = await recoverFile(record).catch(() => null);
+  if(file && record.provider==="muse" && !record.submission?.verified && record.sessionId && current()?.hub && record.accountId){
+    const hub=current().hub;
+    const account=hub.get(record.accountId);
+    if(account.provider==="muse" && account.enabled){
+      try{
+        await withAccount(hub,account,()=>captureMuseSubmission({record,filename,filenames:record.filenames,expected:record.expected}));
+      }catch{/* An offline export cannot prevent recovery of a validated file. */}
+    }
+  }
   if (file) {
     if (record.status === "completed") return describe({ ...record, ...file });
     const updated = { ...record, ...file, status: "completed", recovered: true, finishedAt: new Date().toISOString() };
@@ -210,7 +236,7 @@ export async function finishVideo(job, details, failure) {
     failure ??= error;
   }
   if (!file) {
-    const notSubmitted = failure?.details?.notSubmitted === true && !completed.jobCompleted;
+    const notSubmitted = failure?.details?.notSubmitted === true && !completed.jobCompleted && !completed.submission?.verified;
     completed.status = notSubmitted ? "failed_not_submitted" : "unknown";
     await writeJson(filename, completed);
     if (notSubmitted && job.key && (await readJson(job.key))?.nonce === record.nonce) {

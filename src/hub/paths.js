@@ -21,13 +21,13 @@ export function allowedPath(hub,filename,http=false,dir=false) {
   if(!http)roots.push(process.cwd());
   if(within(hub.home,resolved) || (dir && within(resolved,hub.home)) ||
     resolved.split(path.sep).some(s=>/^(?:\.ssh|\.aws|\.gnupg|\.grok|\.gemini|\.claude|\.codex|\.config|\.env(?:\..*)?|auth\.json|.*\.secret)$/i.test(s)) ||
-    !roots.some(r=>within(realpathSync(r),resolved)))
+    !roots.some(r=>{try{return within(realpathSync(r),resolved)}catch{return false}}))
     throw Error("Path outside permitted workspaces. Use the exchange directory or configure AI_HUB_WORKSPACES.");
   return resolved;
 }
 export function scopedInput(hub,args,http){
   const a={...args};
-  if(a.stateDir && path.resolve(a.stateDir)!==hub.state)throw Error("Managed MCP uses one fixed state directory");
+  if(a.stateDir && path.relative(path.resolve(a.stateDir),hub.state)!=="")throw Error("Managed MCP uses one fixed state directory");
   a.stateDir=hub.state;
   if(a.command!==undefined && (http || process.env.AI_HUB_ALLOW_COMMANDS!=="1"))throw Error("Custom command is disabled");
   if(a.trustCwd && http)throw Error("Trust prompts cannot be approved over HTTP");

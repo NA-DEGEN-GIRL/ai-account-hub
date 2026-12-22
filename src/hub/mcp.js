@@ -18,7 +18,7 @@ export function httpHandler(hub){
     const body=JSON.parse(Buffer.concat(chunks).toString());
     if(Array.isArray(body))throw Error("Batches disabled");
     const server=createServer(hub,{http:true});
-    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
+    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:false});
     res.once("close",()=>{server.close().catch(()=>{})});
     await server.connect(transport);
     await transport.handleRequest(req,res,body);

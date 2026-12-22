@@ -64,6 +64,11 @@ export async function stageReferences(references, cwd, signal, options = {}) {
     for (const ref of references) {
       const { type, data } = await readReference(ref.path, signal, { minSide, maxSide, maxBytes });
       const filename = `reference-${index + 1}.${type}`;
+      if(options.hashOnly){
+        hashes.push(createHash("sha256").update(data).digest("hex"));
+        index++;
+        continue;
+      }
       const output = await fs.open(path.join(cwd, filename), "wx", 0o600);
       filenames.push(filename);
       try {
@@ -80,7 +85,7 @@ export async function stageReferences(references, cwd, signal, options = {}) {
     for (const filename of filenames) {
       await fs.unlink(path.join(cwd, filename)).catch(() => {});
     }
-    await fs.rmdir(cwd).catch(() => {});
+    if(!options.hashOnly)await fs.rmdir(cwd).catch(() => {});
     const field = references[index]?.field ?? `referenceImages[${index}]`;
     throw new LlmRouterError(`${field}: ${error.message}`);
   }
@@ -163,12 +168,12 @@ export async function videoDigest(filename) {
   return hash.digest("hex");
 }
 
-export async function saveGrokVideo(media, cwd, startedAt) {
+export async function saveGrokVideo(media, cwd, startedAt, grokHome) {
   const source = media.path;
   if (typeof source !== "string" || !path.isAbsolute(source) || path.basename(source) !== media.filename ||
       !/\.mp4$/i.test(source)) throw new LlmRouterError("Grok returned no local MP4 asset");
   const dir = path.dirname(await fs.realpath(source));
-  const root = path.join(current()?.env.GROK_HOME || path.join(os.homedir(), ".grok"), "agent-host", "projects");
+  const root = path.join(grokHome || current()?.env.GROK_HOME || path.join(os.homedir(), ".grok"), "agent-host", "projects");
   const projects = await fs.realpath(root).catch(() => root);
   const inAssets = path.basename(dir) === "assets" && path.relative(projects, path.dirname(path.dirname(dir))) === "";
   if ((!inAssets && path.relative(await fs.realpath(cwd), dir) !== "") ||

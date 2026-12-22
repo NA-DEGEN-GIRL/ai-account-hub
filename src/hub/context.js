@@ -27,6 +27,7 @@ export function environment(hub,a,source=process.env) {
     env.HOMEPATH=home.slice(2);
     if(isolated){privateDir(env.APPDATA);privateDir(local)}
   }
+  if(process.platform!=="win32")env.TMUX_TMPDIR="/tmp";
   if(!isolated){
     for(const key of ["DBUS_SESSION_BUS_ADDRESS","XDG_RUNTIME_DIR"])if(source[key])env[key]=source[key];
   }
@@ -48,7 +49,7 @@ export function environment(hub,a,source=process.env) {
         catch(e){if(e.code!=="EEXIST")throw e}
       }
       break;
-    case "claude":env.CLAUDE_CONFIG_DIR=path.join(home,".claude");break;
+    case "claude":if(isolated)env.CLAUDE_CONFIG_DIR=path.join(home,".claude");break;
     case "grok":env.GROK_HOME=path.join(home,".grok");break;
     case "muse":env.MUSE_AUTH_PATH=path.join(env.XDG_CONFIG_HOME,"muse","auth.json");break;
   }

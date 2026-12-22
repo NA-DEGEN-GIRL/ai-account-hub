@@ -13,7 +13,7 @@ export function museSubmission(doc,sessionId){
   if(!sessionId || doc?.export_schema_version!==1 || doc.redaction!=="raw" ||
      !doc.sessions?.some(s=>s.session_id===sessionId && !s.is_copied_context) || !Array.isArray(doc.events))
     return missing("No matching raw Muse Code session export");
-  const calls=[],started=new Map(),completed=new Set(),results=new Set();
+  const malformed=[],calls=[],started=new Map(),completed=new Set(),results=new Set();
   for(const event of doc.events){
     if(event.kind!=="record" || event.derived?.session_id!==sessionId)continue;
     const {payload_type:type,payload:p}=event.envelope||{};
@@ -24,10 +24,11 @@ export function museSubmission(doc,sessionId){
       for(const c of e.tool_calls){
         if(!nativeNames.has(c.name) || !c.call_id)continue;
         let a;
-        try{a=JSON.parse(c.args)}catch{continue}
-        if(a?.operation!=="generate" || typeof a.prompt!=="string" || !a.prompt.trim())continue;
+        try{a=JSON.parse(c.args)}catch{malformed.push(key(c.call_id));continue}
+        if(["status","download"].includes(a?.operation))continue;
+        if(a?.operation!=="generate" || typeof a.prompt!=="string" || !a.prompt.trim()){malformed.push(key(c.call_id));continue}
         const images=a.reference_image_paths??a.reference_images??[];
-        if(!Array.isArray(images) || !images.every(s=>typeof s==="string"))continue;
+        if(!Array.isArray(images) || !images.every(s=>typeof s==="string")){malformed.push(key(c.call_id));continue}
         calls.push({key:key(c.call_id),name:c.name,callId:c.call_id,args:a,images});
       }
     } else if(type==="runtime.session" && e?.kind==="tool_result_batch_committed"){
@@ -38,6 +39,7 @@ export function museSubmission(doc,sessionId){
       completed.add(key(r.effect_id));
     }
   }
+  if(malformed.some(id=>started.has(id)))return missing("Malformed executed video generation arguments");
   const executed=calls.filter(c=>started.get(c.key)?.name===c.name);
   if(executed.length!==1)return missing(executed.length?"Multiple generation calls, final submission is ambiguous":"No executed video_generation call in session");
   const c=executed[0];
@@ -60,7 +62,17 @@ export async function captureMuseSubmission(job,run=runCommand){
       cwd:record.cwd,timeoutMs:30000,killTree:true,onStdoutLine:()=>{}
     });
     const doc=await readJson(output,64*1024*1024);
-    record.submission=museSubmission(doc,record.sessionId);
+    const proof=museSubmission(doc,record.sessionId);
+    if(proof.verified && job.expected){
+      const expected=job.expected;
+      const local=(file,name)=>typeof file==="string" && path.relative(path.resolve(record.cwd,file),path.resolve(record.cwd,name))==="";
+      proof.matchesRequest=proof.imageOrder.length===job.filenames.length &&
+        proof.imageOrder.every((file,i)=>local(file,job.filenames[i])) &&
+        (expected.previousPath?local(proof.previousVideoPath,"previous.mp4"):!proof.previousVideoPath) &&
+        proof.previousVideoId===expected.previousId;
+      if(!proof.matchesRequest)proof.warning="Tool input order or continuation differs from the requested files. Inspect this clip before another submission.";
+    }
+    record.submission=proof;
   } catch {
     record.submission=missing("Muse Code export unavailable or invalid");
   } finally {
