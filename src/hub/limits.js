@@ -24,7 +24,7 @@ export function publicLimits(result) {
 export function exhausted(limits, now = Date.now()) {
   if (!limits || now - limits.checkedAt > 300000) return false;
   const windows = [limits.primary, limits.secondary].filter(Boolean);
-  if (windows.some((w) => w.usedPercent >= 100 && w.resetsAt && w.resetsAt * 1000 > now)) return true;
+  if (windows.some((w) => w.usedPercent >= 100 && (!w.resetsAt || w.resetsAt * 1000 > now))) return true;
   return limits.allowed === false && windows.every((w) => !w.resetsAt || w.resetsAt * 1000 > now);
 }
 

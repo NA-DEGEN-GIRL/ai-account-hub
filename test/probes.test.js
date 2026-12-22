@@ -125,3 +125,20 @@ test("a failed quota endpoint pauses only its own automatic reads across process
     first.close();
   }
 });
+
+test("a disabled CLI cache or missing reset timestamp does not hide a usable next route", async (t) => {
+  const { cachedVideoPlugin } = await import("../src/hub/plugins.js");
+  const { exhausted } = await import("../src/hub/limits.js");
+  const dir = await tempDir(t, "hub-plugin-file-");
+  const parent = path.join(dir, "plugins", "cache", "openai-curated-remote");
+  await fs.mkdir(parent, { recursive: true });
+  await fs.writeFile(path.join(parent, "video-tool"), "broken");
+  assert.equal(cachedVideoPlugin(undefined), false);
+  assert.equal(cachedVideoPlugin(dir), false);
+  const now = Date.now();
+  const limits = { checkedAt: now, primary: { usedPercent: 100, resetsAt: null } };
+  assert.equal(exhausted(limits, now), true);
+  assert.equal(exhausted(limits, now + 300001), false);
+  limits.primary.resetsAt = Math.floor(now / 1000) - 3;
+  assert.equal(exhausted(limits, now), false);
+});

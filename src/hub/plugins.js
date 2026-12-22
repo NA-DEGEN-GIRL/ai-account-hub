@@ -31,6 +31,17 @@ export function videoPluginStatus(inventory) {
   if (rows.some((p) => ![p?.name, p?.id, p?.pluginId].some((id) => typeof id === "string"))) return null;
   return false;
 }
+export function cachedVideoPlugin(home) {
+  if (typeof home !== "string" || !home) return false;
+  try {
+    const dir = path.join(home, "plugins", "cache", "openai-curated-remote", "video-tool");
+    return fs
+      .readdirSync(dir)
+      .some((k) => fs.existsSync(path.join(dir, k, "skills", "video-understanding", "SKILL.md")));
+  } catch {
+    return false;
+  }
+}
 export async function hasVideoPlugin(home, cwd, signal, readInventory = codexProbe) {
   try {
     const known = videoPluginStatus(await readInventory(cwd, "plugin/installed", signal));
@@ -40,14 +51,7 @@ export async function hasVideoPlugin(home, cwd, signal, readInventory = codexPro
   }
   // Older CLIs may lack plugin/installed. Lack of a response alone is not
   // proof of absence. A completed video_view call is still required.
-  const dir = path.join(home, "plugins", "cache", "openai-curated-remote", "video-tool");
-  if (
-    fs.existsSync(dir) &&
-    fs
-      .readdirSync(dir)
-      .some((k) => fs.existsSync(path.join(dir, k, "skills", "video-understanding", "SKILL.md")))
-  )
-    return true;
+  if (cachedVideoPlugin(home)) return true;
   try {
     const result = await runCommand("codex", ["plugin", "list", "--json"], {
       cwd,

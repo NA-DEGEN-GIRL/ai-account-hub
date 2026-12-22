@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const IS_WINDOWS = process.platform === "win32";
 const DEFAULT_TIMEOUT_MS = 600000;
@@ -98,7 +99,22 @@ export async function atomicWrite(filename, content, { exclusive = false } = {})
   try {
     await fs.writeFile(tmp, content, { flag: "wx", mode: 0o600 });
     if (exclusive) await fs.link(tmp, filename);
-    else await fs.rename(tmp, filename);
+    else {
+      // On Windows a reader may transiently deny replacement of the old
+      // journal. Retry the same rename only. Never remove the previous file,
+      // repeat the operation that produced the data, or retry an exclusive link.
+      const backoff = [5, 10, 20, 40, 80, 160, 250, 350];
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.rename(tmp, filename);
+          break;
+        } catch (error) {
+          if (!IS_WINDOWS || attempt >= backoff.length ||
+              !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+          await delay(backoff[attempt]);
+        }
+      }
+    }
   } finally {
     await fs.unlink(tmp).catch(() => {});
   }

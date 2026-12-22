@@ -17,7 +17,11 @@ function Get-HubServer {
   $Info=Get-Content -Raw -LiteralPath $Record | ConvertFrom-Json
   $Existing=Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = "+[int]$Info.processId)
   $ExpectedNode=if ($Info.executablePath) { $Info.executablePath } else { $Node }
-  if ($Existing -and $Existing.ExecutablePath -eq $ExpectedNode -and ($Existing.CommandLine.IndexOf('"'+$Cli+'" serve --port '+[int]$Info.port,[StringComparison]::OrdinalIgnoreCase) -ge 0) -and $Existing.CreationDate.ToUniversalTime().Ticks.ToString() -eq $Info.started) { return $Info }
+  $ExpectedCli=if ($Info.cliPath) { $Info.cliPath } else { $Cli }
+  $Arguments='"'+$ExpectedCli+'" serve --port '+[int]$Info.port
+  if ($Existing -and $Existing.ExecutablePath -eq $ExpectedNode -and
+      $Existing.CommandLine.EndsWith($Arguments,[StringComparison]::OrdinalIgnoreCase) -and
+      $Existing.CreationDate.ToUniversalTime().Ticks.ToString() -eq $Info.started) { return $Info }
 }
 if ($Action -eq 'Install') {
   if (Get-HubServer) { throw 'Stop the managed process before replacing dependencies.' }
@@ -55,6 +59,9 @@ if ($Action -eq 'Status') { Write-Output 'Stopped';return }
 & $Node $Cli --home $DataPath init | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Initialize the hub before starting' }
 $Log=Join-Path $DataPath 'windows-service.log'
+$Stdout=Join-Path $DataPath 'windows-stdout.log'
+$LocalOptions=@{}
+if ($PSVersionTable.PSVersion.Major -ge 6) { $LocalOptions['NoProxy']=$true }
 if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { throw "Port $Port is already listening." }
 $InstanceId=[Guid]::NewGuid().ToString('N')
 $OldInstance=$env:AI_HUB_WINDOWS_INSTANCE
@@ -62,7 +69,7 @@ $OldHome=$env:AI_HUB_HOME
 try {
   $env:AI_HUB_HOME=$DataPath
   $env:AI_HUB_WINDOWS_INSTANCE=$InstanceId
-  $Child=Start-Process -FilePath $Node -ArgumentList ('"'+$Cli+'" serve --port '+$Port) -WorkingDirectory $Root -WindowStyle Hidden -PassThru -RedirectStandardError $Log
+  $Child=Start-Process -FilePath $Node -ArgumentList ('"'+$Cli+'" serve --port '+$Port) -WorkingDirectory $Root -WindowStyle Hidden -PassThru -RedirectStandardError $Log -RedirectStandardOutput $Stdout
 } finally {
   $env:AI_HUB_WINDOWS_INSTANCE=$OldInstance
   $env:AI_HUB_HOME=$OldHome
@@ -71,7 +78,7 @@ $Ready=$false
 for ($i=0;$i -lt 60;$i++) {
   if ($Child.HasExited) { throw "Server exited. Check $Log" }
   try {
-    $Reply=Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/" -TimeoutSec 2
+    $Reply=Invoke-WebRequest @LocalOptions -UseBasicParsing -Uri "http://127.0.0.1:$Port/" -TimeoutSec 2
     if ($Reply.StatusCode -eq 200 -and $Reply.Content.Contains('AI Account Hub')) {
       $Listener=Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
       if ($Listener -and $Listener.OwningProcess -eq $Child.Id) { $Ready=$true;break }
@@ -84,6 +91,6 @@ if (-not $Ready -or -not $Instance -or $Child.HasExited) {
   if (-not $Child.HasExited) { $Child.Kill() }
   throw "Server startup failed. Check $Log"
 }
-@{processId=$Child.Id;port=$Port;instance=$InstanceId;executablePath=$Instance.ExecutablePath;started=$Instance.CreationDate.ToUniversalTime().Ticks.ToString()} | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
+@{processId=$Child.Id;port=$Port;instance=$InstanceId;executablePath=$Instance.ExecutablePath;cliPath=$Cli;started=$Instance.CreationDate.ToUniversalTime().Ticks.ToString()} | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
 Write-Output "AI Account Hub http://127.0.0.1:$Port"
 Write-Output 'Use .\scripts\windows.ps1 Token for the local admin key.'
