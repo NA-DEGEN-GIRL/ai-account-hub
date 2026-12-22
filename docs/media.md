@@ -27,6 +27,8 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 
 ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 계정에 플러그인이 없다면 해당 컴퓨터의 터미널에서 `node bin/ai-account-hub.js enable-video codex-local`로 설치를 시도합니다. 마켓플레이스나 조직 정책에 따라 설치가 제한될 수 있습니다. 모델 기본값은 `gpt-6.3-astra`이며 서비스의 `AI_HUB_CODEX_MODEL`로 바꿀 수 있습니다. 일반 OpenAI API 키는 분석 계정으로 선택되지 않습니다.
 
+허브는 계정마다 Codex app-server의 `plugin/installed`로 영상 플러그인이 설치되고 활성화된 상태인지 확인합니다. 플러그인이 없거나 사용 중지된 것으로 확인되면 분석 경로의 다음 계정을 검사합니다. 이 조회를 지원하지 않는 구형 CLI는 로컬 스킬 캐시와 `codex plugin list --json`을 보조 수단으로 사용합니다. 설치 상태를 확인할 수 없으면 분석을 시도할 수 있지만, 실제 영상 프레임을 읽은 기록이 있어야 성공으로 판정합니다.
+
 | mode | 입력 | 용도 |
 | --- | --- | --- |
 | `summary` | `videoPath` | 한 영상의 개요와 주요 장면 |

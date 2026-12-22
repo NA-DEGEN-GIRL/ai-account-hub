@@ -70,6 +70,15 @@ export function supports(a, purpose) {
       return false;
   }
 }
+function ownerAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code !== "ESRCH";
+  }
+}
 export class Hub {
   constructor(home = defaultHome()) {
     this.home = privateDir(ensureHome(home));
@@ -206,24 +215,25 @@ export class Hub {
       .all(since);
     const leases = this.db
       .prepare(
-        "SELECT count(*) AS n FROM lease WHERE expires>? AND (name LIKE 'media:%' OR name LIKE 'session:%' OR name LIKE 'request:%')",
+        "SELECT pid FROM lease WHERE expires>? AND (name LIKE 'media:%' OR name LIKE 'session:%' OR name LIKE 'request:%')",
       )
-      .get(Date.now()).n;
+      .all(Date.now())
+      .filter(({ pid }) => ownerAlive(pid)).length;
     const inProgress = this.db
       .prepare("SELECT owner FROM job WHERE state='running' AND deadline>?")
       .all(Date.now())
-      .filter((row) => {
-        try {
-          process.kill(row.owner, 0);
-          return true;
-        } catch (e) {
-          return e.code !== "ESRCH";
-        }
-      }).length;
+      .filter(({ owner }) => ownerAlive(owner)).length;
     const running = Math.max(leases, inProgress, this.activeRequests.size);
     const jobs = this.db
-      .prepare("SELECT nonce,kind,accountId,state,started,finished FROM job ORDER BY started DESC LIMIT 30")
-      .all();
+      .prepare(
+        "SELECT nonce,kind,accountId,state,started,finished,owner,deadline FROM job ORDER BY started DESC LIMIT 30",
+      )
+      .all()
+      .map(({ owner, deadline, ...job }) =>
+        job.state === "running" && (deadline <= Date.now() || !ownerAlive(owner))
+          ? { ...job, state: "unknown" }
+          : job,
+      );
     return {
       running,
       jobs,

@@ -20,7 +20,12 @@ if [[ -e "$unit" ]] && ! grep -Fxq '# Managed by AI Account Hub' "$unit"; then
   exit 1
 fi
 cd "$root"
-if systemctl --user is-active --quiet ai-account-hub.service; then
+unit_state="$(systemctl --user show ai-account-hub.service --property=ActiveState --value)"
+if [[ "$unit_state" =~ ^(activating|deactivating|reloading|refreshing)$ ]]; then
+  printf '%s\n' 'The current service is transitioning. Wait until the operation completes before installing.' >&2
+  exit 1
+fi
+if [[ "$unit_state" == active ]]; then
   live_home="$(systemctl --user show ai-account-hub.service --property=WorkingDirectory --value)"
   if [[ "$live_home" == "$root" && -e node_modules/.hub-lock.sha256 ]] && ! sha256sum --status -c node_modules/.hub-lock.sha256; then
     printf '%s\n' 'Use a new release directory for dependency updates while the service is running.' >&2
@@ -79,9 +84,9 @@ systemctl --user daemon-reload
 if [[ "${1:-}" == "--start" ]]; then
   systemctl --user restart ai-account-hub.service
   for _ in {1..40}; do
-    if systemctl --user is-active --quiet ai-account-hub.service && curl --noproxy '*' --fail --silent "http://127.0.0.1:$port/" | grep -q 'AI Account Hub'; then
+    if systemctl --user is-active --quiet ai-account-hub.service && curl --noproxy '*' --fail --silent "http://127.0.0.1:$port/" | grep -F 'AI Account Hub' >/dev/null; then
       pid="$(systemctl --user show ai-account-hub.service --property=MainPID --value)"
-      if ! ss -Hltnp "sport = :$port" | grep -Fq "pid=$pid,"; then sleep 0.5; continue; fi
+      if ! ss -Hltnp "sport = :$port" | grep -F "pid=$pid," >/dev/null; then sleep 0.5; continue; fi
       printf 'AI Account Hub http://127.0.0.1:%s\n' "$port"
       if [[ "$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || :)" != yes ]]; then
         printf '%s\n' 'User lingering is off. Logout can stop this service. See the server guide.'

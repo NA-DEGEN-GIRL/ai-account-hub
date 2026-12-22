@@ -10,13 +10,13 @@ $Root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $Cli=Join-Path $Root 'bin\ai-account-hub.js'
 $Node=(Get-Command node.exe -ErrorAction Stop).Source
 if (-not $DataDir) { $DataDir=Join-Path $HOME '.local\state\ai-account-hub' }
-$env:AI_HUB_HOME=[IO.Path]::GetFullPath($DataDir)
-$Record=Join-Path $env:AI_HUB_HOME 'windows-server.json'
+$DataPath=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDir)
+$Record=Join-Path $DataPath 'windows-server.json'
 function Get-HubServer {
   if (-not (Test-Path -LiteralPath $Record -PathType Leaf)) { return }
   $Info=Get-Content -Raw -LiteralPath $Record | ConvertFrom-Json
   $Existing=Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = "+[int]$Info.processId)
-  if ($Existing -and $Existing.ExecutablePath -eq $Node -and $Existing.CommandLine.Contains('"'+$Cli+'" serve --port '+[int]$Info.port) -and $Existing.CreationDate.ToUniversalTime().Ticks.ToString() -eq $Info.started) { return $Info }
+  if ($Existing -and $Existing.ExecutablePath -eq $Node -and ($Existing.CommandLine.IndexOf('"'+$Cli+'" serve --port '+[int]$Info.port,[StringComparison]::OrdinalIgnoreCase) -ge 0) -and $Existing.CreationDate.ToUniversalTime().Ticks.ToString() -eq $Info.started) { return $Info }
 }
 if ($Action -eq 'Install') {
   if (Get-HubServer) { throw 'Stop the managed process before replacing dependencies.' }
@@ -25,20 +25,20 @@ if ($Action -eq 'Install') {
     & npm.cmd ci --ignore-scripts --no-fund
     if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
   } finally { Pop-Location }
-  & $Node $Cli init --adopt
+  & $Node $Cli --home $DataPath init --adopt
   if ($LASTEXITCODE -ne 0) { throw 'Account initialization failed' }
   return
 }
-if ($Action -eq 'Token') { & $Node $Cli token admin;exit $LASTEXITCODE }
-if ($Action -eq 'McpToken') { & $Node $Cli token mcp;exit $LASTEXITCODE }
-if ($Action -eq 'Probe') { & $Node $Cli probe;exit $LASTEXITCODE }
+if ($Action -eq 'Token') { & $Node $Cli --home $DataPath token admin;exit $LASTEXITCODE }
+if ($Action -eq 'McpToken') { & $Node $Cli --home $DataPath token mcp;exit $LASTEXITCODE }
+if ($Action -eq 'Probe') { & $Node $Cli --home $DataPath probe;exit $LASTEXITCODE }
 $Running=Get-HubServer
 if ($Action -eq 'Stop') {
   if ($Running) {
-    $Summary=& $Node $Cli status | ConvertFrom-Json
+    $Summary=& $Node $Cli --home $DataPath status | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $Summary.running -gt 0) { throw 'Check running jobs before stopping the server.' }
     if ($Running.instance -notmatch '^[a-f0-9]{32}$') { throw 'Unrecognized server record. Check the managed process.' }
-    $Request=Join-Path $env:AI_HUB_HOME ('.stop-'+$Running.instance)
+    $Request=Join-Path $DataPath ('.stop-'+$Running.instance)
     [IO.File]::WriteAllText($Request,'stop')
     $ServerProcess=Get-Process -Id ([int]$Running.processId) -ErrorAction SilentlyContinue
     if ($ServerProcess -and -not $ServerProcess.WaitForExit(30000)) {
@@ -51,16 +51,21 @@ if ($Action -eq 'Stop') {
 }
 if ($Running) { Write-Output ("Running at http://127.0.0.1:"+$Running.port);return }
 if ($Action -eq 'Status') { Write-Output 'Stopped';return }
-& $Node $Cli init | Out-Null
+& $Node $Cli --home $DataPath init | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Initialize the hub before starting' }
-$Log=Join-Path $env:AI_HUB_HOME 'windows-service.log'
+$Log=Join-Path $DataPath 'windows-service.log'
 if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { throw "Port $Port is already listening." }
 $InstanceId=[Guid]::NewGuid().ToString('N')
 $OldInstance=$env:AI_HUB_WINDOWS_INSTANCE
+$OldHome=$env:AI_HUB_HOME
 try {
+  $env:AI_HUB_HOME=$DataPath
   $env:AI_HUB_WINDOWS_INSTANCE=$InstanceId
   $Child=Start-Process -FilePath $Node -ArgumentList ('"'+$Cli+'" serve --port '+$Port) -WorkingDirectory $Root -WindowStyle Hidden -PassThru -RedirectStandardError $Log
-} finally { $env:AI_HUB_WINDOWS_INSTANCE=$OldInstance }
+} finally {
+  $env:AI_HUB_WINDOWS_INSTANCE=$OldInstance
+  $env:AI_HUB_HOME=$OldHome
+}
 $Ready=$false
 for ($i=0;$i -lt 60;$i++) {
   if ($Child.HasExited) { throw "Server exited. Check $Log" }

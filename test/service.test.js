@@ -65,3 +65,29 @@ if (process.platform === "linux" && process.env.AI_HUB_TEST_SYSTEMD === "1") {
     }
   });
 }
+
+if (process.platform === "win32") {
+  test("the Windows launcher resolves a relative DataDir against PowerShell and preserves caller state", async (t) => {
+    const { default: fs } = await import("node:fs/promises");
+    const { default: path } = await import("node:path");
+    const { default: os } = await import("node:os");
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hub-launcher-"));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const command = [
+      "$ErrorActionPreference='Stop'",
+      "$launcher=(Resolve-Path -LiteralPath './scripts/windows.ps1').Path",
+      "Set-Location -LiteralPath $env:TEST_HUB_DIR",
+      "$env:AI_HUB_HOME='caller-value'",
+      "$null=& $launcher Token -DataDir './private data'",
+      "if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath './private data/admin.secret')) { throw 'Unexpected data folder' }",
+      "if ($env:AI_HUB_HOME -ne 'caller-value') { throw 'Launcher changed parent environment' }",
+    ].join("; ");
+    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+      cwd: root,
+      env: { ...process.env, TEST_HUB_DIR: dir },
+      windowsHide: true,
+      timeout: 60000,
+      stdio: "pipe",
+    });
+  });
+}

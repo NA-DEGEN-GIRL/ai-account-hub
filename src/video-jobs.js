@@ -69,13 +69,14 @@ async function reserveVideo(key, stateDir, nonce, fingerprint, signal) {
           nonce: pointer.nonce,
           retryable: false,
         });
-      const previous = await readJson(jobPath(stateDir, pointer.nonce));
+      const file = jobPath(stateDir, pointer.nonce);
+      const previous = await readJson(file);
+      if (previous?.status === "failed_not_submitted") await mergeReceipt(file, previous);
       if (
         previous?.nonce !== pointer.nonce ||
         previous.fingerprint !== fingerprint ||
         previous.status !== "failed_not_submitted" ||
-        previous.submission?.verified ||
-        previous.jobCompleted
+        hasSubmissionEvidence(previous)
       )
         return pointer;
     }
@@ -231,20 +232,29 @@ export function noteGrokCompletion({ record, filename }, media, videoTool) {
   }
 }
 
+function hasSubmissionEvidence(record) {
+  return !!(record.submission?.verified || record.jobCompleted || record.media || record.receiptDamaged);
+}
 async function mergeReceipt(filename, record) {
+  const load = () =>
+    readJson(filename + ".receipt").catch(() => {
+      // A damaged sidecar cannot prove that a billable call was never made.
+      record.receiptDamaged = true;
+      return null;
+    });
   if (record.provider === "muse") {
     if (!record.submission?.verified && record.sessionId) {
-      const proof = await readJson(filename + ".receipt").catch(() => null);
+      const proof = await load();
       if (proof?.sessionId === record.sessionId && proof.submission) record.submission = proof.submission;
     }
     return;
   }
-  if (record.provider !== "grok" || record.media) return;
-  const receipt = await readJson(filename + ".receipt");
-  if (receipt?.sessionId && receipt.sessionId === record.sessionId) {
-    record.media = receipt.media;
+  if (record.provider !== "grok" || (record.media && record.jobCompleted && record.videoTool)) return;
+  const receipt = await load();
+  if (receipt?.sessionId && receipt.sessionId === record.sessionId && receipt.jobCompleted === true) {
+    record.media ??= receipt.media;
     record.jobCompleted = true;
-    record.videoTool = receipt.videoTool;
+    record.videoTool ??= receipt.videoTool;
   }
 }
 
@@ -311,10 +321,10 @@ export async function videoStatus(options = {}, recoverSubmission = captureMuseS
     throw new LlmRouterError("Existing video job belongs to a different account", {
       code: "ACCOUNT_MISMATCH",
     });
-  if (record.provider === "muse") await mergeReceipt(filename, record);
+  await mergeReceipt(filename, record);
+  if (record.status === "failed_not_submitted" && hasSubmissionEvidence(record)) record.status = "unknown";
   const status = liveStatus(record);
   if (status === "running" || status === "failed_not_submitted") return describe(record);
-  await mergeReceipt(filename, record);
   const file = await recoverFile(record).catch(() => null);
   if (
     record.provider === "muse" &&
@@ -361,8 +371,8 @@ export async function finishVideo(job, details, failure) {
     ...record,
     ...summary(details),
     finishedAt: new Date().toISOString(),
-    videoTool: details.videoTool,
-    jobCompleted: details.jobCompleted,
+    videoTool: details.videoTool ?? record.videoTool,
+    jobCompleted: record.jobCompleted || details.jobCompleted,
     timedOut: failure?.details?.timedOut ?? details.timedOut,
     cancelled: failure?.details?.cancelled ?? details.cancelled,
   };
@@ -374,8 +384,7 @@ export async function finishVideo(job, details, failure) {
     failure ??= error;
   }
   if (!file) {
-    const notSubmitted =
-      failure?.details?.notSubmitted === true && !completed.jobCompleted && !completed.submission?.verified;
+    const notSubmitted = failure?.details?.notSubmitted === true && !hasSubmissionEvidence(completed);
     completed.status = notSubmitted ? "failed_not_submitted" : "unknown";
     await writeJson(filename, completed);
     const missing =

@@ -2,10 +2,44 @@ import fs from "node:fs";
 import path from "node:path";
 import { withAccount } from "./context.js";
 import { runCommand } from "../process.js";
+import { codexProbe } from "./app-server.js";
 
-// Fast positive check for an installed profile. When a profile lacks any
-// evidence of installation, use the CLI's installed-plugin inventory.
-export async function hasVideoPlugin(home, cwd, signal) {
+// A cached skill can remain on disk after the user disables the plugin.
+// Prefer the local app-server inventory over a marketplace network refresh.
+export function videoPluginStatus(inventory) {
+  const marketplaces = inventory?.marketplaces;
+  let rows;
+  if (Array.isArray(marketplaces)) {
+    if (marketplaces.some((m) => !Array.isArray(m?.plugins))) return null;
+    rows = marketplaces.flatMap((m) => m.plugins);
+  } else {
+    rows = Array.isArray(inventory) ? inventory : (inventory?.installed ?? inventory?.plugins);
+  }
+  if (!Array.isArray(rows)) return null;
+  const matches = rows.filter((p) =>
+    [p?.name, p?.id, p?.pluginId].some((id) => typeof id === "string" && /^video-tool(?:@|$)/.test(id)),
+  );
+  if (matches.length)
+    return matches.some(
+      (p) =>
+        p.enabled !== false &&
+        p.installed !== false &&
+        p.availability !== "DISABLED_BY_ADMIN" &&
+        !p.disabledReason,
+    );
+  if (inventory?.marketplaceLoadErrors?.length) return null;
+  if (rows.some((p) => ![p?.name, p?.id, p?.pluginId].some((id) => typeof id === "string"))) return null;
+  return false;
+}
+export async function hasVideoPlugin(home, cwd, signal, readInventory = codexProbe) {
+  try {
+    const known = videoPluginStatus(await readInventory(cwd, "plugin/installed", signal));
+    if (known !== null) return known;
+  } catch {
+    signal?.throwIfAborted();
+  }
+  // Older CLIs may lack plugin/installed. Lack of a response alone is not
+  // proof of absence. A completed video_view call is still required.
   const dir = path.join(home, "plugins", "cache", "openai-curated-remote", "video-tool");
   if (
     fs.existsSync(dir) &&
@@ -21,15 +55,7 @@ export async function hasVideoPlugin(home, cwd, signal) {
       timeoutMs: 30000,
       killTree: true,
     });
-    const obj = JSON.parse(result.stdout);
-    const rows = Array.isArray(obj) ? obj : obj.plugins;
-    if (!Array.isArray(rows)) return null;
-    return rows.some(
-      (x) =>
-        [x.name, x.id, x.pluginId].some((s) => typeof s === "string" && /^video-tool(?:@|$)/.test(s)) &&
-        x.enabled !== false &&
-        x.installed !== false,
-    );
+    return videoPluginStatus(JSON.parse(result.stdout));
   } catch {
     signal?.throwIfAborted();
     return null;

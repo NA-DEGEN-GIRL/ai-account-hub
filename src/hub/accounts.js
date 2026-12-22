@@ -65,7 +65,7 @@ async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = fa
         const cached = hub.limits(a.id);
         if (checkLimits && (!cached || Date.now() - cached.checkedAt > 300000)) {
           signal?.throwIfAborted();
-          await readLimitsUnderLock(hub, a).catch(() => null);
+          await readLimitsUnderLock(hub, a, signal).catch(() => null);
         }
         if (exhausted(hub.limits(a.id))) return "quota-exhausted";
       }
@@ -176,7 +176,12 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
       continue;
     }
     try {
-      hub.event(a.id, purpose, result?.isError || result?.ok === false ? "error" : "ok", Date.now() - at);
+      hub.event(
+        a.id,
+        purpose,
+        result?.isError || result?.ok === false || result?.success === false ? "error" : "ok",
+        Date.now() - at,
+      );
     } catch {
       console.error("Activity log unavailable after execution");
     }
