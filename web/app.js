@@ -154,7 +154,11 @@ function account(a) {
   const mark = node("b", providers[a.provider][0], "mark " + a.provider);
   const id = node("div", undefined, "identity");
   id.append(node("strong", a.id), node("span", providers[a.provider] + " · " + modes[a.mode]));
-  if (a.mode === "profile") id.append(node("code", "node bin/ai-account-hub.js login " + a.id));
+  if (a.mode === "profile") {
+    const quoted =
+      view.platform === "win32" ? view.home.replaceAll("'", "''") : view.home.replaceAll("'", "'\\''");
+    id.append(node("code", "node bin/ai-account-hub.js --home '" + quoted + "' login " + a.id));
+  }
   if (a.mode === "key") id.append(node("code", a.keyRef));
   const status = node("div", undefined, "identity");
   status.append(

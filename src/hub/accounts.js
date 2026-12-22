@@ -1,6 +1,6 @@
 import { hasVideoPlugin } from "./plugins.js";
 import { exhausted } from "./limits.js";
-import { serialized } from "./locks.js";
+import { BusyError, serialized } from "./locks.js";
 import { spawn } from "node:child_process";
 import { childEnv, findExecutable, resolveSpawn, runCommand } from "../process.js";
 import { PROVIDERS } from "../providers.js";
@@ -104,15 +104,27 @@ export class NotSubmitted extends Error {
 }
 export async function route(hub, { provider, purpose = "chat", account, signal, check = probe }, execute) {
   const reasons = [];
-  for (const candidate of hub.candidates(provider, purpose, account)) {
+  const candidates = hub.candidates(provider, purpose, account);
+  for (const [index, candidate] of candidates.entries()) {
+    const wait = index + 1 < candidates.length ? 250 : 60000;
     signal?.throwIfAborted();
     if (!account && hub.cooling(candidate.id)) {
       reasons.push(candidate.id + "=cooldown");
       continue;
     }
-    const status = await serialized(hub, "probe:" + candidate.id, signal, () =>
-      check(hub, candidate, purpose, signal),
-    );
+    let status;
+    try {
+      status = await serialized(
+        hub,
+        "probe:" + candidate.id,
+        signal,
+        () => check(hub, candidate, purpose, signal),
+        wait,
+      );
+    } catch (e) {
+      if (!(e instanceof BusyError)) throw e;
+      status = "busy";
+    }
     const a = hub.get(candidate.id);
     if (!a.enabled || !usable(status)) {
       hub.event(a.id, purpose, "skipped");
@@ -121,19 +133,26 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
     }
     signal?.throwIfAborted();
     const at = Date.now();
-    let result;
+    let result,
+      entered = false;
     try {
       const call = () => {
+        entered = true;
         if (!hub.get(a.id).enabled) throw new NotSubmitted("Disabled");
         return withAccount(hub, a, () => execute(a));
       };
       result = ["chat", "search"].includes(purpose)
         ? await call()
-        : await serialized(hub, "media:" + a.id, signal, call);
+        : await serialized(hub, "media:" + a.id, signal, call, wait);
     } catch (e) {
-      const skipped = e instanceof NotSubmitted;
+      const busy = !entered && e instanceof BusyError;
+      const skipped = busy || e instanceof NotSubmitted;
       hub.event(a.id, purpose, skipped ? "skipped" : "error", Date.now() - at);
       if (!skipped) throw e;
+      if (busy) {
+        reasons.push(a.id + "=busy");
+        continue;
+      }
       if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
       reasons.push(
         a.id +

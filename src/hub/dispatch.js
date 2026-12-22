@@ -37,6 +37,17 @@ export function managedSchema(name, spec) {
   };
 }
 export async function dispatch(hub, name, input, extra, handler, http = false) {
+  if (hub.draining) throw Error("Service is stopping. No request submitted.");
+  const request = dispatchRequest(hub, name, input, extra, handler, http);
+  if (!http) return request;
+  hub.activeRequests.add(request);
+  try {
+    return await request;
+  } finally {
+    hub.activeRequests.delete(request);
+  }
+}
+async function dispatchRequest(hub, name, input, extra, handler, http) {
   const args = scopedInput(hub, input, http);
   if (
     name === "video_understand" &&
@@ -95,7 +106,19 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   const session = resolveSessionName(provider, args.sessionName);
   validateSessionName(session);
   const manage = async (unlock) => {
-    const bound = pinned(hub, provider, session);
+    let bound = pinned(hub, provider, session);
+    if (bound && name === "llm_tmux_start") {
+      // A reboot may leave only the pin. Only an explicit start can switch
+      // accounts, and only after querying the former account's own socket.
+      let alive = true;
+      try {
+        alive = await withAccount(hub, hub.get(bound), () => hasSession({ ...args, strict: true }));
+      } catch {}
+      if (alive === false) {
+        unpin(hub, provider, session, bound);
+        bound = undefined;
+      }
+    }
     if (unlock)
       args.onSent = () => {
         args.sent = true;

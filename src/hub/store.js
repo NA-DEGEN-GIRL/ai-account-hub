@@ -73,6 +73,8 @@ export function supports(a, purpose) {
 export class Hub {
   constructor(home = defaultHome()) {
     this.home = privateDir(ensureHome(home));
+    this.activeRequests = new Set();
+    this.draining = false;
     this.state = privateDir(path.join(this.home, "state"));
     this.profiles = privateDir(path.join(this.home, "profiles"));
     this.exchange = privateDir(path.join(this.home, "exchange"));
@@ -161,10 +163,11 @@ export class Hub {
       : route
         ? JSON.parse(route.ids).map((id) => this.get(id))
         : this.list();
-    let ready = selected.filter((a) => a.provider === provider && a.enabled && supports(a, purpose));
+    const compatible = selected.filter((a) => a.provider === provider && supports(a, purpose));
+    let ready = compatible.filter((a) => a.enabled);
     // Mixed API/subscription billing is opt-in via an explicit purpose route.
     if (!account && !route && ready.length)
-      ready = ready.filter((a) => (a.mode === "key") === (ready[0].mode === "key"));
+      ready = ready.filter((a) => (a.mode === "key") === (compatible[0].mode === "key"));
     if (!ready.length) throw Error("No enabled, compatible account for " + provider + "/" + purpose);
     return ready;
   }
@@ -204,6 +207,8 @@ export class Hub {
     return {
       running,
       jobs,
+      home: this.home,
+      platform: process.platform,
       accounts: this.list().map((a) => ({ ...a, limits: this.limits(a.id), cooling: this.cooling(a.id) })),
       routes: this.routes(),
       stats,

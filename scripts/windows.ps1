@@ -53,12 +53,18 @@ for ($i=0;$i -lt 60;$i++) {
   if ($Child.HasExited) { throw "Server exited. Check $Log" }
   try {
     $Reply=Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/" -TimeoutSec 2
-    if ($Reply.StatusCode -eq 200 -and $Reply.Content.Contains('AI Account Hub')) { $Ready=$true;break }
+    if ($Reply.StatusCode -eq 200 -and $Reply.Content.Contains('AI Account Hub')) {
+      $Listener=Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+      if ($Listener -and $Listener.OwningProcess -eq $Child.Id) { $Ready=$true;break }
+    }
   } catch {}
   Start-Sleep -Milliseconds 250
 }
 $Instance=Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = "+[int]$Child.Id)
-if (-not $Ready -or -not $Instance -or $Child.HasExited) { throw "Server startup failed. Check $Log" }
+if (-not $Ready -or -not $Instance -or $Child.HasExited) {
+  if (-not $Child.HasExited) { $Child.Kill() }
+  throw "Server startup failed. Check $Log"
+}
 @{processId=$Child.Id;port=$Port;started=$Instance.CreationDate.ToUniversalTime().Ticks.ToString()} | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding ASCII
 Write-Output "AI Account Hub http://127.0.0.1:$Port"
 Write-Output 'Use .\scripts\windows.ps1 Token for the local admin key.'

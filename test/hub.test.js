@@ -182,3 +182,42 @@ test("all profiles redirect provider storage, Antigravity uses distinct file-bac
   }
   assert.notEqual(envs[0].ANTIGRAVITY_CREDENTIAL_SCOPE, envs[1].ANTIGRAVITY_CREDENTIAL_SCOPE);
 });
+
+test("the billing group stays fixed when its last enabled login is disabled", (t) => {
+  const h = setup(t);
+  h.add({ id: "login", provider: "codex", priority: 10 });
+  h.add({ id: "key", provider: "codex", mode: "key", keyRef: "HUB_KEY_EXAMPLE", priority: 20 });
+  h.update("login", { enabled: false });
+  assert.throws(() => h.candidates("codex", "image"), /No enabled/);
+  h.setRoute({ provider: "codex", purpose: "image", order: ["login", "key"] });
+  assert.deepEqual(
+    h.candidates("codex", "image").map((a) => a.id),
+    ["key"],
+  );
+});
+test("a busy media lease can fall back before submission, never after a handler started", async (t) => {
+  const { acquire, BusyError } = await import("../src/hub/locks.js");
+  const h = setup(t);
+  for (const id of ["first", "second"]) h.add({ id, provider: "muse" });
+  const opts = { provider: "muse", purpose: "video", check: async () => "ready" };
+  const release = acquire(h, "media:first");
+  const submitted = [];
+  try {
+    const who = await route(h, opts, (a) => {
+      submitted.push(a.id);
+      return a.id;
+    });
+    assert.equal(who, "second");
+    assert.deepEqual(submitted, ["second"]);
+  } finally {
+    release();
+  }
+  await assert.rejects(
+    route(h, opts, (a) => {
+      submitted.push(a.id);
+      throw new BusyError("downstream");
+    }),
+    /downstream/,
+  );
+  assert.deepEqual(submitted, ["second", "first"]);
+});

@@ -98,10 +98,15 @@ async function start() {
         console.error(
           "AI Account Hub http://127.0.0.1:" + server.address().port + "  •  ai-account-hub token admin",
         );
-        const stop = () => {
+        const stop = async () => {
+          if (h.draining) return;
+          h.draining = true;
+          const closed = new Promise((resolve) => server.close(resolve));
+          // A disconnected HTTP client can still have a paid job committing.
+          await Promise.allSettled([...h.activeRequests]);
           terminateChildren();
-          server.close(() => h.close());
-          server.closeAllConnections();
+          await closed;
+          h.close();
         };
         process.once("SIGINT", stop);
         process.once("SIGTERM", stop);

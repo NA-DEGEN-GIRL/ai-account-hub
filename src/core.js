@@ -166,6 +166,9 @@ export async function hasSession(options = {}) {
     allowFailure: true,
     timeoutMs: TMUX_TIMEOUT_MS
   });
+  if (options.strict && result.code !== 0 && !/no server running|no sessions|can't find session|no such file or directory|connection refused/i.test(result.stderr || "")) {
+    throw new Error("Cannot determine whether the old tmux session is still running");
+  }
   return result.code === 0;
 }
 

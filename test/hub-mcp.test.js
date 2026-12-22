@@ -160,21 +160,42 @@ test("managed stdio binary exposes all 23 tools and serves account routing in a 
     stderr: "pipe",
   });
   const client = new Client({ name: "stdio-test", version: "1" });
-  t.after(() => client.close());
-  await client.connect(transport);
-  const names = (await client.listTools()).tools.map((tool) => tool.name);
-  assert.equal(names.length, 23);
-  for (const name of [
-    "hub_accounts",
-    "image_edit",
-    "image_status",
-    "image_generate",
-    "video_understand",
-    "analysis_status",
-  ])
-    assert.ok(names.includes(name));
-  const response = await client.callTool({ name: "hub_accounts", arguments: {} });
-  const summary = JSON.parse(response.content[0].text);
-  assert.equal(summary.accounts[0].id, "local-test");
-  assert.deepEqual(summary.routes[0].order, ["local-test"]);
+  try {
+    await client.connect(transport);
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    assert.equal(names.length, 23);
+    for (const name of [
+      "hub_accounts",
+      "image_edit",
+      "image_status",
+      "image_generate",
+      "video_understand",
+      "analysis_status",
+    ])
+      assert.ok(names.includes(name));
+    const response = await client.callTool({ name: "hub_accounts", arguments: {} });
+    const summary = JSON.parse(response.content[0].text);
+    assert.equal(summary.accounts[0].id, "local-test");
+    assert.deepEqual(summary.routes[0].order, ["local-test"]);
+  } finally {
+    await client.close();
+  }
+});
+
+test("shutdown tracks HTTP work past disconnect and rejects new submissions", async (t) => {
+  const h = await setup(t);
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  const request = dispatch(h, "hub_accounts", {}, {}, () => pending, true);
+  assert.equal(h.activeRequests.size, 1);
+  h.draining = true;
+  await assert.rejects(
+    dispatch(h, "hub_accounts", {}, {}, () => assert.fail(), true),
+    /stopping/,
+  );
+  release({ ok: true });
+  assert.deepEqual(await request, { ok: true });
+  assert.equal(h.activeRequests.size, 0);
 });

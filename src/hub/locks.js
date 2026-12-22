@@ -37,6 +37,7 @@ export function acquire(hub, name) {
     };
   });
 }
+export class BusyError extends Error {}
 export async function serialized(hub, name, signal, fn, timeout = 60000) {
   const until = Date.now() + timeout;
   for (;;) {
@@ -56,7 +57,7 @@ export async function serialized(hub, name, signal, fn, timeout = 60000) {
         unlock();
       }
     }
-    if (Date.now() > until) throw Error("Account or session is busy. No request submitted.");
+    if (Date.now() >= until) throw new BusyError("Account or session is busy. No request submitted.");
     await delay(150, undefined, { signal });
   }
 }
