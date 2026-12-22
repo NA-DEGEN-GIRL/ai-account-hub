@@ -9,80 +9,176 @@ import { route, NotSubmitted } from "../src/hub/accounts.js";
 import { childEnv, runCommand } from "../src/process.js";
 import { listen, serviceToken } from "../src/hub/web.js";
 
-const setup=t=>{
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"account-hub-"));
-  const hub=new Hub(dir);
-  t.after(()=>{hub.close();fs.rmSync(dir,{recursive:true,force:true})});
+const setup = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "account-hub-"));
+  const hub = new Hub(dir);
+  t.after(() => {
+    hub.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   return hub;
 };
-for(const provider of providers)test(provider+" isolates two actual child processes",async t=>{
-  const h=setup(t);
-  const accounts=["a","b"].map(id=>h.add({provider,id}));
-  const vars={OPENAI_API_KEY:"poison",CLAUDECODE:"poison",XAI_API_KEY:"poison",MUSE_AUTH_PATH:"poison",CODEX_HOME:"poison",HUB_KEY_SECRET:"poison",PATH:process.env.PATH};
-  const outputs=await Promise.all(accounts.map(a=>withAccount(h,a,async()=>{
-    const env=environment(h,a,vars);
-    assert.ok(!Object.values(env).includes("poison"));
-    const result=await runCommand(process.execPath,["-e","console.log(JSON.stringify([process.env.HOME,process.env.USERPROFILE,process.env.CODEX_HOME,process.env.XAI_API_KEY]))"]);
-    assert.equal(current().account.id,a.id);
-    const [home,user,codex,key]=JSON.parse(result.stdout);
-    assert.equal(home,path.join(h.profiles,a.id));assert.equal(home,user);assert.equal(key,null);
-    assert.equal(codex,provider==="codex"?path.join(home,".codex"):null);
-    assert.equal(childEnv().HUB_KEY_SECRET,undefined);
-    return home;
-  })));
-  assert.notEqual(...outputs);assert.equal(current(),undefined);
+for (const provider of providers)
+  test(provider + " isolates two actual child processes", async (t) => {
+    const h = setup(t);
+    const accounts = ["a", "b"].map((id) => h.add({ provider, id }));
+    const vars = {
+      OPENAI_API_KEY: "poison",
+      CLAUDECODE: "poison",
+      XAI_API_KEY: "poison",
+      MUSE_AUTH_PATH: "poison",
+      CODEX_HOME: "poison",
+      HUB_KEY_SECRET: "poison",
+      PATH: process.env.PATH,
+    };
+    const outputs = await Promise.all(
+      accounts.map((a) =>
+        withAccount(h, a, async () => {
+          const env = environment(h, a, vars);
+          assert.ok(!Object.values(env).includes("poison"));
+          const result = await runCommand(process.execPath, [
+            "-e",
+            "console.log(JSON.stringify([process.env.HOME,process.env.USERPROFILE,process.env.CODEX_HOME,process.env.XAI_API_KEY]))",
+          ]);
+          assert.equal(current().account.id, a.id);
+          const [home, user, codex, key] = JSON.parse(result.stdout);
+          assert.equal(home, path.join(h.profiles, a.id));
+          assert.equal(home, user);
+          assert.equal(key, null);
+          assert.equal(codex, provider === "codex" ? path.join(home, ".codex") : null);
+          assert.equal(childEnv().HUB_KEY_SECRET, undefined);
+          return home;
+        }),
+      ),
+    );
+    assert.notEqual(...outputs);
+    assert.equal(current(), undefined);
+  });
+test("routes survive reopening, override defaults, enforce pins, avoid automatic billing changes", async (t) => {
+  const h = setup(t);
+  for (const id of ["one", "two"]) h.add({ provider: "codex", id });
+  h.add({ provider: "codex", mode: "key", keyRef: "HUB_KEY_API", id: "api", priority: 200 });
+  const ids = () => h.candidates("codex", "image").map((a) => a.id);
+  assert.deepEqual(ids(), ["one", "two"]);
+  h.setRoute({ provider: "codex", purpose: "image", order: ["two", "one", "api"] });
+  const h2 = new Hub(h.home);
+  try {
+    assert.deepEqual(h2.routes()[0].order, ids());
+  } finally {
+    h2.close();
+  }
+  assert.throws(() => h.setRoute({ provider: "codex", purpose: "analysis", order: ["api"] }));
+  assert.throws(() => h.setRoute({ provider: "muse", purpose: "video", order: ["two"] }));
+  assert.throws(() => h.setRoute({ provider: "codex", purpose: "image", order: ["two", "two"] }));
+  assert.deepEqual(ids(), ["two", "one", "api"]);
+  const plan = {
+    provider: "codex",
+    purpose: "image",
+    check: async (h, a) => (a.id === "two" ? "login-required" : "ready"),
+  };
+  assert.equal(await route(h, plan, (a) => a.id), "one");
+  await assert.rejects(
+    route(h, { ...plan, account: "two" }, () => assert.fail()),
+    /No available/,
+  );
+  h.update("one", { enabled: false });
+  assert.deepEqual(ids(), ["two", "api"]);
+  assert.throws(() => h.candidates("codex", "chat", "one"));
 });
-test("routes survive reopening, override defaults, enforce pins, avoid automatic billing changes",async t=>{
-  const h=setup(t);
-  for(const id of ["one","two"])h.add({provider:"codex",id});
-  h.add({provider:"codex",mode:"key",keyRef:"HUB_KEY_API",id:"api",priority:200});
-  const ids=()=>h.candidates("codex","image").map(a=>a.id);
-  assert.deepEqual(ids(),["one","two"]);
-  h.setRoute({provider:"codex",purpose:"image",order:["two","one","api"]});
-  const h2=new Hub(h.home);try{assert.deepEqual(h2.routes()[0].order,ids())}finally{h2.close()}
-  assert.throws(()=>h.setRoute({provider:"codex",purpose:"analysis",order:["api"]}));
-  assert.throws(()=>h.setRoute({provider:"muse",purpose:"video",order:["two"]}));
-  assert.throws(()=>h.setRoute({provider:"codex",purpose:"image",order:["two","two"]}));
-  assert.deepEqual(ids(),["two","one","api"]);
-  const plan={provider:"codex",purpose:"image",check:async(h,a)=>a.id==="two"?"login-required":"ready"};
-  assert.equal(await route(h,plan,a=>a.id),"one");
-  await assert.rejects(route(h,{...plan,account:"two"},()=>assert.fail()),/No available/);
-  h.update("one",{enabled:false});
-  assert.deepEqual(ids(),["two","api"]);
-  assert.throws(()=>h.candidates("codex","chat","one"));
+test("failover requires clear non-acceptance, exceptions after submission never resubmit", async (t) => {
+  const h = setup(t);
+  for (const id of ["one", "two"]) h.add({ provider: "muse", id });
+  const opts = { provider: "muse", purpose: "video", check: async () => "ready" };
+  let attempts = 0;
+  await assert.rejects(
+    route(h, opts, () => {
+      attempts++;
+      throw Error("429 timeout");
+    }),
+    /429/,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(
+    await route(h, opts, (a) => {
+      if (a.id === "one") throw new NotSubmitted();
+      return a.id;
+    }),
+    "two",
+  );
+  assert.equal(h.snapshot().recent.length, 3);
+  await assert.rejects(
+    route(h, { ...opts, signal: AbortSignal.abort() }, () => assert.fail()),
+    /abort/i,
+  );
 });
-test("failover requires clear non-acceptance, exceptions after submission never resubmit",async t=>{
-  const h=setup(t);
-  for(const id of ["one","two"])h.add({provider:"muse",id});
-  const opts={provider:"muse",purpose:"video",check:async()=>"ready"};
-  let attempts=0;
-  await assert.rejects(route(h,opts,()=>{attempts++;throw Error("429 timeout")}),/429/);
-  assert.equal(attempts,1);
-  assert.equal(await route(h,opts,a=>{if(a.id==="one")throw new NotSubmitted();return a.id}),"two");
-  assert.equal(h.snapshot().recent.length,3);
-  await assert.rejects(route(h,{...opts,signal:AbortSignal.abort()},()=>assert.fail()),/abort/i);
-});
-test("only names of dedicated key references are stored and only the selected key is exported",t=>{
-  const h=setup(t);
-  const a=h.add({id:"api",provider:"codex",mode:"key",keyRef:"HUB_KEY_TEST"});
-  const env=environment(h,a,{HUB_KEY_TEST:"mock-value",HUB_KEY_OTHER:"ignored"});
-  assert.equal(env.CODEX_API_KEY,"mock-value");assert.equal(env.HUB_KEY_OTHER,undefined);
+test("only names of dedicated key references are stored and only the selected key is exported", (t) => {
+  const h = setup(t);
+  const a = h.add({ id: "api", provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST" });
+  const env = environment(h, a, { HUB_KEY_TEST: "mock-value", HUB_KEY_OTHER: "ignored" });
+  assert.equal(env.CODEX_API_KEY, "mock-value");
+  assert.equal(env.HUB_KEY_OTHER, undefined);
   assert.ok(!JSON.stringify(h.snapshot()).includes("mock-value"));
-  for(const id of ["..","a/../b","nul","COM1","case:A",""])assert.throws(()=>h.add({id,provider:"muse"}));
-  assert.throws(()=>h.add({id:"other",mode:"key",provider:"grok",keyRef:"PATH"}));
-  h.add({id:"sys",provider:"grok",mode:"system"});
-  assert.throws(()=>h.add({id:"sys2",provider:"grok",mode:"system"}));
+  for (const id of ["..", "a/../b", "nul", "COM1", "case:A", ""])
+    assert.throws(() => h.add({ id, provider: "muse" }));
+  assert.throws(() => h.add({ id: "other", mode: "key", provider: "grok", keyRef: "PATH" }));
+  h.add({ id: "sys", provider: "grok", mode: "system" });
+  assert.throws(() => h.add({ id: "sys2", provider: "grok", mode: "system" }));
 });
-test("loopback UI rejects cross-origin and unauthorized changes and accepts an authenticated update",async t=>{
-  const h=setup(t);const server=await listen(h,0);t.after(()=>server.close());
-  const url="http://127.0.0.1:"+server.address().port;
-  const headers={"content-type":"application/json",authorization:"Bearer "+serviceToken(h)};
-  const add={method:"POST",headers,body:JSON.stringify({provider:"muse",id:"preview"})};
-  assert.equal((await fetch(url+"/api/summary")).status,401);
-  assert.equal((await fetch(url+"/api/accounts",{...add,headers:{...headers,origin:"https://other.example"}})).status,403);
-  assert.equal((await fetch(url+"/api/accounts",{...add,headers:{...headers,authorization:"Bearer "+serviceToken(h,"mcp")}})).status,401);
-  assert.equal(h.list().length,0);
-  assert.equal((await fetch(url+"/api/accounts",add)).status,200);
-  assert.equal(h.get("preview").provider,"muse");
+test("loopback UI rejects cross-origin and unauthorized changes and accepts an authenticated update", async (t) => {
+  const h = setup(t);
+  const server = await listen(h, 0);
+  t.after(() => server.close());
+  const url = "http://127.0.0.1:" + server.address().port;
+  const headers = { "content-type": "application/json", authorization: "Bearer " + serviceToken(h) };
+  const add = { method: "POST", headers, body: JSON.stringify({ provider: "muse", id: "preview" }) };
+  assert.equal((await fetch(url + "/api/summary")).status, 401);
+  assert.equal(
+    (await fetch(url + "/api/accounts", { ...add, headers: { ...headers, origin: "https://other.example" } }))
+      .status,
+    403,
+  );
+  assert.equal(
+    (
+      await fetch(url + "/api/accounts", {
+        ...add,
+        headers: { ...headers, authorization: "Bearer " + serviceToken(h, "mcp") },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(h.list().length, 0);
+  assert.equal((await fetch(url + "/api/accounts", add)).status, 200);
+  assert.equal(h.get("preview").provider, "muse");
   assert.ok(!(await (await fetch(url)).text()).includes(serviceToken(h)));
+});
+
+test("subscription limits are sanitized, stale limits expire, and a failed activity write cannot hide a result", async (t) => {
+  const { publicLimits, exhausted } = await import("../src/hub/limits.js");
+  const summary = publicLimits({
+    accountId: "do-not-store",
+    ordinaryUsageAllowed: false,
+    rateLimits: {
+      primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 5000 },
+    },
+  });
+  assert.ok(!JSON.stringify(summary).includes("do-not-store"));
+  assert.ok(exhausted(summary));
+  assert.equal(exhausted(summary, Date.now() + 400000), false);
+  const h = setup(t);
+  h.add({ id: "codex", provider: "codex" });
+  h.event = () => {
+    throw Error("database busy");
+  };
+  assert.deepEqual(await route(h, { provider: "codex", check: async () => "ready" }, () => ({ ok: true })), {
+    ok: true,
+  });
+});
+test("all profiles redirect provider storage, Antigravity uses distinct file-backed credentials", (t) => {
+  const hub = setup(t);
+  const envs = ["a", "b"].map((id) => environment(hub, hub.add({ id, provider: "antigravity" })));
+  for (const env of envs) {
+    assert.equal(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
+    assert.ok(env.ANTIGRAVITY_APP_DATA_DIR.startsWith(env.HOME));
+  }
+  assert.notEqual(envs[0].ANTIGRAVITY_CREDENTIAL_SCOPE, envs[1].ANTIGRAVITY_CREDENTIAL_SCOPE);
 });

@@ -1,3 +1,5 @@
+import { hasVideoPlugin } from "./plugins.js";
+import { exhausted } from "./limits.js";
 import { serialized } from "./locks.js";
 import { spawn } from "node:child_process";
 import { childEnv, findExecutable, resolveSpawn, runCommand } from "../process.js";
@@ -6,97 +8,146 @@ import { current, withAccount, hasLocalAuth } from "./context.js";
 import path from "node:path";
 import { privateDir, providers } from "./store.js";
 
-const statusArgs={codex:["login","status"],claude:["auth","status","--json"],antigravity:["--no-server","login","--status"]};
-const loginArgs={codex:["login"],claude:["auth","login"],antigravity:["--no-server","login"],grok:["login"],muse:["login"]};
-export const usable=status=>["ready","key-present","file-present"].includes(status);
+const statusArgs = {
+  codex: ["login", "status"],
+  claude: ["auth", "status", "--json"],
+  antigravity: ["--no-server", "login", "--status"],
+};
+const loginArgs = {
+  codex: ["login"],
+  claude: ["auth", "login"],
+  antigravity: ["--no-server", "login"],
+  grok: ["login"],
+  muse: ["login"],
+};
+export const usable = (status) => ["ready", "key-present", "file-present"].includes(status);
 export function adopt(hub) {
-  for(const provider of providers) {
-    if(!hub.list().some(a=>a.provider===provider && a.mode==="system"))
-      hub.add({id:provider+"-local",provider,mode:"system"});
+  for (const provider of providers) {
+    if (!hub.list().some((a) => a.provider === provider && a.mode === "system"))
+      hub.add({ id: provider + "-local", provider, mode: "system" });
   }
   return hub.list();
 }
-export async function probe(hub,a,purpose="chat",signal){
+export async function probe(hub, a, purpose = "chat", signal) {
   let status;
   try {
-    status=await withAccount(hub,a,async()=>{
-      const exe=PROVIDERS[a.provider].executable;
-      if(a.mode==="key" && purpose==="image")return "key-present";
-      if(!findExecutable(exe))return "cli-missing";
-      if(a.mode==="key")return "key-present";
-      const args=statusArgs[a.provider];
-      if(!args)return hasLocalAuth(current().env,a.provider)?"file-present":"login-required";
-      const run=await runCommand(exe,args,{cwd:privateDir(path.join(hub.state,"auth-checks",a.id)),signal,allowFailure:true,timeoutMs:25000,killTree:true});
-      if(run.code!==0)return "login-required";
-      if(a.provider==="claude"){
-        const info=JSON.parse(run.stdout);
-        if(info.loggedIn!==true)return "login-required";
-        if(/api.?key/i.test(info.authMethod||"") || info.apiKeySource)return "api-login";
+    status = await withAccount(hub, a, async () => {
+      const exe = PROVIDERS[a.provider].executable;
+      if (a.mode === "key" && purpose === "image") return "key-present";
+      if (!findExecutable(exe)) return "cli-missing";
+      if (a.mode === "key") return "key-present";
+      const args = statusArgs[a.provider];
+      if (!args) return hasLocalAuth(current().env, a.provider) ? "file-present" : "login-required";
+      const run = await runCommand(exe, args, {
+        cwd: privateDir(path.join(hub.state, "auth-checks", a.id)),
+        signal,
+        allowFailure: true,
+        timeoutMs: 25000,
+        killTree: true,
+      });
+      if (run.code !== 0) return "login-required";
+      if (a.provider === "claude") {
+        const info = JSON.parse(run.stdout);
+        if (info.loggedIn !== true) return "login-required";
+        if (/api.?key/i.test(info.authMethod || "") || info.apiKeySource) return "api-login";
       }
-      if(a.provider==="codex" && /api key/i.test(run.stdout+run.stderr))return "api-login";
+      if (a.provider === "codex" && /api key/i.test(run.stdout + run.stderr)) return "api-login";
+      if (
+        a.provider === "codex" &&
+        purpose === "analysis" &&
+        (await hasVideoPlugin(current().env.CODEX_HOME, hub.state, signal)) === false
+      )
+        return "plugin-missing";
+      if (a.provider === "codex" && exhausted(hub.limits(a.id))) return "quota-exhausted";
       return "ready";
     });
-  } catch(e){status=e.message==="Missing API key reference"?"key-missing":"probe-error"}
+  } catch (e) {
+    status = e.message === "Missing API key reference" ? "key-missing" : "probe-error";
+  }
   signal?.throwIfAborted();
-  hub.recordProbe(a.id,status);
+  hub.recordProbe(a.id, status);
   return status;
 }
-export async function login(hub,a,device){
-  if(a.mode==="key")throw Error("Set the referenced environment variable in the service environment");
-  return withAccount(hub,a,()=>new Promise((resolve,reject)=>{
-    const cmd=PROVIDERS[a.provider].executable;
-    const args=[...loginArgs[a.provider]];
-    if(device && ["codex","grok"].includes(a.provider))args.push("--device-auth");
-    if(device && a.provider==="antigravity")args.push("--no-browser");
-    const env=childEnv();
-    if(!findExecutable(cmd,env))throw Error("Provider CLI missing");
-    const launch=resolveSpawn(cmd,args,env);
-    const child=spawn(launch.command,launch.args,{cwd:privateDir(path.join(hub.state,"auth-checks",a.id)),env,stdio:"inherit",windowsVerbatimArguments:launch.verbatim});
-    child.on("error",reject);
-    child.on("close",code=>code===0?resolve():reject(Error("Login did not complete")));
-  }));
+export async function login(hub, a, device) {
+  if (a.mode === "key") throw Error("Set the referenced environment variable in the service environment");
+  return withAccount(
+    hub,
+    a,
+    () =>
+      new Promise((resolve, reject) => {
+        const cmd = PROVIDERS[a.provider].executable;
+        const args = [...loginArgs[a.provider]];
+        if (device && ["codex", "grok"].includes(a.provider)) args.push("--device-auth");
+        if (device && a.provider === "antigravity") args.push("--no-browser");
+        const env = childEnv();
+        if (!findExecutable(cmd, env)) throw Error("Provider CLI missing");
+        const launch = resolveSpawn(cmd, args, env);
+        const child = spawn(launch.command, launch.args, {
+          cwd: privateDir(path.join(hub.state, "auth-checks", a.id)),
+          env,
+          stdio: "inherit",
+          windowsVerbatimArguments: launch.verbatim,
+        });
+        child.on("error", reject);
+        child.on("close", (code) => (code === 0 ? resolve() : reject(Error("Login did not complete"))));
+      }),
+  );
 }
 
 // This exception is reserved for a preflight failure or an explicit rejection
 // from a trusted API transport. Never infer non-submission from CLI text.
 export class NotSubmitted extends Error {
-  constructor(message,cooldown=0){super(message);this.cooldown=cooldown}
+  constructor(message, cooldown = 0) {
+    super(message);
+    this.cooldown = cooldown;
+  }
 }
-export async function route(hub,{provider,purpose="chat",account,signal,check=probe},execute){
-  const reasons=[];
-  for(const candidate of hub.candidates(provider,purpose,account)){
+export async function route(hub, { provider, purpose = "chat", account, signal, check = probe }, execute) {
+  const reasons = [];
+  for (const candidate of hub.candidates(provider, purpose, account)) {
     signal?.throwIfAborted();
-    if(!account && hub.cooling(candidate.id)){
-      reasons.push(candidate.id+"=cooldown");continue;
+    if (!account && hub.cooling(candidate.id)) {
+      reasons.push(candidate.id + "=cooldown");
+      continue;
     }
-    const status=await serialized(hub,"probe:"+candidate.id,signal,()=>check(hub,candidate,purpose,signal));
-    const a=hub.get(candidate.id);
-    if(!a.enabled || !usable(status)){
-      hub.event(a.id,purpose,"skipped");
-      reasons.push(a.id+"="+(a.enabled?status:"disabled"));
+    const status = await serialized(hub, "probe:" + candidate.id, signal, () =>
+      check(hub, candidate, purpose, signal),
+    );
+    const a = hub.get(candidate.id);
+    if (!a.enabled || !usable(status)) {
+      hub.event(a.id, purpose, "skipped");
+      reasons.push(a.id + "=" + (a.enabled ? status : "disabled"));
       continue;
     }
     signal?.throwIfAborted();
-    const at=Date.now();
+    const at = Date.now();
     let result;
     try {
-      const call=()=>{
-        if(!hub.get(a.id).enabled)throw new NotSubmitted("Disabled");
-        return withAccount(hub,a,()=>execute(a));
+      const call = () => {
+        if (!hub.get(a.id).enabled) throw new NotSubmitted("Disabled");
+        return withAccount(hub, a, () => execute(a));
       };
-      result=["chat","search"].includes(purpose)?await call():await serialized(hub,"media:"+a.id,signal,call);
-    }
-    catch(e){
-      const skipped=e instanceof NotSubmitted;
-      hub.event(a.id,purpose,skipped?"skipped":"error",Date.now()-at);
-      if(!skipped) throw e;
-      if(e.cooldown>0)hub.cool(a.id,Math.min(3600000,e.cooldown));
-      reasons.push(a.id+"=rejected");
+      result = ["chat", "search"].includes(purpose)
+        ? await call()
+        : await serialized(hub, "media:" + a.id, signal, call);
+    } catch (e) {
+      const skipped = e instanceof NotSubmitted;
+      hub.event(a.id, purpose, skipped ? "skipped" : "error", Date.now() - at);
+      if (!skipped) throw e;
+      if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
+      reasons.push(
+        a.id +
+          "=" +
+          (e.message === "Request requires an OpenAI Images API key" ? "api-key-required" : "rejected"),
+      );
       continue;
     }
-    try {hub.event(a.id,purpose,result?.isError || result?.ok===false?"error":"ok",Date.now()-at)}
-    catch {console.error("Activity log unavailable after execution")}
+    try {
+      hub.event(a.id, purpose, result?.isError || result?.ok === false ? "error" : "ok", Date.now() - at);
+    } catch {
+      console.error("Activity log unavailable after execution");
+    }
     return result;
   }
-  throw Error("No available "+provider+" account ("+reasons.join(", ")+")");
+  throw Error("No available " + provider + " account (" + reasons.join(", ") + ")");
 }

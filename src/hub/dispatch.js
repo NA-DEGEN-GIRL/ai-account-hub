@@ -1,75 +1,127 @@
-import { prepareImage,imageReplay } from "./images.js";
+import path from "node:path";
+import { prepareImage, imageReplay, imageStatus } from "./images.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
 import { hasVideoReservation } from "../video-jobs.js";
 import { hasSession, normalizeProvider, resolveSessionName, validateSessionName } from "../core.js";
 import { withAccount, withHub } from "./context.js";
 import { route } from "./accounts.js";
-import { pin,pinned,serialized,unpin } from "./locks.js";
+import { pin, pinned, serialized, unpin } from "./locks.js";
 import { scopedInput } from "./paths.js";
 
-const direct = new Set(["llm_list_providers","llm_requests","llm_write_input","llm_video_status","analysis_status","image_status","hub_accounts"]);
-const media={
-  llm_muse_video:["muse","video"],llm_grok_video:["grok","video"],llm_x_search:["grok","search"],
-  video_understand:["codex","analysis"],image_generate:["codex","image"],image_edit:["codex","image"]
+const direct = new Set([
+  "llm_list_providers",
+  "llm_requests",
+  "llm_write_input",
+  "llm_video_status",
+  "analysis_status",
+  "image_status",
+  "hub_accounts",
+]);
+const media = {
+  llm_muse_video: ["muse", "video"],
+  llm_grok_video: ["grok", "video"],
+  llm_x_search: ["grok", "search"],
+  video_understand: ["codex", "analysis"],
+  image_generate: ["codex", "image"],
+  image_edit: ["codex", "image"],
 };
-export function managedSchema(name,spec){
-  if(direct.has(name))return spec;
-  return {...spec,inputSchema:{...spec.inputSchema,account:accountId.optional().describe("Pin one account ID. Omitting it uses the configured route.")}};
+export function managedSchema(name, spec) {
+  if (direct.has(name)) return spec;
+  return {
+    ...spec,
+    inputSchema: {
+      ...spec.inputSchema,
+      account: accountId.optional().describe("Pin one account ID. Omitting it uses the configured route."),
+    },
+  };
 }
-export async function dispatch(hub,name,input,extra,handler,http=false){
-  const args=scopedInput(hub,input,http);
-  const call=()=>handler(args,extra);
-  if(direct.has(name))return withHub(hub,call);
-  const [provider,purpose]=media[name]||[normalizeProvider(args.provider),"chat"];
-  if(purpose==="image"){
-    const prior=imageReplay(hub,await prepareImage(args,name==="image_edit"),args);
-    if(prior)return prior;
+export async function dispatch(hub, name, input, extra, handler, http = false) {
+  const args = scopedInput(hub, input, http);
+  if (
+    name === "video_understand" &&
+    [input.videoPath, input.comparePath].some((file) => file && !path.isAbsolute(file))
+  )
+    throw Error("Provide an absolute video path on the MCP host");
+  const paid = ["image_generate", "image_edit", "llm_muse_video", "llm_grok_video"].includes(name);
+  const call = () =>
+    handler(
+      args,
+      http && paid
+        ? {
+            ...extra,
+            signal: undefined,
+            sendNotification: async (msg) => {
+              try {
+                await extra.sendNotification(msg);
+              } catch {}
+            },
+          }
+        : extra,
+    );
+  if (direct.has(name)) return withHub(hub, call);
+  const [provider, purpose] = media[name] || [normalizeProvider(args.provider), "chat"];
+  if (purpose === "image") {
+    const prior = imageReplay(hub, await prepareImage(args, name === "image_edit"), args);
+    if (prior) return { ...(await imageStatus(hub, { nonce: prior.nonce })), reused: true };
   }
-  if(purpose==="analysis" && args.idempotencyKey){
-    const prior=await analysisReplay(hub,args);
-    if(prior)return prior;
+  if (purpose === "analysis" && args.idempotencyKey) {
+    const prior = await analysisReplay(hub, args);
+    if (prior) return prior;
   }
-  if(purpose==="video" && args.idempotencyKey && await hasVideoReservation(hub.state,args.idempotencyKey)){
-    args.replayOnly=true;
-    return withHub(hub,call);
+  if (
+    purpose === "video" &&
+    args.idempotencyKey &&
+    (await hasVideoReservation(hub.state, args.idempotencyKey))
+  ) {
+    args.replayOnly = true;
+    return withHub(hub, call);
   }
-  const signal=extra?.signal;
-  async function invoke(account,session){
-    return route(hub,{provider,purpose,account,signal},async a=>{
-      if(session)pin(hub,provider,session,a.id);
+  const signal = extra?.signal;
+  async function invoke(account, session) {
+    return route(hub, { provider, purpose, account, signal }, async (a) => {
+      if (session) pin(hub, provider, session, a.id);
       try {
-        const body=await call();
-        return {...body,accountId:body.accountId??a.id};
-      }catch(e){
-        if(session && !args.sent && await hasSession(args).catch(()=>true)===false)unpin(hub,provider,session,a.id);
+        const body = await call();
+        return { ...body, accountId: body.accountId ?? a.id };
+      } catch (e) {
+        if (session && !args.sent && (await hasSession(args).catch(() => true)) === false)
+          unpin(hub, provider, session, a.id);
         throw e;
       }
     });
   }
-  if(!name.startsWith("llm_tmux_"))return invoke(args.account);
-  const session=resolveSessionName(provider,args.sessionName);
+  if (!name.startsWith("llm_tmux_")) return invoke(args.account);
+  const session = resolveSessionName(provider, args.sessionName);
   validateSessionName(session);
-  const manage=async unlock=>{
-  const bound=pinned(hub,provider,session);
-  if(unlock)args.onSent=()=>{args.sent=true;unlock()};
-  if(bound && args.account && bound!==args.account)throw Error("Session is pinned to a different account");
-  if(["llm_tmux_start","llm_tmux_send","llm_tmux_ask"].includes(name)){
-    // Existing sessions never fall through to a fresh account after an error.
-    return invoke(bound||args.account,session);
-  }
-  const id=bound||args.account;
-  if(!id)throw Error("No managed session with this name. Start the session first.");
-  const a=hub.get(id);
-  if(a.provider!==provider)throw Error("Wrong account provider");
-  if(!a.enabled && name!=="llm_tmux_kill")throw Error("Account is disabled");
-  const inspect=()=>withAccount(hub,a,async()=>{
-    const body=await call();
-    if(name==="llm_tmux_kill" && (body.killed || await hasSession(args).catch(()=>true)===false))unpin(hub,provider,session,id);
-    return {...body,accountId:id};
-  });
-  return inspect();
+  const manage = async (unlock) => {
+    const bound = pinned(hub, provider, session);
+    if (unlock)
+      args.onSent = () => {
+        args.sent = true;
+        unlock();
+      };
+    if (bound && args.account && bound !== args.account)
+      throw Error("Session is pinned to a different account");
+    if (["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"].includes(name)) {
+      // Existing sessions never fall through to a fresh account after an error.
+      return invoke(bound || args.account, session);
+    }
+    const id = bound || args.account;
+    if (!id) throw Error("No managed session with this name. Start the session first.");
+    const a = hub.get(id);
+    if (a.provider !== provider) throw Error("Wrong account provider");
+    if (!a.enabled && name !== "llm_tmux_kill") throw Error("Account is disabled");
+    const inspect = () =>
+      withAccount(hub, a, async () => {
+        const body = await call();
+        if (name === "llm_tmux_kill" && (body.killed || (await hasSession(args).catch(() => true)) === false))
+          unpin(hub, provider, session, id);
+        return { ...body, accountId: id };
+      });
+    return inspect();
   };
-  return ["llm_tmux_start","llm_tmux_send","llm_tmux_ask","llm_tmux_kill"].includes(name)
-    ?serialized(hub,"session:"+provider+":"+session,signal,manage):manage();
+  return ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask", "llm_tmux_kill"].includes(name)
+    ? serialized(hub, "session:" + provider + ":" + session, signal, manage)
+    : manage();
 }

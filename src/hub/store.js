@@ -6,136 +6,220 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 
-export const providers = ["codex","claude","antigravity","grok","muse"];
-export const purposes = ["chat","image","analysis","video","search"];
-export const accountId = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
-  .refine(s => !/^(?:con|aux|prn|nul|com\d|lpt\d)$/.test(s), "Reserved account name");
-export const accountInput = z.object({
-  id:accountId, provider:z.enum(providers), mode:z.enum(["profile","system","key"]).default("profile"),
-  priority:z.number().int().min(0).max(9999).default(100), enabled:z.boolean().default(true),
-  keyRef:z.string().regex(/^HUB_KEY_[A-Z0-9_]{1,72}$/).optional()
-}).strict().superRefine((a,ctx)=>{
-  if (a.mode==="key" ? !a.keyRef || !["codex","claude","grok","muse"].includes(a.provider) : !!a.keyRef)
-    ctx.addIssue({code:"custom",message:"API keys require codex, claude, muse or grok and a HUB_KEY_* environment reference"});
-});
-export const accountPatch=z.object({enabled:z.boolean().optional(),priority:z.number().int().min(0).max(9999).optional()}).strict();
-export const routeInput=z.object({provider:z.enum(providers),purpose:z.enum(purposes),order:z.array(accountId).max(128)}).strict();
-export const defaultHome=()=>path.resolve(process.env.AI_HUB_HOME || path.join(homedir(),".local","state","ai-account-hub"));
+export const providers = ["codex", "claude", "antigravity", "grok", "muse"];
+export const purposes = ["chat", "image", "analysis", "video", "search"];
+export const accountId = z
+  .string()
+  .regex(/^[a-z][a-z0-9_-]{0,47}$/)
+  .refine((s) => !/^(?:con|aux|prn|nul|com\d|lpt\d)$/.test(s), "Reserved account name");
+export const accountInput = z
+  .object({
+    id: accountId,
+    provider: z.enum(providers),
+    mode: z.enum(["profile", "system", "key"]).default("profile"),
+    priority: z.number().int().min(0).max(9999).default(100),
+    enabled: z.boolean().default(true),
+    keyRef: z
+      .string()
+      .regex(/^HUB_KEY_[A-Z0-9_]{1,72}$/)
+      .optional(),
+  })
+  .strict()
+  .superRefine((a, ctx) => {
+    if (
+      a.mode === "key" ? !a.keyRef || !["codex", "claude", "grok", "muse"].includes(a.provider) : !!a.keyRef
+    )
+      ctx.addIssue({
+        code: "custom",
+        message: "API keys require codex, claude, muse or grok and a HUB_KEY_* environment reference",
+      });
+  });
+export const accountPatch = z
+  .object({ enabled: z.boolean().optional(), priority: z.number().int().min(0).max(9999).optional() })
+  .strict();
+export const routeInput = z
+  .object({ provider: z.enum(providers), purpose: z.enum(purposes), order: z.array(accountId).max(128) })
+  .strict();
+export const defaultHome = () =>
+  path.resolve(process.env.AI_HUB_HOME || path.join(homedir(), ".local", "state", "ai-account-hub"));
 
 export function privateDir(dir) {
-  mkdirSync(dir,{recursive:true,mode:0o700});
-  const st=lstatSync(dir);
-  if(!st.isDirectory() || st.isSymbolicLink()) throw Error("Unsafe state directory");
-  if(process.platform!=="win32") {
-    if(st.uid!==process.getuid()) throw Error("State directory must belong to current user");
-    if(st.mode&0o077) chmodSync(dir,0o700);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  if (!st.isDirectory() || st.isSymbolicLink()) throw Error("Unsafe state directory");
+  if (process.platform !== "win32") {
+    if (st.uid !== process.getuid()) throw Error("State directory must belong to current user");
+    if (st.mode & 0o077) chmodSync(dir, 0o700);
   }
   return realpathSync(dir);
 }
 
-export function supports(a,purpose) {
-  switch(purpose){
-    case "analysis":return a.provider==="codex" && a.mode!=="key";
-    case "image":return a.provider==="codex";
-    case "video":return ["grok","muse"].includes(a.provider);
-    case "search":return a.provider==="grok";
-    case "chat":return true;
-    default:return false;
+export function supports(a, purpose) {
+  switch (purpose) {
+    case "analysis":
+      return a.provider === "codex" && a.mode !== "key";
+    case "image":
+      return a.provider === "codex";
+    case "video":
+      return ["grok", "muse"].includes(a.provider);
+    case "search":
+      return a.provider === "grok";
+    case "chat":
+      return true;
+    default:
+      return false;
   }
 }
 export class Hub {
-  constructor(home=defaultHome()){
-    this.home=privateDir(ensureHome(home));
-    this.state=privateDir(path.join(this.home,"state"));
-    this.profiles=privateDir(path.join(this.home,"profiles"));
-    this.db=new DatabaseSync(path.join(this.home,"hub.sqlite"));
-    this.db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON");
+  constructor(home = defaultHome()) {
+    this.home = privateDir(ensureHome(home));
+    this.state = privateDir(path.join(this.home, "state"));
+    this.profiles = privateDir(path.join(this.home, "profiles"));
+    this.exchange = privateDir(path.join(this.home, "exchange"));
+    this.db = new DatabaseSync(path.join(this.home, "hub.sqlite"));
+    this.db.exec(
+      "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON",
+    );
     this.db.exec(ddl);
     createJournal(this.db);
   }
-  close(){this.db.close()}
-  transaction(fn){
-    this.db.exec("BEGIN IMMEDIATE");
-    try {const value=fn();this.db.exec("COMMIT");return value}
-    catch(e){this.db.exec("ROLLBACK");throw e}
+  close() {
+    this.db.close();
   }
-  add(data){
-    const a=accountInput.parse(data);
-    if(a.mode!=="system") privateDir(path.join(this.profiles,a.id));
+  transaction(fn) {
+    this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.prepare("INSERT INTO account(id,provider,mode,priority,enabled,keyRef) VALUES(?,?,?,?,?,?)")
-        .run(a.id,a.provider,a.mode,a.priority,+a.enabled,a.keyRef??null);
-    } catch(e) {
-      if(e.message.includes("UNIQUE")) throw Error("Account name, system login or key reference already registered");
+      const value = fn();
+      this.db.exec("COMMIT");
+      return value;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  add(data) {
+    const a = accountInput.parse(data);
+    if (a.mode !== "system") privateDir(path.join(this.profiles, a.id));
+    try {
+      this.db
+        .prepare("INSERT INTO account(id,provider,mode,priority,enabled,keyRef) VALUES(?,?,?,?,?,?)")
+        .run(a.id, a.provider, a.mode, a.priority, +a.enabled, a.keyRef ?? null);
+    } catch (e) {
+      if (e.message.includes("UNIQUE"))
+        throw Error("Account name, system login or key reference already registered");
       throw e;
     }
     return this.get(a.id);
   }
-  get(id){
-    const row=this.db.prepare("SELECT * FROM account WHERE id=?").get(accountId.parse(id));
-    if(!row) throw Error("Unknown account");
-    return {...row,enabled:!!row.enabled};
+  get(id) {
+    const row = this.db.prepare("SELECT * FROM account WHERE id=?").get(accountId.parse(id));
+    if (!row) throw Error("Unknown account");
+    return { ...row, enabled: !!row.enabled };
   }
-  list(){
-    return this.db.prepare("SELECT * FROM account ORDER BY priority,id").all().map(row=>({...row,enabled:!!row.enabled}));
+  list() {
+    return this.db
+      .prepare("SELECT * FROM account ORDER BY priority,id")
+      .all()
+      .map((row) => ({ ...row, enabled: !!row.enabled }));
   }
-  update(id,patch){
-    const p=accountPatch.parse(patch);
-    this.db.prepare("UPDATE account SET priority=coalesce(?,priority),enabled=coalesce(?,enabled) WHERE id=?")
-      .run(p.priority??null,p.enabled===undefined?null:+p.enabled,accountId.parse(id));
+  update(id, patch) {
+    const p = accountPatch.parse(patch);
+    this.db
+      .prepare("UPDATE account SET priority=coalesce(?,priority),enabled=coalesce(?,enabled) WHERE id=?")
+      .run(p.priority ?? null, p.enabled === undefined ? null : +p.enabled, accountId.parse(id));
     return this.get(id);
   }
-  recordProbe(id,status){
-    this.db.prepare("UPDATE account SET status=?,checkedAt=? WHERE id=?").run(status,Date.now(),id);
+  recordProbe(id, status) {
+    this.db.prepare("UPDATE account SET status=?,checkedAt=? WHERE id=?").run(status, Date.now(), id);
   }
-  setRoute(data){
-    const {provider,purpose,order}=routeInput.parse(data);
-    return this.transaction(()=>{
-      if(new Set(order).size!==order.length) throw Error("Duplicate account in route");
-      for(const id of order) {
-        const a=this.get(id);
-        if(a.provider!==provider || !supports(a,purpose)) throw Error("Incompatible account in route");
+  setRoute(data) {
+    const { provider, purpose, order } = routeInput.parse(data);
+    return this.transaction(() => {
+      if (new Set(order).size !== order.length) throw Error("Duplicate account in route");
+      for (const id of order) {
+        const a = this.get(id);
+        if (a.provider !== provider || !supports(a, purpose)) throw Error("Incompatible account in route");
       }
-      this.db.prepare("DELETE FROM route WHERE provider=? AND purpose=?").run(provider,purpose);
-      if(order.length) this.db.prepare("INSERT INTO route VALUES(?,?,?)").run(provider,purpose,JSON.stringify(order));
-      return {provider,purpose,order};
+      this.db.prepare("DELETE FROM route WHERE provider=? AND purpose=?").run(provider, purpose);
+      if (order.length)
+        this.db.prepare("INSERT INTO route VALUES(?,?,?)").run(provider, purpose, JSON.stringify(order));
+      return { provider, purpose, order };
     });
   }
-  routes(){
-    return this.db.prepare("SELECT * FROM route ORDER BY provider,purpose").all().map(r=>({provider:r.provider,purpose:r.purpose,order:JSON.parse(r.ids)}));
+  routes() {
+    return this.db
+      .prepare("SELECT * FROM route ORDER BY provider,purpose")
+      .all()
+      .map((r) => ({ provider: r.provider, purpose: r.purpose, order: JSON.parse(r.ids) }));
   }
-  candidates(provider,purpose="chat",account){
-    const route=this.db.prepare("SELECT ids FROM route WHERE provider=? AND purpose=?").get(provider,purpose);
-    const selected=account?[this.get(account)]:route?JSON.parse(route.ids).map(id=>this.get(id)):this.list();
-    let ready=selected.filter(a=>a.provider===provider && a.enabled && supports(a,purpose));
+  candidates(provider, purpose = "chat", account) {
+    const route = this.db
+      .prepare("SELECT ids FROM route WHERE provider=? AND purpose=?")
+      .get(provider, purpose);
+    const selected = account
+      ? [this.get(account)]
+      : route
+        ? JSON.parse(route.ids).map((id) => this.get(id))
+        : this.list();
+    let ready = selected.filter((a) => a.provider === provider && a.enabled && supports(a, purpose));
     // Mixed API/subscription billing is opt-in via an explicit purpose route.
-    if(!account && !route && ready.length) ready=ready.filter(a=>(a.mode==="key")===(ready[0].mode==="key"));
-    if(!ready.length) throw Error("No enabled, compatible account for "+provider+"/"+purpose);
+    if (!account && !route && ready.length)
+      ready = ready.filter((a) => (a.mode === "key") === (ready[0].mode === "key"));
+    if (!ready.length) throw Error("No enabled, compatible account for " + provider + "/" + purpose);
     return ready;
   }
-  cooling(id){
-    return this.db.prepare("SELECT untilTime FROM cooldown WHERE accountId=?").get(id)?.untilTime>Date.now();
+  limits(id) {
+    const row = this.db.prepare("SELECT data FROM limits WHERE accountId=?").get(id);
+    return row ? JSON.parse(row.data) : null;
   }
-  cool(id,ms){
-    this.db.prepare("INSERT OR REPLACE INTO cooldown VALUES(?,?)").run(id,Date.now()+ms);
+  cooling(id) {
+    return (
+      this.db.prepare("SELECT untilTime FROM cooldown WHERE accountId=?").get(id)?.untilTime > Date.now()
+    );
   }
-  event(id,purpose,status,elapsed=0){
-    this.db.prepare("INSERT INTO activity(accountId,purpose,status,elapsed,at) VALUES(?,?,?,?,?)").run(id,purpose,status,elapsed,Date.now());
-    this.db.prepare("DELETE FROM activity WHERE at<?").run(Date.now()-90*86400000);
+  cool(id, ms) {
+    this.db.prepare("INSERT OR REPLACE INTO cooldown VALUES(?,?)").run(id, Date.now() + ms);
   }
-  snapshot(){
-    const since=Date.now()-86400000;
-    const stats=this.db.prepare("SELECT accountId,count(*) calls,sum(status='ok') succeeded,sum(status='skipped') skipped FROM activity WHERE at>=? GROUP BY accountId").all(since);
-    return {accounts:this.list(),routes:this.routes(),stats,recent:this.db.prepare("SELECT * FROM activity ORDER BY sequence DESC LIMIT 40").all(),since};
+  event(id, purpose, status, elapsed = 0) {
+    this.db
+      .prepare("INSERT INTO activity(accountId,purpose,status,elapsed,at) VALUES(?,?,?,?,?)")
+      .run(id, purpose, status, elapsed, Date.now());
+    this.db.prepare("DELETE FROM activity WHERE at<?").run(Date.now() - 90 * 86400000);
+  }
+  snapshot() {
+    const since = Date.now() - 86400000;
+    const stats = this.db
+      .prepare(
+        "SELECT accountId,count(*) calls,sum(status='ok') succeeded,sum(status='skipped') skipped FROM activity WHERE at>=? GROUP BY accountId",
+      )
+      .all(since);
+    const running = this.db
+      .prepare(
+        "SELECT count(*) AS n FROM lease WHERE expires>? AND (name LIKE 'media:%' OR name LIKE 'session:%')",
+      )
+      .get(Date.now()).n;
+    const jobs = this.db
+      .prepare("SELECT nonce,kind,accountId,state,started,finished FROM job ORDER BY started DESC LIMIT 30")
+      .all();
+    return {
+      running,
+      jobs,
+      accounts: this.list().map((a) => ({ ...a, limits: this.limits(a.id), cooling: this.cooling(a.id) })),
+      routes: this.routes(),
+      stats,
+      recent: this.db.prepare("SELECT * FROM activity ORDER BY sequence DESC LIMIT 40").all(),
+      since,
+    };
   }
 }
 
-const ddl=String.raw`
+const ddl = String.raw`
 CREATE TABLE IF NOT EXISTS account(
   id TEXT PRIMARY KEY, provider TEXT NOT NULL, mode TEXT NOT NULL, priority INTEGER NOT NULL,
   enabled INTEGER NOT NULL, keyRef TEXT UNIQUE, status TEXT NOT NULL DEFAULT 'unchecked', checkedAt INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS system_login ON account(provider) WHERE mode='system';
+CREATE TABLE IF NOT EXISTS limits(accountId TEXT PRIMARY KEY REFERENCES account(id),data TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS pin(provider TEXT,session TEXT,accountId TEXT REFERENCES account(id),PRIMARY KEY(provider,session)) STRICT;
 CREATE TABLE IF NOT EXISTS lease(name TEXT PRIMARY KEY,owner TEXT NOT NULL,pid INTEGER NOT NULL,expires INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS cooldown(accountId TEXT PRIMARY KEY REFERENCES account(id),untilTime INTEGER NOT NULL) STRICT;

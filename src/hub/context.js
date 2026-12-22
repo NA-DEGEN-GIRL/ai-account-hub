@@ -5,73 +5,110 @@ import path from "node:path";
 import { readFileSync, lstatSync, writeFileSync } from "node:fs";
 import { privateDir } from "./store.js";
 
-const active=new AsyncLocalStorage();
-export const current=()=>active.getStore();
-export const withHub=(hub,fn)=>active.run({hub,env:environment(hub,{mode:"system",provider:"none"})},fn);
-const safe=/^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|PROCESSOR_ARCHITECTURE|LANG|LC_ALL|TERM|COLORTERM|NO_COLOR|USER|USERNAME|LOGNAME|SHELL|DISPLAY|WAYLAND_DISPLAY|SYSTEMDRIVE|TZ|SSL_CERT_FILE|SSL_CERT_DIR|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS)$/i;
-export const keyNames={codex:"CODEX_API_KEY",claude:"ANTHROPIC_API_KEY",grok:"XAI_API_KEY",muse:"META_API_KEY"};
+const active = new AsyncLocalStorage();
+export const current = () => active.getStore();
+export const withHub = (hub, fn) =>
+  active.run({ hub, env: environment(hub, { mode: "system", provider: "none" }) }, fn);
+const safe =
+  /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|PROCESSOR_ARCHITECTURE|LANG|LC_ALL|TERM|COLORTERM|NO_COLOR|USER|USERNAME|LOGNAME|SHELL|DISPLAY|WAYLAND_DISPLAY|SYSTEMDRIVE|TZ|SSL_CERT_FILE|SSL_CERT_DIR|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS)$/i;
+export const keyNames = {
+  codex: "CODEX_API_KEY",
+  claude: "ANTHROPIC_API_KEY",
+  grok: "XAI_API_KEY",
+  muse: "META_API_KEY",
+};
 
-export function environment(hub,a,source=process.env) {
-  const isolated=a.mode!=="system";
-  const home=isolated?privateDir(path.join(hub.profiles,a.id)):homedir();
-  const env=Object.fromEntries(Object.entries(source).filter(([k,v])=>safe.test(k)&&v!==undefined));
-  const local=isolated?path.join(home,"AppData","Local"):source.LOCALAPPDATA;
-  const tmp=isolated?privateDir(path.join(home,"tmp")):source.TEMP||source.TMPDIR||"/tmp";
-  Object.assign(env,{HOME:home,USERPROFILE:home,XDG_CONFIG_HOME:path.join(home,".config"),
-    XDG_DATA_HOME:path.join(home,".local","share"),XDG_STATE_HOME:path.join(home,".local","state"),
-    XDG_CACHE_HOME:path.join(home,".cache"),TMP:tmp,TEMP:tmp,TMPDIR:tmp});
-  if(process.platform==="win32"){
-    env.APPDATA=isolated?path.join(home,"AppData","Roaming"):source.APPDATA;
-    env.LOCALAPPDATA=local;
-    env.HOMEDRIVE=path.parse(home).root.slice(0,2);
-    env.HOMEPATH=home.slice(2);
-    if(isolated){privateDir(env.APPDATA);privateDir(local)}
+export function environment(hub, a, source = process.env) {
+  const isolated = a.mode !== "system";
+  const home = isolated ? privateDir(path.join(hub.profiles, a.id)) : homedir();
+  const env = Object.fromEntries(Object.entries(source).filter(([k, v]) => safe.test(k) && v !== undefined));
+  const local = isolated ? path.join(home, "AppData", "Local") : source.LOCALAPPDATA;
+  const tmp = isolated ? privateDir(path.join(home, "tmp")) : source.TEMP || source.TMPDIR || "/tmp";
+  Object.assign(env, {
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_DATA_HOME: path.join(home, ".local", "share"),
+    XDG_STATE_HOME: path.join(home, ".local", "state"),
+    XDG_CACHE_HOME: path.join(home, ".cache"),
+    TMP: tmp,
+    TEMP: tmp,
+    TMPDIR: tmp,
+  });
+  if (process.platform === "win32") {
+    env.APPDATA = isolated ? path.join(home, "AppData", "Roaming") : source.APPDATA;
+    env.LOCALAPPDATA = local;
+    env.HOMEDRIVE = path.parse(home).root.slice(0, 2);
+    env.HOMEPATH = home.slice(2);
+    if (isolated) {
+      privateDir(env.APPDATA);
+      privateDir(local);
+    }
   }
-  if(process.platform!=="win32")env.TMUX_TMPDIR="/tmp";
-  if(!isolated){
-    for(const key of ["DBUS_SESSION_BUS_ADDRESS","XDG_RUNTIME_DIR"])if(source[key])env[key]=source[key];
+  if (process.platform !== "win32") env.TMUX_TMPDIR = "/tmp";
+  if (!isolated) {
+    for (const key of ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"])
+      if (source[key]) env[key] = source[key];
   }
-  switch(a.provider){
+  switch (a.provider) {
     case "antigravity":
-      if(isolated){
-        env.ANTIGRAVITY_GEMINI_DIR=privateDir(path.join(home,".gemini"));
-        env.ANTIGRAVITY_APP_DATA_DIR=privateDir(path.join(env.ANTIGRAVITY_GEMINI_DIR,"antigravity-cli"));
-        env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE="1";
-        env.ANTIGRAVITY_CREDENTIAL_SCOPE="aihub-"+createHash("sha256").update(home).digest("hex").slice(0,24);
+      if (isolated) {
+        env.ANTIGRAVITY_GEMINI_DIR = privateDir(path.join(home, ".gemini"));
+        env.ANTIGRAVITY_APP_DATA_DIR = privateDir(path.join(env.ANTIGRAVITY_GEMINI_DIR, "antigravity-cli"));
+        env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+        env.ANTIGRAVITY_CREDENTIAL_SCOPE =
+          "aihub-" + createHash("sha256").update(home).digest("hex").slice(0, 24);
       }
       break;
     case "codex":
-      env.CODEX_HOME=path.join(home,".codex");
-      if(isolated){
+      env.CODEX_HOME = path.join(home, ".codex");
+      if (isolated) {
         privateDir(env.CODEX_HOME);
-        const file=path.join(env.CODEX_HOME,"config.toml");
-        try {writeFileSync(file,'cli_auth_credentials_store = "file"\n',{flag:"wx",mode:0o600})}
-        catch(e){if(e.code!=="EEXIST")throw e}
+        const file = path.join(env.CODEX_HOME, "config.toml");
+        try {
+          writeFileSync(file, 'cli_auth_credentials_store = "file"\n', { flag: "wx", mode: 0o600 });
+        } catch (e) {
+          if (e.code !== "EEXIST") throw e;
+        }
       }
       break;
-    case "claude":if(isolated)env.CLAUDE_CONFIG_DIR=path.join(home,".claude");break;
-    case "grok":env.GROK_HOME=path.join(home,".grok");break;
-    case "muse":env.MUSE_AUTH_PATH=path.join(env.XDG_CONFIG_HOME,"muse","auth.json");break;
+    case "claude":
+      if (isolated) env.CLAUDE_CONFIG_DIR = path.join(home, ".claude");
+      break;
+    case "grok":
+      env.GROK_HOME = path.join(home, ".grok");
+      break;
+    case "muse":
+      env.MUSE_AUTH_PATH = path.join(env.XDG_CONFIG_HOME, "muse", "auth.json");
+      break;
   }
-  if(a.mode==="key"){
-    const value=source[a.keyRef];
-    if(!value?.trim()) throw Error("Missing API key reference");
-    env[keyNames[a.provider]]=value.trim();
+  if (a.mode === "key") {
+    const value = source[a.keyRef];
+    if (!value?.trim()) throw Error("Missing API key reference");
+    env[keyNames[a.provider]] = value.trim();
   }
   return env;
 }
 
-export function hasLocalAuth(env,provider){
-  const file=provider==="grok"?path.join(env.GROK_HOME,"auth.json"):env.MUSE_AUTH_PATH;
-  try{
-    const stat=lstatSync(file);
-    if(!stat.isFile() || stat.size>1024*1024)return false;
-    const data=JSON.parse(readFileSync(file,"utf8"));
-    const entries=provider==="grok"?Object.values(data):[data?.providers?.meta];
-    return entries.some(x=>x && [x.key,x.access_token,x.api_key,x.refresh_token].some(s=>typeof s==="string"&&s.trim().length>0));
-  }catch{return false}
+export function hasLocalAuth(env, provider) {
+  const file = provider === "grok" ? path.join(env.GROK_HOME, "auth.json") : env.MUSE_AUTH_PATH;
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return false;
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    const entries = provider === "grok" ? Object.values(data) : [data?.providers?.meta];
+    return entries.some(
+      (x) =>
+        x &&
+        [x.key, x.access_token, x.api_key, x.refresh_token].some(
+          (s) => typeof s === "string" && s.trim().length > 0,
+        ),
+    );
+  } catch {
+    return false;
+  }
 }
 
-export function withAccount(hub,a,fn){
-  return active.run({hub,account:a,env:environment(hub,a)},fn);
+export function withAccount(hub, a, fn) {
+  return active.run({ hub, account: a, env: environment(hub, a) }, fn);
 }

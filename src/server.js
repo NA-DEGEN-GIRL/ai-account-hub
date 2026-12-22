@@ -1,6 +1,6 @@
-import { imageSchema,editSchema,generateImage } from "./hub/images.js";
+import { imageSchema, editSchema, generateImage, imageStatus, inlineImage } from "./hub/images.js";
 import { analysisSchema, analyze } from "./hub/analysis.js";
-import { jobQuery,lookupJob } from "./hub/jobs.js";
+import { jobQuery, lookupJob } from "./hub/jobs.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
 import { readFileSync } from "node:fs";
 
@@ -30,13 +30,18 @@ import {
   tmuxAsk,
   waitForResponse,
   waitForStart,
-  writeInputFile
+  writeInputFile,
 } from "./core.js";
 import { listRequests, publicResult } from "./history.js";
 import { videoStatus } from "./video-jobs.js";
 import { MEDIA_MODES, xSearch } from "./x-search.js";
 import { generateGrokVideo, grokVideoSchema } from "./grok-video.js";
-import { MUSE_ASPECT_RATIOS, generateMuseVideo, museReferenceImagesSchema, previousMuseVideoSchema } from "./muse-video.js";
+import {
+  MUSE_ASPECT_RATIOS,
+  generateMuseVideo,
+  museReferenceImagesSchema,
+  previousMuseVideoSchema,
+} from "./muse-video.js";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -47,7 +52,7 @@ const millis = () => z.number().int().positive().max(MAX_MS);
 const providerSchema = z
   .enum([...Object.keys(PROVIDERS), ...Object.keys(PROVIDER_ALIASES)])
   .describe(
-    "LLM provider. Aliases: agy/gemini/google -> antigravity, gpt/openai -> codex, xai -> grok, meta/muse-code/musecode -> muse."
+    "LLM provider. Aliases: agy/gemini/google -> antigravity, gpt/openai -> codex, xai -> grok, meta/muse-code/musecode -> muse.",
   );
 
 const optionalCommon = {
@@ -56,21 +61,18 @@ const optionalCommon = {
     .string()
     .optional()
     .describe(
-      "tmux session name (letters, numbers, underscore, dash). Defaults to provider defaults such as codex-mcp."
+      "tmux session name (letters, numbers, underscore, dash). Defaults to provider defaults such as codex-mcp.",
     ),
   timeoutMs: millis()
     .optional()
     .describe(
-      "Wait time in milliseconds. For a tmux answer this is one window (default 10 minutes), extended while the CLI keeps working up to maxWaitMs; for a headless call the whole limit (default 25 minutes); a new session gets at most 60 seconds to show its prompt."
+      "Wait time in milliseconds. For a tmux answer this is one window (default 10 minutes), extended while the CLI keeps working up to maxWaitMs; for a headless call the whole limit (default 25 minutes); a new session gets at most 60 seconds to show its prompt.",
     ),
   stateDir: z
     .string()
     .optional()
     .describe("Runtime state directory for generated Markdown input, prompts, and responses."),
-  model: z
-    .string()
-    .optional()
-    .describe("Provider model to request, passed to the CLI's model flag.")
+  model: z.string().optional().describe("Provider model to request, passed to the CLI's model flag."),
 };
 
 const waitExtension = {
@@ -79,78 +81,120 @@ const waitExtension = {
     .describe("Cap on a tmux answer wait including extensions. Default 25 minutes."),
   stallMs: millis()
     .optional()
-    .describe("Stop waiting early when the CLI's screen has not changed for this long. Default 5 minutes.")
+    .describe("Stop waiting early when the CLI's screen has not changed for this long. Default 5 minutes."),
 };
 
 const nonceSchema = z
   .string()
   .optional()
   .describe(
-    "Optional caller-supplied unique nonce (6-96 letters, numbers, underscore, dash). Generated when omitted."
+    "Optional caller-supplied unique nonce (6-96 letters, numbers, underscore, dash). Generated when omitted.",
   );
 
-const idempotencyKey = z.string().trim().min(1).max(200).optional()
-  .describe("Use the same unique key for retries of one generation in this stateDir. A different key requests a new clip.");
+const idempotencyKey = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .optional()
+  .describe(
+    "Use the same unique key for retries of one generation in this stateDir. A different key requests a new clip.",
+  );
 
-const effort = z.enum([...new Set(Object.values(EFFORT_LEVELS).flat())]).optional()
-  .describe("CLI reasoning effort. See llm_list_providers for supported levels. Model availability can vary.");
+const effort = z
+  .enum([...new Set(Object.values(EFFORT_LEVELS).flat())])
+  .optional()
+  .describe(
+    "CLI reasoning effort. See llm_list_providers for supported levels. Model availability can vary.",
+  );
 const promptInput = {
-  inputPath: z.string().optional().describe("Markdown file on this host. Supply exactly one of inputPath or markdown."),
+  inputPath: z
+    .string()
+    .optional()
+    .describe("Markdown file on this host. Supply exactly one of inputPath or markdown."),
   markdown: z.string().min(1).optional().describe("Inline Markdown prompt instead of inputPath."),
-  filename: z.string().optional().describe("Optional basename for the inline Markdown file.")
+  filename: z.string().optional().describe("Optional basename for the inline Markdown file."),
 };
 
 const sessionCreation = {
   effort,
-  onModelMismatch: z.enum(["warn", "error"]).optional()
-    .describe("On session reuse, warn (default) or stop before sending if the requested model or effort differs."),
+  onModelMismatch: z
+    .enum(["warn", "error"])
+    .optional()
+    .describe(
+      "On session reuse, warn (default) or stop before sending if the requested model or effort differs.",
+    ),
   command: z
     .union([z.string(), z.array(z.string()).min(1)])
     .optional()
     .describe(
-      "Command used only if the tmux session must be created. A string runs through tmux's default-shell; a list runs directly as program and arguments."
+      "Command used only if the tmux session must be created. A string runs through tmux's default-shell; a list runs directly as program and arguments.",
     ),
   cwd: z
     .string()
     .optional()
     .describe(
-      "Working directory used only if the tmux session must be created. Defaults to a provider scratch workdir."
+      "Working directory used only if the tmux session must be created. Defaults to a provider scratch workdir.",
     ),
   trustCwd: z
     .boolean()
     .optional()
     .describe(
-      "Answer the CLI's folder-trust prompt with yes. Defaults to true only for the router's own scratch workdir."
+      "Answer the CLI's folder-trust prompt with yes. Defaults to true only for the router's own scratch workdir.",
     ),
   columns: z.number().int().positive().optional(),
-  rows: z.number().int().positive().optional()
+  rows: z.number().int().positive().optional(),
 };
 
 const inputModeSchema = z
   .enum(INPUT_MODES)
   .optional()
   .describe(
-    "How the request reaches the TUI: paste the whole prompt, or paste one line asking the model to read the prompt file. Defaults to file on Windows (except Claude) and paste elsewhere."
+    "How the request reaches the TUI: paste the whole prompt, or paste one line asking the model to read the prompt file. Defaults to file on Windows (except Claude) and paste elsewhere.",
   );
 
 const outputModeSchema = z
   .enum(OUTPUT_MODES)
   .optional()
   .describe(
-    "Read the answer from a Markdown file (default) or the tmux pane between the markers. Scoped Muse Code defaults to pane because its file writes are workspace-limited."
+    "Read the answer from a Markdown file (default) or the tmux pane between the markers. Scoped Muse Code defaults to pane because its file writes are workspace-limited.",
   );
 
-export function createServer(hub, {http=false}={}) {
+export function createServer(hub, { http = false } = {}) {
   const server = new McpServer({
-    name: hub?"ai-account-hub":"llm-router-mcp",
-    version
+    name: hub ? "ai-account-hub" : "llm-router-mcp",
+    version,
   });
 
-  const register=(name,spec,handler)=>server.registerTool(name,hub?managedSchema(name,spec):spec,
-    tool(hub?(args,extra)=>dispatch(hub,name,args,extra,handler,http):handler));
-  if(hub)register("hub_accounts",{
-    title:"Account routing",description:"List account IDs, providers, enabled state, priority and explicit routes. Credentials are never returned.",inputSchema:{}
-  },()=>({accounts:hub.list().map(({id,provider,enabled,priority,status,mode})=>({id,provider,enabled,priority,status,mode})),routes:hub.routes()}));
+  const register = (name, spec, handler) =>
+    server.registerTool(
+      name,
+      hub ? managedSchema(name, spec) : spec,
+      tool(hub ? (args, extra) => dispatch(hub, name, args, extra, handler, http) : handler, hub, name),
+    );
+  if (hub)
+    register(
+      "hub_accounts",
+      {
+        title: "Account routing",
+        description:
+          "List account IDs, providers, enabled state, priority and explicit routes. Credentials are never returned.",
+        inputSchema: {},
+      },
+      () => ({
+        accounts: hub
+          .list()
+          .map(({ id, provider, enabled, priority, status, mode }) => ({
+            id,
+            provider,
+            enabled,
+            priority,
+            status,
+            mode,
+          })),
+        routes: hub.routes(),
+      }),
+    );
 
   register(
     "llm_list_providers",
@@ -159,35 +203,36 @@ export function createServer(hub, {http=false}={}) {
       description:
         "Show the running router version, providers, supported effort levels, default sessions, models and input modes. With check=true, also report whether tmux and each CLI can be found.",
       inputSchema: {
-        check: z
-          .boolean()
-          .optional()
-          .describe("Also look up tmux and each provider CLI on PATH.")
-      }
+        check: z.boolean().optional().describe("Also look up tmux and each provider CLI on PATH."),
+      },
     },
-    (async ({ check }) => ({
+    async ({ check }) => ({
       routerVersion: version,
       providers: listProviders(),
-      ...(check ? { check: await checkProviders() } : {})
-    }))
+      ...(check ? { check: await checkProviders() } : {}),
+    }),
   );
 
   register(
     "llm_requests",
     {
       title: "List recent router requests",
-      description: "Find previous request IDs, recorded status, model settings and local output paths without reading prompts or replies. Use llm_video_status or llm_tmux_status for a live check.",
+      description:
+        "Find previous request IDs, recorded status, model settings and local output paths without reading prompts or replies. Use llm_video_status or llm_tmux_status for a live check.",
       inputSchema: {
         provider: providerSchema.optional(),
         sessionName: optionalCommon.sessionName,
         nonce: nonceSchema,
         mode: z.enum(["headless", "tmux", "video", "x-search"]).optional(),
-        status: z.string().optional().describe("Recorded status, for example running, completed, failed or unknown."),
+        status: z
+          .string()
+          .optional()
+          .describe("Recorded status, for example running, completed, failed or unknown."),
         limit: z.number().int().min(1).max(100).optional(),
-        stateDir: optionalCommon.stateDir
-      }
+        stateDir: optionalCommon.stateDir,
+      },
     },
-    listRequests
+    listRequests,
   );
 
   register(
@@ -199,14 +244,11 @@ export function createServer(hub, {http=false}={}) {
       inputSchema: {
         provider: providerSchema.optional(),
         markdown: z.string().min(1).describe("Markdown prompt content."),
-        filename: z
-          .string()
-          .optional()
-          .describe("Optional .md filename. Path components are ignored."),
-        stateDir: optionalCommon.stateDir
-      }
+        filename: z.string().optional().describe("Optional .md filename. Path components are ignored."),
+        stateDir: optionalCommon.stateDir,
+      },
     },
-    (async (args) => await writeInputFile(args))
+    async (args) => await writeInputFile(args),
   );
 
   register(
@@ -221,10 +263,10 @@ export function createServer(hub, {http=false}={}) {
         model: optionalCommon.model,
         timeoutMs: optionalCommon.timeoutMs,
         stateDir: optionalCommon.stateDir,
-        ...sessionCreation
-      }
+        ...sessionCreation,
+      },
     },
-    (async (args, extra) => await ensureSession({ ...args, signal: extra.signal }))
+    async (args, extra) => await ensureSession({ ...args, signal: extra.signal }),
   );
 
   register(
@@ -243,10 +285,10 @@ export function createServer(hub, {http=false}={}) {
         outputMode: outputModeSchema,
         timeoutMs: optionalCommon.timeoutMs,
         stateDir: optionalCommon.stateDir,
-        ...sessionCreation
-      }
+        ...sessionCreation,
+      },
     },
-    (async (args, extra) => await sendInput({ ...args, signal: extra.signal }))
+    async (args, extra) => await sendInput({ ...args, signal: extra.signal }),
   );
 
   register(
@@ -262,10 +304,10 @@ export function createServer(hub, {http=false}={}) {
         timeoutMs: optionalCommon.timeoutMs,
         pollMs: millis().optional(),
         captureLines: z.number().int().positive().optional(),
-        stateDir: optionalCommon.stateDir
-      }
+        stateDir: optionalCommon.stateDir,
+      },
     },
-    (async (args, extra) => await waitForStart({ ...args, signal: extra.signal }))
+    async (args, extra) => await waitForStart({ ...args, signal: extra.signal }),
   );
 
   register(
@@ -282,17 +324,15 @@ export function createServer(hub, {http=false}={}) {
         ...waitExtension,
         pollMs: millis().optional(),
         captureLines: z.number().int().positive().optional(),
-        stateDir: optionalCommon.stateDir
-      }
+        stateDir: optionalCommon.stateDir,
+      },
     },
-    (
-      async (args, extra) =>
-        await waitForResponse({
-          ...args,
-          signal: extra.signal,
-          onProgress: progressSender(extra)
-        })
-    )
+    async (args, extra) =>
+      await waitForResponse({
+        ...args,
+        signal: extra.signal,
+        onProgress: progressSender(extra),
+      }),
   );
 
   register(
@@ -314,13 +354,11 @@ export function createServer(hub, {http=false}={}) {
         pollMs: millis().optional(),
         captureLines: z.number().int().positive().optional(),
         stateDir: optionalCommon.stateDir,
-        ...sessionCreation
-      }
+        ...sessionCreation,
+      },
     },
-    (
-      async (args, extra) =>
-        await tmuxAsk({ ...args, signal: extra.signal, onProgress: progressSender(extra) })
-    )
+    async (args, extra) =>
+      await tmuxAsk({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
   );
 
   register(
@@ -333,9 +371,12 @@ export function createServer(hub, {http=false}={}) {
         provider: optionalCommon.provider,
         ...promptInput,
         effort,
-        inputMode: z.enum(AGY_INPUT_MODES).optional().describe(
-          "agy only. Auto uses stream-json up to 150 KiB and a request file for larger prompts. Check inputEndConfirmed."
-        ),
+        inputMode: z
+          .enum(AGY_INPUT_MODES)
+          .optional()
+          .describe(
+            "agy only. Auto uses stream-json up to 150 KiB and a request file for larger prompts. Check inputEndConfirmed.",
+          ),
         nonce: nonceSchema,
         model: optionalCommon.model,
         cwd: z
@@ -343,20 +384,18 @@ export function createServer(hub, {http=false}={}) {
           .optional()
           .describe("Working directory for the one-shot command. Defaults to a provider scratch workdir."),
         timeoutMs: optionalCommon.timeoutMs,
-        stateDir: optionalCommon.stateDir
-      }
+        stateDir: optionalCommon.stateDir,
+      },
     },
-    (async (args, extra) =>
-      await headlessAsk({ ...args, signal: extra.signal, onProgress: progressSender(extra) })
-    )
+    async (args, extra) =>
+      await headlessAsk({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
   );
 
   register(
     "llm_tmux_status",
     {
       title: "Check persistent LLM tmux status",
-      description:
-        "Capture tmux pane state and optionally check whether a nonce has started or completed.",
+      description: "Capture tmux pane state and optionally check whether a nonce has started or completed.",
       inputSchema: {
         provider: optionalCommon.provider,
         nonce: z
@@ -365,10 +404,10 @@ export function createServer(hub, {http=false}={}) {
           .describe("Optional nonce to check for start/done markers in pane output."),
         sessionName: optionalCommon.sessionName,
         lines: z.number().int().positive().optional(),
-        stateDir: optionalCommon.stateDir
-      }
+        stateDir: optionalCommon.stateDir,
+      },
     },
-    (async (args) => await status(args))
+    async (args) => await status(args),
   );
 
   register(
@@ -379,23 +418,26 @@ export function createServer(hub, {http=false}={}) {
       inputSchema: {
         provider: optionalCommon.provider,
         sessionName: optionalCommon.sessionName,
-        lines: z.number().int().positive().optional()
-      }
+        lines: z.number().int().positive().optional(),
+      },
     },
-    (async (args) => ({ paneText: await capturePane(args) }))
+    async (args) => ({ paneText: await capturePane(args) }),
   );
 
   register(
     "llm_tmux_release",
     {
       title: "Release an abandoned tmux request",
-      description: "Only after inspecting the pane and confirming the CLI is idle, release a stuck nonce. This does not cancel a running CLI or send any keys. Prefer llm_tmux_wait for a live request.",
+      description:
+        "Only after inspecting the pane and confirming the CLI is idle, release a stuck nonce. This does not cancel a running CLI or send any keys. Prefer llm_tmux_wait for a live request.",
       inputSchema: {
-        provider: providerSchema, sessionName: optionalCommon.sessionName, stateDir: optionalCommon.stateDir,
-        nonce: z.string().describe("The activeNonce from llm_tmux_status.")
-      }
+        provider: providerSchema,
+        sessionName: optionalCommon.sessionName,
+        stateDir: optionalCommon.stateDir,
+        nonce: z.string().describe("The activeNonce from llm_tmux_status."),
+      },
     },
-    releaseSessionTurn
+    releaseSessionTurn,
   );
 
   register(
@@ -406,20 +448,21 @@ export function createServer(hub, {http=false}={}) {
         "Kill a provider tmux session. Its conversation context is lost; the next tmux call starts a fresh CLI.",
       inputSchema: {
         provider: optionalCommon.provider,
-        sessionName: optionalCommon.sessionName
-      }
+        sessionName: optionalCommon.sessionName,
+      },
     },
-    (async (args) => ({ killed: await killSession(args) }))
+    async (args) => ({ killed: await killSession(args) }),
   );
 
   register(
     "llm_video_status",
     {
       title: "Check or recover a video job",
-      description: "Look up one Muse or Grok video by nonce or idempotencyKey. Recheck the local MP4 without generating or billing another clip.",
-      inputSchema: { nonce: nonceSchema, idempotencyKey, stateDir: optionalCommon.stateDir }
+      description:
+        "Look up one Muse or Grok video by nonce or idempotencyKey. Recheck the local MP4 without generating or billing another clip.",
+      inputSchema: { nonce: nonceSchema, idempotencyKey, stateDir: optionalCommon.stateDir },
     },
-    (async (args) => ({ ...await videoStatus(args), ok: true }))
+    async (args) => ({ ...(await videoStatus(args)), ok: true }),
   );
 
   register(
@@ -431,14 +474,14 @@ export function createServer(hub, {http=false}={}) {
       inputSchema: {
         ...grokVideoSchema,
         model: optionalCommon.model,
-        effort, idempotencyKey,
+        effort,
+        idempotencyKey,
         timeoutMs: optionalCommon.timeoutMs,
-        stateDir: optionalCommon.stateDir
-      }
+        stateDir: optionalCommon.stateDir,
+      },
     },
-    (async (args, extra) =>
-      await generateGrokVideo({ ...args, signal: extra.signal, onProgress: progressSender(extra) })
-    )
+    async (args, extra) =>
+      await generateGrokVideo({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
   );
 
   register(
@@ -451,17 +494,26 @@ export function createServer(hub, {http=false}={}) {
         prompt: z.string().trim().min(1).describe("Scene, action, camera, style and sound for one shot."),
         referenceImages: museReferenceImagesSchema,
         previous_video: previousMuseVideoSchema,
-        effort, idempotencyKey,
-        durationSeconds: z.number().int().min(4).max(30).optional().describe("Requested length in seconds, default 4."),
+        effort,
+        idempotencyKey,
+        durationSeconds: z
+          .number()
+          .int()
+          .min(4)
+          .max(30)
+          .optional()
+          .describe("Requested length in seconds, default 4."),
         aspectRatio: z.enum(MUSE_ASPECT_RATIOS).optional().describe("Requested frame shape, default 16:9."),
-        model: z.string().optional().describe("Optional Muse Code agent model. The video tool uses Muse Video 2."),
+        model: z
+          .string()
+          .optional()
+          .describe("Optional Muse Code agent model. The video tool uses Muse Video 2."),
         timeoutMs: optionalCommon.timeoutMs,
-        stateDir: optionalCommon.stateDir
-      }
+        stateDir: optionalCommon.stateDir,
+      },
     },
-    (async (args, extra) =>
-      await generateMuseVideo({ ...args, signal: extra.signal, onProgress: progressSender(extra) })
-    )
+    async (args, extra) =>
+      await generateMuseVideo({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
   );
 
   register(
@@ -474,7 +526,9 @@ export function createServer(hub, {http=false}={}) {
         query: z
           .string()
           .min(1)
-          .describe("What to search for. X search operators such as from:, filter:images, or min_faves: work."),
+          .describe(
+            "What to search for. X search operators such as from:, filter:images, or min_faves: work.",
+          ),
         mode: z.enum(["latest", "top"]).optional().describe("latest (default) or top posts."),
         limit: z.number().int().min(1).max(50).optional().describe("Maximum posts, default 10."),
         from: z.string().optional().describe("Only posts from this handle."),
@@ -485,42 +539,80 @@ export function createServer(hub, {http=false}={}) {
         includeVideo: z
           .boolean()
           .optional()
-          .describe("With media=download, also download videos and GIFs (up to 10 files and 50 MB per search)."),
+          .describe(
+            "With media=download, also download videos and GIFs (up to 10 files and 50 MB per search).",
+          ),
         model: optionalCommon.model,
         effort,
         timeoutMs: optionalCommon.timeoutMs,
-        stateDir: optionalCommon.stateDir
-      }
+        stateDir: optionalCommon.stateDir,
+      },
     },
-    (async (args, extra) => await xSearch({ ...args, signal: extra.signal, onProgress: progressSender(extra) }))
+    async (args, extra) =>
+      await xSearch({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
   );
 
-  if(hub){
-    for(const [name,edit] of [["image_generate",false],["image_edit",true]]){
-      register(name,{
-        title:edit?"Edit an image":"Generate an image",
-        description:(edit?"Edit the first ordered image, using any others as references. ":"Generate one image. ")+
-          "Uses OpenAI Images API or Codex native image generation via the configured accounts. May incur charges. Use a stable idempotencyKey and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
-        inputSchema:edit?editSchema:imageSchema
-      },(args,extra)=>generateImage({...args,signal:extra.signal},edit));
+  if (hub) {
+    for (const [name, edit] of [
+      ["image_generate", false],
+      ["image_edit", true],
+    ]) {
+      register(
+        name,
+        {
+          title: edit ? "Edit an image" : "Generate an image",
+          description:
+            (edit
+              ? "Edit the first ordered image, using any others as references. "
+              : "Generate one image. ") +
+            "Uses OpenAI Images API or Codex native image generation via the configured accounts. May incur charges. Use a stable idempotencyKey and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
+          inputSchema: {
+            ...(edit ? editSchema : imageSchema),
+            includeImage: z
+              .boolean()
+              .optional()
+              .describe(
+                "Include the PNG/JPEG/WebP in MCP content, for clients that cannot read server paths.",
+              ),
+          },
+        },
+        (args, extra) => generateImage({ ...args, signal: extra.signal }, edit),
+      );
     }
-    register("image_status",{
-      title:"Look up image job",description:"Read one stored image job by nonce or idempotencyKey. Does not regenerate.",inputSchema:jobQuery
-    },args=>lookupJob(hub,"image",args));
-    register("video_understand",{
-      title:"Analyze a local video with Codex",
-      description:"Analyze an MP4 or WebM through Codex Video Understanding only. Supports summary, query, interval and comparing two clips. Evidence requires completed video_view media calls. Local videos may be uploaded to OpenAI.",
-      inputSchema:analysisSchema
-    },(args,extra)=>analyze({...args,signal:extra.signal}));
-    register("analysis_status",{
-      title:"Look up analysis",description:"Read a saved analysis by nonce or idempotencyKey without submitting media again.",inputSchema:jobQuery
-    },args=>lookupJob(hub,"analysis",args));
+    register(
+      "image_status",
+      {
+        title: "Look up image job",
+        description: "Read and reconcile one image job by nonce or idempotencyKey. Does not regenerate.",
+        inputSchema: { ...jobQuery, includeImage: z.boolean().optional() },
+      },
+      (args) => imageStatus(hub, args),
+    );
+    register(
+      "video_understand",
+      {
+        title: "Analyze a local video with Codex",
+        description:
+          "Analyze an MP4 or WebM through Codex Video Understanding only. Supports summary, query, interval and comparing two clips. Evidence requires completed video_view media calls. Local videos may be uploaded to OpenAI.",
+        inputSchema: analysisSchema,
+      },
+      (args, extra) => analyze({ ...args, signal: extra.signal }),
+    );
+    register(
+      "analysis_status",
+      {
+        title: "Look up analysis",
+        description: "Read a saved analysis by nonce or idempotencyKey without submitting media again.",
+        inputSchema: jobQuery,
+      },
+      (args) => lookupJob(hub, "analysis", args),
+    );
   }
   return server;
 }
 
 export async function main(hub) {
-  const server=createServer(hub);
+  const server = createServer(hub);
   // Old prompts, answers, and media go after the retention period.
   const prune = () => pruneState(hub?.state).catch(() => {});
   prune();
@@ -553,13 +645,25 @@ export async function main(hub) {
   }
 }
 
-function tool(handler) {
+function tool(handler, hub, name) {
   return async (args, extra) => {
     try {
       const body = publicResult(await handler(args, extra));
       // A wait can stop while the underlying tmux turn is still running.
-      const recoverableWait = (body.completed === false && !body.sessionEnded) || (body.ready === false && body.running !== false);
-      return { ...jsonContent(body), ...(!body.ok && !recoverableWait ? { isError: true } : {}) };
+      const recoverableWait =
+        (body.completed === false && !body.sessionEnded) || (body.ready === false && body.running !== false);
+      const response = jsonContent(body);
+      if (hub && name.startsWith("image_") && args.includeImage && body.ok && body.imagePath) {
+        try {
+          response.content.push(await inlineImage(hub, body));
+        } catch {
+          response.content[0] = jsonContent({
+            ...body,
+            warning: "Image attachment unavailable. Check image_status.",
+          }).content[0];
+        }
+      }
+      return { ...response, ...(!body.ok && !recoverableWait ? { isError: true } : {}) };
     } catch (error) {
       const details = error instanceof LlmRouterError ? error.details : undefined;
       const body = publicResult({
@@ -567,8 +671,9 @@ function tool(handler) {
         error: error instanceof Error ? error.message : String(error),
         ...(details ? { details } : {}),
         ...(details?.code ? { code: details.code } : {}),
-        status: details?.status ?? (details?.cancelled ? "cancelled" : details?.timedOut ? "timed_out" : "failed"),
-        retryable: Boolean(details?.retryable)
+        status:
+          details?.status ?? (details?.cancelled ? "cancelled" : details?.timedOut ? "timed_out" : "failed"),
+        retryable: Boolean(details?.retryable),
       });
       return { isError: true, ...jsonContent(body) };
     }
@@ -585,7 +690,7 @@ function progressSender(extra) {
     progress += 1;
     await extra.sendNotification({
       method: "notifications/progress",
-      params: { progressToken, progress, message }
+      params: { progressToken, progress, message },
     });
   };
 }
@@ -595,8 +700,8 @@ function jsonContent(value) {
     content: [
       {
         type: "text",
-        text: JSON.stringify(value, null, 2)
-      }
-    ]
+        text: JSON.stringify(value, null, 2),
+      },
+    ],
   };
 }
