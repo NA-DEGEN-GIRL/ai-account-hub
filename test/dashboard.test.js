@@ -121,6 +121,8 @@ if (executablePath) {
     await page.locator("#rows").getByText(identity).waitFor();
     const manage = page.locator('.manage[data-id="codex-test"]');
     await manage.click();
+    // The CLI may switch profiles in a separate SSH terminal while the dialog is open.
+    identity = "updated@example.test";
     const logout = await confirmAction(page, "#providerLogout", false);
     assert.ok(logout.includes(identity) && logout.includes(id) && logout.includes("전용 프로필"));
     assert.match(await confirmAction(page, "#relogin", false), /먼저 로그아웃/);

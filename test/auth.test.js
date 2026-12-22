@@ -5,9 +5,9 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Hub } from "../src/hub/store.js";
 import { listen } from "../src/hub/web.js";
-import { authManager, changeLogin, challenge } from "../src/hub/auth.js";
+import { AuthError, authManager, changeLogin, challenge } from "../src/hub/auth.js";
 import { route } from "../src/hub/accounts.js";
-import { pin } from "../src/hub/locks.js";
+import { acquire, pin } from "../src/hub/locks.js";
 import { IS_WINDOWS, installFakeClis, shellQuote, tempDir } from "./helpers.js";
 
 async function fixture(t) {
@@ -82,12 +82,22 @@ test("local dashboard manages one profile, never returning CLI output or publish
   await call("auth", { id, action: "logout" }, 400);
   await call("auth", { id, action: "login", confirm: true, command: "arbitrary" }, 400);
   assert.equal((await call("identity", { id })).identity, null);
+  const release = acquire(h, "auth:" + id);
+  try {
+    await call("probe", { id }, 409);
+    await call("limits", { id }, 409);
+  } finally {
+    release();
+  }
   const change = async (action) => {
+    const oldRevision = (await call("summary")).accounts[0].loginRevision;
     assert.equal((await call("auth", { id, action, confirm: true })).state, "pending");
     await Promise.allSettled([...h.activeRequests]);
     const result = await call("auth/status", { id });
     assert.equal(result.state, "done", JSON.stringify(result));
-    assert.equal((await call("summary")).accounts[0].auth, null);
+    const account = (await call("summary")).accounts[0];
+    assert.equal(account.auth, null);
+    assert.equal(account.loginRevision, oldRevision + 2);
   };
   await change("login");
   assert.equal((await call("identity", { id })).identity, "sample@example.test");
@@ -127,6 +137,8 @@ test("login excludes active calls and pins, and a pending login routes to the ne
   const call = (fn) => route(h, { provider: "codex", check }, fn);
   await call(async (candidate) => {
     assert.equal(candidate.id, "one");
+    // Simulate a suspended machine waking before the process heartbeat runs.
+    h.db.prepare("UPDATE lease SET expires=0 WHERE name LIKE 'use:%'").run();
     await assert.rejects(changeLogin(other, a, "logout", { end, check }), /진행 중/);
   });
   await changeLogin(other, a, "login", {
@@ -172,6 +184,43 @@ test("auth cancellation promptly discards challenge details and rechecks a parti
   assert.equal(h.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
 });
 
+test("a missed browser poll keeps only the terminal retry, then a successful check removes it", async (t) => {
+  const h = await fixture(t);
+  const mgr = authManager(h, async (_hub, _account, _action, { publish }) => {
+    publish({ code: "TEST-9999", url: "https://example.test" });
+    throw new AuthError("로그인을 완료하지 못했습니다.");
+  });
+  mgr.begin({ id: "one", action: "relogin", confirm: true });
+  await Promise.allSettled([...h.activeRequests]);
+  const result = mgr.status("one");
+  assert.equal(result.state, "error");
+  assert.match(result.command, / login one --device$/);
+  assert.doesNotMatch(JSON.stringify(result), /TEST-9999|example\.test/);
+  mgr.checked("one", "login-required");
+  assert.equal(mgr.status("one").state, "error");
+  mgr.checked("one", "ready");
+  assert.equal(mgr.status("one").state, "idle");
+});
+
+test("a failed login preserves the original account's rate limit and cooldown", async (t) => {
+  const h = await fixture(t);
+  const a = h.get("one");
+  h.cool(a.id, 60000);
+  const limits = { checkedAt: Date.now(), primary: { usedPercent: 100 } };
+  h.db.prepare("INSERT INTO limits VALUES(?,?)").run(a.id, JSON.stringify(limits));
+  await assert.rejects(
+    changeLogin(h, a, "login", {
+      start: async () => {
+        throw Error("private-provider-diagnostic");
+      },
+      check: async () => "quota-exhausted",
+    }),
+    /공급자 인증 작업/,
+  );
+  assert.deepEqual(h.limits(a.id), limits);
+  assert.equal(h.cooling(a.id), true);
+});
+
 test("provider-specific authentication challenges only expose the approved fields", () => {
   assert.deepEqual(
     challenge(
@@ -191,6 +240,7 @@ test("provider-specific authentication challenges only expose the approved field
   ])
     assert.equal(challenge("codex", text + "\nAAAA-11111\n"), null);
   assert.equal(challenge("muse", "https://auth.meta.com/oauth/device/?code=OTHER\nABCD-1234\n"), null);
+  assert.equal(challenge("codex", "https://auth.openai.com/codex/device\nABCD-1234"), null);
   const url =
     "https://cursor.com/api/auth/login?redirect_uri=" +
     encodeURIComponent("/loginDeepControl?challenge=sample&uuid=example&redirectTarget=cli") +

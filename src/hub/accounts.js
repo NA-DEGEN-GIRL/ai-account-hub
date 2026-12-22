@@ -1,9 +1,9 @@
 import { hasVideoPlugin } from "./plugins.js";
 import { exhausted, probeRoutingLimits } from "./limits.js";
-import { acquire, BusyError, serialized } from "./locks.js";
+import { acquire, BusyError, serialized, withStableLogin } from "./locks.js";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { childEnv, findExecutable, resolveSpawn, runCommand } from "../process.js";
+import { childEnv, findExecutable, killProcessTree, resolveSpawn, runCommand } from "../process.js";
 import { PROVIDERS } from "../providers.js";
 import { current, withAccount, localAuthStatus } from "./context.js";
 import path from "node:path";
@@ -13,6 +13,7 @@ const statusArgs = {
   codex: ["login", "status"],
   claude: ["auth", "status", "--json"],
   antigravity: ["--no-server", "login", "--status"],
+  grok: ["whoami", "--format", "json"],
 };
 const loginArgs = {
   codex: ["login"],
@@ -30,7 +31,9 @@ export function adopt(hub) {
   return hub.list();
 }
 export function probe(hub, a, purpose = "chat", signal) {
-  return serialized(hub, "probe:" + a.id, signal, () => probeUnderLock(hub, a, purpose, signal));
+  return withStableLogin(hub, a, () =>
+    serialized(hub, "probe:" + a.id, signal, () => probeUnderLock(hub, a, purpose, signal)),
+  );
 }
 export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = false) {
   let status;
@@ -49,6 +52,25 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimi
         timeoutMs: 25000,
         killTree: true,
       });
+      if (a.provider === "grok") {
+        // whoami exits successfully even when signed out. A failed command or
+        // an ambiguous response must never confirm a logout.
+        if (run.code !== 0) return "probe-error";
+        const info = JSON.parse(run.stdout);
+        // auth.json can retain inactive users. It may veto key billing but
+        // must never establish an active session.
+        if (localAuthStatus(current().env, "grok") === "api-login") return "api-login";
+        if (info?.status === "authenticated" && info.isAuthenticated === true && info.hasAccessToken === true)
+          return "ready";
+        if (
+          info?.status === "unauthenticated" &&
+          info.isAuthenticated === false &&
+          info.hasAccessToken === false &&
+          info.hasRefreshToken === false
+        )
+          return "login-required";
+        return "probe-error";
+      }
       if (run.code !== 0) return "login-required";
       if (a.provider === "claude") {
         const info = JSON.parse(run.stdout);
@@ -75,7 +97,7 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimi
   hub.recordProbe(a.id, status);
   return status;
 }
-export async function login(hub, a, device) {
+export async function login(hub, a, device, signal = hub.stopping.signal) {
   if (a.mode === "key") throw Error("Set the referenced environment variable in the service environment");
   return withAccount(
     hub,
@@ -89,14 +111,28 @@ export async function login(hub, a, device) {
         const env = childEnv();
         if (!findExecutable(cmd, env)) throw Error("Provider CLI missing");
         const launch = resolveSpawn(cmd, args, env);
+        signal.throwIfAborted();
         const child = spawn(launch.command, launch.args, {
           cwd: privateDir(path.join(hub.state, "auth-checks", a.id)),
           env,
           stdio: "inherit",
           windowsVerbatimArguments: launch.verbatim,
         });
-        child.on("error", reject);
-        child.on("close", (code) => (code === 0 ? resolve() : reject(Error("Login did not complete"))));
+        // Keep the controlling TTY for interactive authentication. Wait for the
+        // process to exit before the caller releases its exclusive lease.
+        const cancel = () => killProcessTree(child, false);
+        signal.addEventListener("abort", cancel, { once: true });
+        child.once("error", (err) => {
+          if (!child.pid) {
+            signal.removeEventListener("abort", cancel);
+            reject(err);
+          }
+        });
+        child.once("close", (code) => {
+          signal.removeEventListener("abort", cancel);
+          if (code === 0 && !signal.aborted) resolve();
+          else reject(Error("Login did not complete"));
+        });
       }),
   );
 }

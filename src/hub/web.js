@@ -7,7 +7,7 @@ import { refreshLimits } from "./limits.js";
 import { probe } from "./accounts.js";
 import { authManager, AuthError, cliPath } from "./auth.js";
 import { readIdentity } from "./identity.js";
-import { serialized } from "./locks.js";
+import { BusyError, serialized } from "./locks.js";
 
 const assets = new Map([
   ["/", "index.html"],
@@ -73,10 +73,19 @@ export function createWeb(hub, { mcp } = {}) {
         .all()
         .map((r) => [r.accountId, r.alias]),
     );
+    const revisions = new Map(
+      hub.db
+        .prepare("SELECT accountId,revision FROM login_revision")
+        .all()
+        .map((r) => [r.accountId, r.revision]),
+    );
     for (const a of data.accounts) {
+      a.loginRevision = revisions.get(a.id) ?? 0;
       a.alias = labels.get(a.id) ?? "";
       const progress = auth.status(a.id);
       a.auth = progress.state === "pending" ? progress.action : null;
+      a.authFallback =
+        progress.state === "error" && !!progress.command && progress.loginRevision === a.loginRevision;
     }
     return { ...data, cliPath };
   }
@@ -127,8 +136,9 @@ export function createWeb(hub, { mcp } = {}) {
       switch (route) {
         case "/api/identity": {
           const a = hub.get(data.id);
-          if (a.mode === "key" || auth.status(a.id).state === "pending")
-            return reply(res, 200, { identity: null });
+          if (a.mode === "key") return reply(res, 200, { identity: null });
+          const busy = { identity: null, busy: true };
+          if (auth.status(a.id).state === "pending") return reply(res, 200, busy);
           if (!identities.has(a.id)) {
             const lookup = serialized(
               hub,
@@ -137,12 +147,13 @@ export function createWeb(hub, { mcp } = {}) {
               () => readIdentity(hub, a, hub.stopping.signal),
               1500,
             )
-              .catch(() => null)
+              .then((identity) => ({ identity }))
+              .catch((e) => (e instanceof BusyError ? busy : { identity: null }))
               .finally(() => identities.delete(a.id));
             identities.set(a.id, lookup);
           }
-          const identity = await identities.get(a.id);
-          return reply(res, 200, { identity: auth.status(a.id).state === "pending" ? null : identity });
+          const result = await identities.get(a.id);
+          return reply(res, 200, auth.status(a.id).state === "pending" ? busy : result);
         }
         case "/api/alias":
           hub.setAlias(data.id, data.alias);
@@ -170,9 +181,9 @@ export function createWeb(hub, { mcp } = {}) {
           if (!checking.has(a.id))
             checking.set(
               a.id,
-              probe(hub, a).finally(() => checking.delete(a.id)),
+              probe(hub, a, "chat", hub.stopping.signal).finally(() => checking.delete(a.id)),
             );
-          await checking.get(a.id);
+          auth.checked(a.id, await checking.get(a.id));
           break;
         }
         default:
@@ -184,6 +195,8 @@ export function createWeb(hub, { mcp } = {}) {
         res.end();
         return;
       }
+      if (e instanceof BusyError)
+        return reply(res, 409, { error: "계정 작업이 진행 중입니다. 완료 후 다시 시도하세요." });
       const error =
         e instanceof AuthError
           ? e.message

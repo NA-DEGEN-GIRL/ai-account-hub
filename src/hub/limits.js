@@ -1,6 +1,6 @@
 import { codexProbe } from "./app-server.js";
 import { withAccount } from "./context.js";
-import { serialized } from "./locks.js";
+import { serialized, withStableLogin } from "./locks.js";
 
 export function publicLimits(result) {
   const window = (w) =>
@@ -28,9 +28,11 @@ export function exhausted(limits, now = Date.now()) {
   return limits.allowed === false && windows.every((w) => !w.resetsAt || w.resetsAt * 1000 > now);
 }
 
-export async function refreshLimits(hub, a) {
+export async function refreshLimits(hub, a, signal = hub.stopping.signal) {
   if (a.provider !== "codex" || a.mode === "key") throw Error("Limit reporting requires a Codex login");
-  return serialized(hub, "probe:" + a.id, undefined, () => readLimitsUnderLock(hub, a));
+  return withStableLogin(hub, a, () =>
+    serialized(hub, "probe:" + a.id, signal, () => readLimitsUnderLock(hub, a, signal)),
+  );
 }
 // The routing preflight already holds the account's probe lease.
 export async function readLimitsUnderLock(hub, a, signal) {

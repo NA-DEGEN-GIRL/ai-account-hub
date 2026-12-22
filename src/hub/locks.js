@@ -1,22 +1,58 @@
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
+// Heartbeats pause when the computer sleeps. An expired timestamp alone
+// cannot authorize taking a lock from a process which is still running.
+export function ownerAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code !== "ESRCH";
+  }
+}
+// Only inspect process creation time for a late heartbeat. A recycled PID
+// must not keep a dead user's session pinned forever. On inspection failure,
+// err on the side of protecting a potentially live submission.
+export function leaseAlive({ pid, expires }) {
+  if (!ownerAlive(pid)) return false;
+  if (expires > Date.now() || pid === process.pid) return true;
+  try {
+    const opts = { encoding: "utf8", timeout: 2000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] };
+    const started =
+      process.platform === "win32"
+        ? Number(
+            execFileSync(
+              path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+              [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "([DateTimeOffset](Get-Process -Id " + pid + ").StartTime).ToUnixTimeMilliseconds()",
+              ],
+              opts,
+            ),
+          )
+        : Date.now() - Number(execFileSync("/usr/bin/ps", ["-p", String(pid), "-o", "etimes="], opts)) * 1000;
+    return !Number.isFinite(started) || started <= expires + 3000;
+  } catch {
+    return true;
+  }
+}
 export function acquire(hub, name, { excludes } = {}) {
   const db = hub.db,
     owner = randomUUID();
   return hub.transaction(() => {
     // Check conflicting readers/writers in the same transaction as the new lease.
     const rows = db
-      .prepare("SELECT pid,expires FROM lease WHERE name=? OR name GLOB ?")
+      .prepare("SELECT name,pid,expires FROM lease WHERE name=? OR name GLOB ?")
       .all(name, excludes ?? null);
     for (const row of rows) {
-      if (row.expires <= Date.now()) continue;
-      try {
-        process.kill(row.pid, 0);
-        return null;
-      } catch (e) {
-        if (e.code !== "ESRCH") return null;
-      }
+      if (leaseAlive(row)) return null;
+      db.prepare("DELETE FROM lease WHERE name=?").run(row.name);
     }
     db.prepare("INSERT OR REPLACE INTO lease VALUES(?,?,?,?)").run(
       name,
@@ -42,6 +78,17 @@ export function acquire(hub, name, { excludes } = {}) {
   });
 }
 export class BusyError extends Error {}
+
+// Short maintenance operations must not race a sign-in from the CLI or dashboard.
+export async function withStableLogin(hub, account, fn) {
+  const release = acquire(hub, "use:" + account.id + ":" + randomUUID(), { excludes: "auth:" + account.id });
+  if (!release) throw new BusyError("계정 인증이 진행 중입니다. 인증이 끝난 후 다시 시도하세요.");
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
 export async function serialized(hub, name, signal, fn, timeout = 60000) {
   const until = Date.now() + timeout;
   for (;;) {

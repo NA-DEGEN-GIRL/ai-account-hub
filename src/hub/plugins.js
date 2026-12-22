@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { withStableLogin } from "./locks.js";
 import { withAccount } from "./context.js";
 import { runCommand } from "../process.js";
 import { codexProbe } from "./app-server.js";
@@ -67,15 +68,17 @@ export async function hasVideoPlugin(home, cwd, signal, readInventory = codexPro
 }
 export async function installVideo(hub, a) {
   if (a.provider !== "codex" || a.mode === "key") throw Error("Select a Codex login profile");
-  return withAccount(hub, a, async () => {
-    const r = await runCommand("codex", ["plugin", "add", "video-tool@openai-curated-remote"], {
-      cwd: hub.state,
-      allowFailure: true,
-      timeoutMs: 120000,
-      killTree: true,
-    });
-    if (r.code !== 0)
-      throw Error("Video Understanding installation failed. Check the Codex plugin marketplace and login.");
-    return { id: a.id, installed: true };
-  });
+  return withStableLogin(hub, a, () =>
+    withAccount(hub, a, async () => {
+      const r = await runCommand("codex", ["plugin", "add", "video-tool@openai-curated-remote"], {
+        cwd: hub.state,
+        allowFailure: true,
+        timeoutMs: 120000,
+        killTree: true,
+      });
+      if (r.code !== 0)
+        throw Error("Video Understanding installation failed. Check the Codex plugin marketplace and login.");
+      return { id: a.id, installed: true };
+    }),
+  );
 }

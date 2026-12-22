@@ -79,12 +79,20 @@ async function start() {
         break;
       case "login":
       case "relogin":
-      case "logout":
-        print({
-          id: first,
-          status: await changeLogin(h, h.get(first), cmd, { interactive: true, device: v.device }),
-        });
+      case "logout": {
+        const cancel = () => h.stopping.abort();
+        const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+        for (const signal of signals) process.once(signal, cancel);
+        try {
+          print({
+            id: first,
+            status: await changeLogin(h, h.get(first), cmd, { interactive: true, device: v.device }),
+          });
+        } finally {
+          for (const signal of signals) process.off(signal, cancel);
+        }
         break;
+      }
       case "probe":
         print(
           await Promise.all(

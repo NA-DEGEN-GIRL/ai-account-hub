@@ -38,7 +38,7 @@ function manualCommand(hub, a, action) {
 // The UI gets only the challenge fields intended for a human, never a CLI transcript.
 export function challenge(provider, text) {
   const clean = stripVTControlCharacters(text).replaceAll("\r", "");
-  const code = clean.match(/^\s*([A-Z0-9]{4}-[A-Z0-9]{4,5})\s*$/m)?.[1];
+  const code = clean.match(/^\s*([A-Z0-9]{4}-[A-Z0-9]{4,5})[ \t]*\n/m)?.[1];
   for (const match of clean.matchAll(/https:\/\/[^\s<>"']{1,4096}(?=\s)/g)) {
     let u;
     try {
@@ -84,11 +84,16 @@ export function challenge(provider, text) {
 
 // Run only the provider's fixed login verb in a fresh interactive Windows console.
 // Start-Process gives the child its own stdin instead of the service's log handles.
-function windowsLogin(executable, provider) {
-  const script =
-    provider === "claude"
-      ? "& $env:AI_HUB_LOGIN_EXE auth login; exit $LASTEXITCODE"
-      : "& $env:AI_HUB_LOGIN_EXE --no-server login; exit $LASTEXITCODE";
+function windowsLogin(executable, a) {
+  const verb = a.provider === "claude" ? "auth login" : "--no-server login";
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$Host.UI.RawUI.WindowTitle = $env:AI_HUB_LOGIN_TITLE",
+    "Write-Host $env:AI_HUB_LOGIN_TITLE",
+    "& $env:AI_HUB_LOGIN_EXE " + verb,
+    "if (!$? -or $null -eq $LASTEXITCODE) { exit 1 }",
+    "exit $LASTEXITCODE",
+  ].join("\n");
   const encoded = Buffer.from(script, "utf16le").toString("base64");
   return {
     command: path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -96,11 +101,14 @@ function windowsLogin(executable, provider) {
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      "$p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -EncodedCommand " +
+      "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -EncodedCommand " +
         encoded +
         "' -WindowStyle Normal -PassThru -Wait; exit $p.ExitCode",
     ],
-    extra: { AI_HUB_LOGIN_EXE: executable },
+    extra: {
+      AI_HUB_LOGIN_EXE: executable,
+      AI_HUB_LOGIN_TITLE: "AI Account Hub - " + a.provider + " / " + a.id,
+    },
   };
 }
 async function webLogin(hub, a, signal, publish) {
@@ -110,7 +118,7 @@ async function webLogin(hub, a, signal, publish) {
   if (!executable) throw new AuthError("공급자 CLI가 설치되어 있지 않습니다.");
   const terminal = requiresTerminal(a);
   const launch = terminal
-    ? windowsLogin(executable, a.provider)
+    ? windowsLogin(executable, a)
     : resolveSpawn(cmd, a.provider === "muse" ? ["login"] : ["login", "--device-auth"], env);
   signal.throwIfAborted();
   await new Promise((resolve, reject) => {
@@ -134,8 +142,8 @@ async function webLogin(hub, a, signal, publish) {
         }, 45000);
     firstPrompt?.unref();
     if (terminal) publish({ message: "Windows에 열린 로그인 창에서 인증을 완료하세요." });
+    let buffer = "";
     for (const stream of [child.stdout, child.stderr]) {
-      let buffer = "";
       stream.setEncoding("utf8");
       stream.on("data", (chunk) => {
         if (displayed || terminal || signal.aborted) return;
@@ -147,13 +155,16 @@ async function webLogin(hub, a, signal, publish) {
         }
       });
     }
-    child.once("error", () => {});
-    child.once("close", (code) => {
+    const finish = (code) => {
       clearTimeout(firstPrompt);
       signal.removeEventListener("abort", abort);
       if (!signal.aborted && code === 0) resolve();
       else reject(new AuthError("로그인을 완료하지 못했습니다."));
+    };
+    child.once("error", () => {
+      if (!child.pid) finish(null);
     });
+    child.once("close", finish);
   });
 }
 
@@ -199,31 +210,38 @@ export async function changeLogin(
       signal,
       async () => {
         signal.throwIfAborted();
-        hub.clearLoginState(a.id);
         let status;
+        hub.markLoginChange(a.id);
         try {
           await withAccount(hub, a, async () => {
             if (action !== "login") {
               publish({ message: "로그아웃하는 중입니다." });
               await end(hub, a, signal);
+              hub.clearLoginState(a.id);
             }
             if (action !== "logout") {
               signal.throwIfAborted();
               publish({ message: "로그인을 준비하는 중입니다." });
-              if (interactive) await login(hub, a, device);
+              if (interactive) await login(hub, a, device, signal);
               else await start(hub, a, signal, publish);
+              // A cancelled login may have left the same credentials in place.
+              if (action === "login") hub.clearLoginState(a.id);
             }
           });
         } finally {
           // Even a cancelled re-login can have invalidated the previous credentials.
-          if (!hub.draining) status = await check(hub, a, "chat", hub.stopping.signal);
+          try {
+            if (!hub.draining) status = await check(hub, a, "chat", hub.stopping.signal);
+          } finally {
+            hub.markLoginChange(a.id);
+          }
         }
         signal.throwIfAborted();
         if (action === "logout" ? status !== "login-required" : !signedIn(status))
           throw new AuthError("인증 상태를 확인할 수 없습니다. 상태 확인을 다시 실행하세요.");
         return status;
       },
-      10000,
+      20000,
     );
   } catch (e) {
     if (e instanceof AuthError) throw e;
@@ -284,12 +302,15 @@ export function authManager(hub, perform = changeLogin) {
           !signal.aborted &&
           e instanceof AuthError &&
           e.message === "로그인을 완료하지 못했습니다."
-        )
+        ) {
           job.result.command = manualCommand(hub, a, "login");
+          job.result.loginRevision =
+            hub.db.prepare("SELECT revision FROM login_revision WHERE accountId=?").get(id)?.revision ?? 0;
+        }
       }
-      setTimeout(() => {
-        if (jobs.get(id) === job) jobs.delete(id);
-      }, 60000).unref();
+      // Keep at most one sanitized outcome per registered account. Background
+      // tabs can sleep for longer than the provider login itself.
+      delete job.controller;
     })();
     hub.activeRequests.add(work);
     work.finally(() => hub.activeRequests.delete(work));
@@ -299,9 +320,12 @@ export function authManager(hub, perform = changeLogin) {
     const job = jobs.get(id);
     if (job?.result.state === "pending") {
       job.result = { state: "pending", action: job.result.action, message: "인증 작업을 취소하고 있습니다." };
-      job.controller.abort();
+      job.controller?.abort();
     }
     return status(id);
   }
-  return { status, begin, cancel };
+  function checked(id, loginState) {
+    if (signedIn(loginState) && status(id).command) jobs.delete(id);
+  }
+  return { status, begin, cancel, checked };
 }

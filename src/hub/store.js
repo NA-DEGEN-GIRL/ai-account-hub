@@ -1,3 +1,4 @@
+import { leaseAlive, ownerAlive } from "./locks.js";
 import { createJournal } from "./jobs.js";
 import { ensureHome } from "./private.js";
 import { DatabaseSync } from "node:sqlite";
@@ -68,15 +69,6 @@ export function supports(a, purpose) {
       return true;
     default:
       return false;
-  }
-}
-function ownerAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code !== "ESRCH";
   }
 }
 export class Hub {
@@ -154,6 +146,13 @@ export class Hub {
       .parse(alias);
     if (value) this.db.prepare("INSERT OR REPLACE INTO account_alias VALUES (?,?)").run(id, value);
     else this.db.prepare("DELETE FROM account_alias WHERE accountId=?").run(id);
+  }
+  markLoginChange(id) {
+    this.db
+      .prepare(
+        "INSERT INTO login_revision VALUES(?,1) ON CONFLICT(accountId) DO UPDATE SET revision=revision+1",
+      )
+      .run(id);
   }
   clearLoginState(id) {
     this.transaction(() => {
@@ -233,10 +232,10 @@ export class Hub {
       .all(since);
     const leases = this.db
       .prepare(
-        "SELECT pid FROM lease WHERE expires>? AND (name LIKE 'media:%' OR name LIKE 'session:%' OR name LIKE 'request:%' OR name LIKE 'auth:%')",
+        "SELECT pid,expires FROM lease WHERE name LIKE 'media:%' OR name LIKE 'session:%' OR name LIKE 'request:%' OR name LIKE 'auth:%'",
       )
-      .all(Date.now())
-      .filter(({ pid }) => ownerAlive(pid)).length;
+      .all()
+      .filter(leaseAlive).length;
     const inProgress = this.db
       .prepare("SELECT owner FROM job WHERE state='running' AND deadline>?")
       .all(Date.now())
@@ -272,6 +271,7 @@ CREATE TABLE IF NOT EXISTS account(
   enabled INTEGER NOT NULL, keyRef TEXT UNIQUE, status TEXT NOT NULL DEFAULT 'unchecked', checkedAt INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS system_login ON account(provider) WHERE mode='system';
+CREATE TABLE IF NOT EXISTS login_revision(accountId TEXT PRIMARY KEY REFERENCES account(id), revision INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS account_alias(accountId TEXT PRIMARY KEY REFERENCES account(id), alias TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS limits(accountId TEXT PRIMARY KEY REFERENCES account(id),data TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS limit_backoff(accountId TEXT PRIMARY KEY REFERENCES account(id),retryAfter INTEGER NOT NULL) STRICT;

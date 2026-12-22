@@ -82,46 +82,101 @@ async function api(url, data) {
     redirect: "error",
     headers: { "X-AI-Hub": "local-ui", "Content-Type": "application/json" },
     body: data ? JSON.stringify(data) : undefined,
+    signal: url.startsWith("/api/auth") || url === "/api/identity" ? AbortSignal.timeout(20000) : undefined,
   });
   const json = await r.json();
-  if (!r.ok) throw Error(json.error);
+  if (!r.ok) throw Object.assign(Error(json.error), { status: r.status });
   return json;
 }
 async function request(url = "/api/summary", data, identityId) {
-  view = await api(url, data);
+  const revision = authRevision;
+  const snapshot = await api(url, data);
+  const changed = new Set();
+  for (const a of snapshot.accounts) {
+    const prior = view && byId(a.id);
+    if (!prior || a.mode === "key") continue;
+    // A slower snapshot must not resurrect an already finished sign-in.
+    if (lastAuthChange.get(a.id) > revision || a.loginRevision < prior.loginRevision) {
+      for (const field of ["auth", "loginRevision", "authFallback", "status", "checkedAt", "limits"])
+        a[field] = prior[field];
+    } else if (a.loginRevision !== prior.loginRevision) {
+      clearIdentity(a.id);
+      changed.add(a.id);
+      if (!a.authFallback && a.id !== identityId && url !== "/api/probe" && manualSteps.delete(a.id)) {
+        if (managedId === a.id) showAuth({ state: "idle" });
+      }
+    }
+  }
+  view = snapshot;
   if (url === "/api/probe" || url === "/api/accounts") identityId = data.id;
-  // A completed login or probe may have changed the person behind the same ID.
-  if (identityId) identities.delete(identityId);
+  if (identityId) clearIdentity(identityId);
+  for (const a of view.accounts) {
+    if (!a.auth || authJobs.has(a.id)) continue;
+    // Resume an operation initiated by another tab or before a reload.
+    runAuth(a.id, a.auth, "status");
+  }
   render();
   $("main").hidden = false;
   $("startup").hidden = true;
   for (const a of view.accounts) {
-    if (a.mode === "key") continue;
-    if (identityId ? a.id === identityId : url === "/api/summary") refreshIdentity(a.id);
+    if (a.mode === "key" || pendingAction(a)) continue;
+    if (changed.has(a.id) || (identityId ? a.id === identityId : url === "/api/summary"))
+      refreshIdentity(a.id);
   }
 }
 const identities = new Map();
 const lookups = new Map();
 const byId = (id) => view.accounts.find((a) => a.id === id);
-async function refreshIdentity(id) {
-  const lookup = api("/api/identity", { id });
-  lookups.set(id, lookup);
-  const result = await lookup.catch(() => null);
-  if (lookups.get(id) !== lookup) return;
+function clearIdentity(id) {
+  clearTimeout(lookups.get(id)?.timer);
   lookups.delete(id);
-  identities.set(id, result?.identity || null);
+  identities.delete(id);
+}
+function updateNames(id) {
   // Preserve focus, number inputs and unsaved route order while CLIs respond.
   for (const el of document.querySelectorAll(".accountName")) {
     if (el.dataset.id === id) showName(el, byId(id));
   }
 }
+const retryDelays = [1000, 2500, 5000];
+async function refreshIdentity(id, attempt = 0) {
+  clearTimeout(lookups.get(id)?.timer);
+  const lookup = { attempt };
+  lookups.set(id, lookup);
+  const result = await api("/api/identity", { id }).catch(() => null);
+  if (lookups.get(id) !== lookup || pendingAction(byId(id))) return;
+  if (!result || result.busy) {
+    identities.delete(id);
+    if (result?.busy && attempt < retryDelays.length) {
+      lookup.timer = setTimeout(() => {
+        if (lookups.get(id) !== lookup) return;
+        if (document.hidden) lookup.deferred = true;
+        else refreshIdentity(id, attempt + 1);
+      }, retryDelays[attempt]);
+    } else lookup.failed = true;
+  } else {
+    lookups.delete(id);
+    identities.set(id, result.identity || null);
+  }
+  updateNames(id);
+  return !!result && !result.busy;
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  for (const [id, lookup] of lookups) {
+    if (lookup.deferred) refreshIdentity(id, lookup.attempt + 1);
+  }
+  flushNotices();
+});
 function showName(el, a) {
   const name = a.mode === "key" ? a.keyRef : identities.get(a.id);
   el.replaceChildren();
   if (name) el.append(node("b", name));
   if (a.alias && name !== a.alias) el.append(node("b", a.alias, name ? "alias" : ""));
-  if (!name && !a.alias) {
-    if (!identities.has(a.id)) el.append(node("span", "계정 정보 확인 중…"));
+  if (!name && !a.alias && !pendingAction(a)) {
+    if (lookups.get(a.id)?.failed)
+      el.append(node("span", "계정 정보를 불러오지 못했습니다. 새로고침하세요."));
+    else if (!identities.has(a.id)) el.append(node("span", "계정 정보 확인 중…"));
     else if (!["unchecked", "login-required"].includes(a.status))
       el.append(node("span", "사용자 정보 없음 · 별칭 설정 가능"));
   }
@@ -193,15 +248,17 @@ function account(a) {
   const mark = node("b", providers[a.provider][0], "mark " + a.provider);
   const id = accountInfo(a);
   const status = node("div", undefined, "identity");
-  status.append(
-    node("b", states[a.status] || a.status, "badge " + a.status),
-    node("span", a.checkedAt ? new Date(a.checkedAt).toLocaleString("ko-KR") : "검사 전"),
-  );
+  const pending = pendingAction(a);
+  status.append(statusBadge(a));
+  if (!pending)
+    status.append(node("span", a.checkedAt ? new Date(a.checkedAt).toLocaleString("ko-KR") : "검사 전"));
   if (a.provider === "codex" && a.mode !== "key") {
-    const text = [a.limits?.primary, a.limits?.secondary]
-      .filter(Boolean)
-      .map((w) => (w.minutes ? Math.round(w.minutes / 60) + "h " : "") + w.usedPercent + "%")
-      .join(" · ");
+    const text = pending
+      ? ""
+      : [a.limits?.primary, a.limits?.secondary]
+          .filter(Boolean)
+          .map((w) => (w.minutes ? Math.round(w.minutes / 60) + "h " : "") + w.usedPercent + "%")
+          .join(" · ");
     const limits = button(
       text ? "사용 " + text : "사용 한도 조회",
       async () => {
@@ -214,9 +271,12 @@ function account(a) {
       },
       "limit",
     );
-    limits.title = a.limits
-      ? "조회 시각 " + new Date(a.limits.checkedAt).toLocaleString("ko-KR")
-      : "Codex에서 최신 한도를 읽습니다.";
+    limits.disabled = !!pending;
+    limits.title = pending
+      ? "인증이 끝나면 조회할 수 있습니다."
+      : a.limits
+        ? "조회 시각 " + new Date(a.limits.checkedAt).toLocaleString("ko-KR")
+        : "Codex에서 최신 한도를 읽습니다.";
     status.append(limits);
   }
   if (a.cooling) status.append(node("span", "재시도 대기 중"));
@@ -245,6 +305,7 @@ function account(a) {
       check.textContent = "상태 확인";
     }
   });
+  check.disabled = !!pending;
   const actions = node("div", undefined, "actions");
   const manage = button(manageLabel(a), () => openManager(a.id), "small manage");
   manage.dataset.id = a.id;
@@ -263,18 +324,41 @@ function account(a) {
 }
 const authLabels = { login: "로그인", relogin: "재로그인", logout: "로그아웃" };
 const authJobs = new Map();
-let managedId;
+const lastAuthChange = new Map();
+const manualSteps = new Map();
+const backgroundNotices = [];
+let managedId,
+  dialogVersion = 0,
+  authRevision = 0;
+const pendingAction = (a) => authJobs.get(a.id)?.action || a.auth;
+function flushNotices() {
+  if (document.hidden || document.querySelector("dialog[open]") || !backgroundNotices.length) return;
+  notice(backgroundNotices.splice(0).join(" · "));
+}
+$("dialog").addEventListener("close", flushNotices);
 function manageLabel(a) {
-  const action = authJobs.get(a.id)?.action || a.auth;
+  if (authJobs.get(a.id)?.paused) return "인증 확인 필요";
+  const action = pendingAction(a);
   if (action) return authLabels[action] + " 진행 중";
+  if (manualSteps.has(a.id) || a.authFallback) return "터미널 안내";
   return a.mode !== "key" &&
     (a.status === "login-required" || (a.mode === "profile" && a.status === "unchecked"))
     ? "로그인 · 관리"
     : "계정 관리";
 }
+function statusBadge(a) {
+  if (pendingAction(a)) return node("b", authJobs.get(a.id)?.paused ? "확인 필요" : "인증 중", "badge");
+  return node("b", states[a.status] || a.status, "badge " + a.status);
+}
+function syncAccount(id) {
+  const a = byId(id);
+  const row = document.querySelector('.manage[data-id="' + id + '"]')?.closest(".account");
+  if (row) row.replaceWith(account(a));
+  if (managedId === id) showManagedAccount(a);
+  updateNames(id);
+}
 function showManagedAccount(a) {
-  const status = node("b", states[a.status] || a.status, "badge " + a.status);
-  $("managedAccount").replaceChildren(accountInfo(a), status);
+  $("managedAccount").replaceChildren(accountInfo(a), statusBadge(a));
   const signedIn = ["ready", "file-present", "api-login", "plugin-missing", "quota-exhausted"].includes(
     a.status,
   );
@@ -283,6 +367,10 @@ function showManagedAccount(a) {
 }
 function openManager(id) {
   managedId = id;
+  dialogVersion++;
+  clearSteps();
+  disableAuthActions(false);
+  $("saveAlias").disabled = $("checkLogin").disabled = false;
   const a = byId(id);
   showManagedAccount(a);
   $("alias").value = a.alias || "";
@@ -297,29 +385,46 @@ function openManager(id) {
       a.keyRef +
       "에서 키를 읽습니다. 키를 변경한 뒤 서비스를 다시 시작하세요. 별칭에는 키 값을 입력하지 마세요.",
   }[a.mode];
-  const action = authJobs.get(id)?.action || a.auth;
-  showAuth(action ? { state: "pending", action } : { state: "idle" });
+  const action = pendingAction(a);
+  const job = authJobs.get(id);
+  showAuth(action ? { state: "pending", action } : manualSteps.get(id) || { state: "idle" });
   $("manager").showModal();
-  if (action && !authJobs.has(id)) runAuth(id, action, "status");
+  if (action && (!job || job.paused || job.timer)) runAuth(id, action, "status", true);
+  if (!action && a.authFallback && !manualSteps.has(id)) restoreManual(id, dialogVersion);
+}
+async function restoreManual(id, version) {
+  const result = await api("/api/auth/status", { id }).catch(() => null);
+  if (version !== dialogVersion || pendingAction(byId(id)) || !byId(id).authFallback) return;
+  if (!result) $("authError").textContent = "터미널 안내를 불러오지 못했습니다. 다시 열어 확인하세요.";
+  else if (result.state === "pending") runAuth(id, result.action, "status");
+  else if (result.state === "error" && result.command && !(result.loginRevision < byId(id).loginRevision)) {
+    const { state, message, command, action } = result;
+    manualSteps.set(id, { state, message, command, action });
+    showAuth(manualSteps.get(id));
+  }
 }
 $("closeManager").onclick = () => $("manager").close();
 $("manager").onclose = () => {
+  if ($("manager").open) return;
   managedId = undefined;
+  dialogVersion++;
   clearSteps();
+  flushNotices();
 };
 $("aliasForm").onsubmit = async (event) => {
   event.preventDefault();
   const id = managedId;
+  const version = dialogVersion;
   $("saveAlias").disabled = true;
   try {
     await request("/api/alias", { id, alias: $("alias").value.trim() });
-    if (id !== managedId) return;
+    if (version !== dialogVersion) return;
     showManagedAccount(byId(id));
     $("aliasMessage").textContent = "별칭을 저장했습니다.";
   } catch (error) {
-    if (id === managedId) $("aliasMessage").textContent = error.message;
+    if (version === dialogVersion) $("aliasMessage").textContent = error.message;
   } finally {
-    $("saveAlias").disabled = false;
+    if (version === dialogVersion) $("saveAlias").disabled = false;
   }
 };
 $("alias").oninput = () => ($("aliasMessage").textContent = "");
@@ -330,9 +435,12 @@ function clearSteps() {
 }
 function showAuth({ state, action, message, url, code, command }) {
   const pending = state === "pending";
+  const job = authJobs.get(managedId);
   $("authActions").hidden = byId(managedId).mode === "key" || pending;
   $("cancelAuth").hidden = !pending;
-  $("authTimeout").hidden = !pending;
+  $("cancelAuth").disabled = !!(pending && !job?.paused && (job?.waiting || job?.cancelling));
+  $("cancelAuth").textContent = job?.paused ? "인증 상태 다시 확인" : "인증 취소";
+  $("authTimeout").hidden = !pending || job?.paused;
   $("authError").textContent = state === "error" ? message || "인증을 완료하지 못했습니다." : "";
   $("authMessage").textContent =
     state === "error"
@@ -366,17 +474,40 @@ for (const [buttonId, source] of [
   ["copyCommand", "authCommand"],
 ]) {
   $(buttonId).onclick = async () => {
+    const version = dialogVersion,
+      text = $(source).textContent;
     try {
-      await navigator.clipboard.writeText($(source).textContent);
-      $("copyMessage").textContent = "복사했습니다.";
+      await navigator.clipboard.writeText(text);
+      if (version === dialogVersion && $(source).textContent === text)
+        $("copyMessage").textContent = "복사했습니다.";
     } catch {
-      $("copyMessage").textContent = "자동 복사를 사용할 수 없습니다. 텍스트를 직접 선택해 복사하세요.";
+      if (version === dialogVersion && $(source).textContent === text)
+        $("copyMessage").textContent = "자동 복사를 사용할 수 없습니다. 텍스트를 직접 선택해 복사하세요.";
     }
   };
 }
+function disableAuthActions(disabled) {
+  for (const b of $("authActions").querySelectorAll("button")) b.disabled = disabled;
+}
 for (const [action, label] of Object.entries(authLabels)) {
-  $(action === "logout" ? "providerLogout" : action).onclick = () => {
-    const a = byId(managedId);
+  $(action === "logout" ? "providerLogout" : action).onclick = async () => {
+    const id = managedId,
+      version = dialogVersion;
+    if (pendingAction(byId(id)) || byId(id).mode === "key") return;
+    // The CLI may have switched people since the last dashboard refresh.
+    disableAuthActions(true);
+    $("authMessage").textContent = "현재 계정 정보를 확인하고 있습니다.";
+    const fresh = await refreshIdentity(id);
+    if (version !== dialogVersion || !$("manager").open) return;
+    disableAuthActions(false);
+    const a = byId(id);
+    if (pendingAction(a)) return;
+    $("authMessage").textContent = "";
+    if (!fresh) {
+      $("authError").textContent = "현재 계정을 확인하지 못했습니다. 잠시 후 다시 시도하세요.";
+      return;
+    }
+    $("authError").textContent = "";
     const target = [identities.get(a.id), a.alias, a.id].filter(Boolean).join(" · ");
     const scope =
       a.mode === "system"
@@ -390,24 +521,39 @@ for (const [action, label] of Object.entries(authLabels)) {
   };
 }
 $("cancelAuth").onclick = () => {
-  const action = authJobs.get(managedId)?.action || byId(managedId).auth;
-  runAuth(managedId, action, "cancel");
+  const job = authJobs.get(managedId);
+  if (job) runAuth(managedId, job.action, job.paused ? "status" : "cancel", true);
 };
-// Closing the dialog leaves the provider running. Reopening joins its next poll.
-async function runAuth(id, action, op) {
-  clearTimeout(authJobs.get(id)?.timer);
-  const job = { action };
+// Each poll supersedes the previous request. Never keep a device challenge in
+// the job or a closed dialog, and never automatically replay a login or logout.
+async function runAuth(id, action, op, resume = false) {
+  const previous = authJobs.get(id);
+  clearTimeout(previous?.timer);
+  const job = {
+    action,
+    waiting: op !== "status",
+    cancelling: op === "cancel" || previous?.cancelling,
+    uncertain: previous?.uncertain,
+    failures: resume ? 0 : previous?.failures || 0,
+  };
   authJobs.set(id, job);
-  if (managedId === id && op !== "status") {
+  if (!previous) {
+    lastAuthChange.set(id, ++authRevision);
+    clearIdentity(id);
+    manualSteps.delete(id);
+  }
+  if (!previous || previous.paused) syncAccount(id);
+  if (managedId === id && (op !== "status" || resume || !previous)) {
     showAuth({
       state: "pending",
       action,
-      message: op === "cancel" ? "취소 중입니다." : "인증을 준비하고 있습니다.",
+      message: job.cancelling
+        ? "취소 중입니다."
+        : op === "status"
+          ? "인증 상태를 확인하고 있습니다."
+          : "인증을 준비하고 있습니다.",
     });
-    $("cancelAuth").disabled = true;
   }
-  const rowButton = document.querySelector('.manage[data-id="' + id + '"]');
-  if (rowButton) rowButton.textContent = manageLabel(byId(id));
   let result;
   try {
     result =
@@ -415,41 +561,108 @@ async function runAuth(id, action, op) {
         ? await api("/api/auth", { id, action, confirm: true })
         : await api("/api/auth/" + op, { id });
   } catch (error) {
+    if (authJobs.get(id) !== job) return;
+    if (op !== "start" || !error.status || error.status >= 500) {
+      // A failed poll is not evidence of a failed login. Keep the account
+      // locked until we have a result, with a bounded, user-restartable retry.
+      job.waiting = false;
+      if (op === "start") job.uncertain = true;
+      if (op === "cancel") job.cancelling = false;
+      job.paused = job.failures >= retryDelays.length;
+      const message = job.paused
+        ? "인증 상태를 확인하지 못했습니다. 서버 연결을 확인하고 다시 시도하세요."
+        : op === "cancel"
+          ? "취소 요청을 확인하지 못했습니다. 인증 상태를 다시 확인합니다."
+          : "인증 상태를 다시 확인하고 있습니다.";
+      if (managedId === id) showAuth({ state: "pending", action, message });
+      if (job.paused) syncAccount(id);
+      else job.timer = setTimeout(() => runAuth(id, action, "status"), retryDelays[job.failures++]);
+      return;
+    }
     result = { state: "error", action, message: error.message };
   }
-  // A cancel request can overtake an in-flight poll.
   if (authJobs.get(id) !== job) return;
-  if (managedId === id) {
-    $("cancelAuth").disabled = false;
-    showAuth(result);
-  }
+  job.waiting = false;
   if (result.state === "pending") {
-    job.timer = setTimeout(() => runAuth(id, action, "status"), 1500);
+    job.failures = 0;
+    job.uncertain = false;
+    if (result.action && result.action !== action) {
+      job.action = result.action;
+      job.cancelling = false;
+      syncAccount(id);
+    }
+    if (managedId === id)
+      showAuth(
+        job.cancelling ? { state: "pending", action, message: "인증 작업을 취소하고 있습니다." } : result,
+      );
+    job.timer = setTimeout(() => runAuth(id, job.action, "status"), 1500);
     return;
   }
   authJobs.delete(id);
+  lastAuthChange.set(id, ++authRevision);
+  const a = byId(id);
+  Object.assign(a, { auth: null, status: "unchecked", checkedAt: null, limits: null });
+  if (
+    job.uncertain ||
+    result.loginRevision < a.loginRevision ||
+    (result.state === "idle" && !result.command) ||
+    (result.action && result.action !== action)
+  ) {
+    result = {
+      state: "error",
+      action,
+      message: "인증 결과를 확인할 수 없습니다. 현재 계정 상태를 확인하세요.",
+    };
+  }
+  if (result.command) {
+    const { state, message, command } = result;
+    manualSteps.set(id, { state, action, message, command });
+  }
+  syncAccount(id);
+  if (managedId === id && $("manager").open) showAuth(result);
+  else {
+    const message =
+      result.message || (result.state === "done" ? authLabels[action] + " 완료" : "인증 결과를 확인하세요.");
+    backgroundNotices.push(id + " · " + message + (result.command ? " ‘터미널 안내’를 확인하세요." : ""));
+    flushNotices();
+  }
   try {
     await request("/api/summary", undefined, id);
     if (managedId === id) showManagedAccount(byId(id));
   } catch (error) {
-    if (managedId === id) $("authError").textContent = error.message;
+    if (managedId === id && !authJobs.has(id))
+      $("authError").textContent = "최신 계정 상태를 불러오지 못했습니다. 새로고침하세요.";
     else notice(error.message);
   }
 }
 $("checkLogin").onclick = async () => {
   const id = managedId;
+  const version = dialogVersion;
+  const manual = manualSteps.get(id);
+  if (!manual || pendingAction(byId(id))) return;
   $("checkLogin").disabled = true;
   try {
     await request("/api/probe", { id });
-    if (managedId !== id) return;
+    if (manualSteps.get(id) !== manual || pendingAction(byId(id))) return;
     const a = byId(id);
+    const verified =
+      manual.action === "logout"
+        ? a.status === "login-required"
+        : ["ready", "file-present", "plugin-missing", "quota-exhausted"].includes(a.status);
+    if (verified) {
+      manualSteps.delete(id);
+      syncAccount(id);
+      if (managedId === id) clearSteps();
+    }
+    if (version !== dialogVersion) return;
     showManagedAccount(a);
     $("authMessage").textContent = "현재 상태 · " + (states[a.status] || a.status);
     $("authError").textContent = "";
   } catch (error) {
-    if (managedId === id) $("authError").textContent = error.message;
+    if (version === dialogVersion && manualSteps.get(id) === manual)
+      $("authError").textContent = error.message;
   } finally {
-    $("checkLogin").disabled = false;
+    if (version === dialogVersion) $("checkLogin").disabled = false;
   }
 };
 function setPurpose() {

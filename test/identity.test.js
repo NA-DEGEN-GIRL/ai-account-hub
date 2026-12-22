@@ -5,6 +5,10 @@ import path from "node:path";
 import { installFakeClis, IS_WINDOWS, shellQuote, tempDir } from "./helpers.js";
 import { readIdentity } from "../src/hub/identity.js";
 import { environment } from "../src/hub/context.js";
+import { probe, route } from "../src/hub/accounts.js";
+import { changeLogin } from "../src/hub/auth.js";
+import { BusyError } from "../src/hub/locks.js";
+import { Hub } from "../src/hub/store.js";
 
 const profile = (provider, id = provider + "-a") => ({ provider, id, mode: "profile" });
 async function fixture(t) {
@@ -148,5 +152,59 @@ test("CLI status selects authenticated identities only, isolated by profile even
         assert.equal(await readIdentity(hub, a), result);
       }),
     );
+  }
+});
+
+test("Grok routes and verifies logout against whoami even with stale local logins", async (t) => {
+  await mockStatus(t);
+  const home = await tempDir(t, "hub-grok-identity-");
+  const hub = new Hub(home);
+  const keyRef = "HUB_KEY_GROK_IDENTITY_TEST";
+  const oldKey = process.env[keyRef];
+  try {
+    const a = hub.add(profile("grok"));
+    const b = hub.add({ ...profile("grok", "grok-b"), priority: 200 });
+    const file = path.join(environment(hub, a).GROK_HOME, "auth.json");
+    const reply = (account, signedIn, code = 0, overrides = {}) =>
+      setJSON(path.join(environment(hub, account).HOME, "reply.json"), {
+        expected: "whoami --format json",
+        stdout: JSON.stringify({
+          status: signedIn ? "authenticated" : "unauthenticated",
+          isAuthenticated: signedIn,
+          hasAccessToken: signedIn,
+          hasRefreshToken: signedIn,
+          ...overrides,
+        }),
+        code,
+      });
+    await setJSON(file, { stale: { key: "private", refresh_token: "private" } });
+    await reply(a, false);
+    await reply(b, true);
+    assert.equal(await route(hub, { provider: "grok" }, async (account) => account.id), b.id);
+    assert.equal(hub.get(a.id).status, "login-required");
+    assert.equal(hub.get(b.id).status, "ready");
+    const logout = () =>
+      changeLogin(hub, a, "logout", {
+        end: async () => {
+          await assert.rejects(probe(hub, a), BusyError);
+        },
+      });
+    assert.equal(await logout(), "login-required");
+    await reply(a, false, 1);
+    await assert.rejects(logout(), /인증 상태/);
+    assert.equal(hub.get(a.id).status, "probe-error");
+    await reply(a, false, 0, { status: "unknown", hasRefreshToken: true });
+    assert.equal(await probe(hub, a), "probe-error");
+    await setJSON(file, { one: { key: "private" } });
+    await reply(a, true);
+    assert.equal(await probe(hub, a), "api-login");
+    process.env[keyRef] = "test-only";
+    const key = hub.add({ provider: "grok", id: "grok-key", mode: "key", keyRef });
+    assert.equal(await probe(hub, key), "key-present");
+    assert.equal(hub.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
+  } finally {
+    if (oldKey === undefined) delete process.env[keyRef];
+    else process.env[keyRef] = oldKey;
+    hub.close();
   }
 });
