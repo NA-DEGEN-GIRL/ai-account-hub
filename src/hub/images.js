@@ -186,10 +186,19 @@ export async function apiImage(prepared, signal, send = fetch) {
             "organization_verification_required",
           ].includes(err?.error?.code)
         )
-          code = " (" + err.error.code + ")";
+          code = err.error.code;
       } catch {}
+      if (
+        [403, 404].includes(response.status) &&
+        ["model_not_found", "insufficient_permissions", "organization_verification_required"].includes(code)
+      ) {
+        throw new NotSubmitted("Images API account lacks access");
+      }
       throw new ProviderRefusal(
-        "Images API declined the request with HTTP " + response.status + code + ". No automatic retry.",
+        "Images API declined the request with HTTP " +
+          response.status +
+          (code ? " (" + code + ")" : "") +
+          ". No automatic retry.",
       );
     }
     await response.body?.cancel().catch(() => {});

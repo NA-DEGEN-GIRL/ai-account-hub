@@ -248,3 +248,19 @@ test("the media lock rechecks an account that started cooling during probe", asy
   const actual = await route(h, plan, (a) => a.id);
   assert.equal(actual, "b");
 });
+
+test("waiting behind a normal probe preserves the explicitly preferred billing route", async (t) => {
+  const h = setup(t);
+  h.add({ provider: "codex", id: "first" });
+  h.add({ provider: "codex", id: "backup" });
+  h.setRoute({ provider: "codex", purpose: "chat", order: ["first", "backup"] });
+  const { acquire } = await import("../src/hub/locks.js");
+  const release = acquire(h, "probe:first");
+  const timer = setTimeout(release, 450);
+  try {
+    assert.equal(await route(h, { provider: "codex", check: async () => "ready" }, (a) => a.id), "first");
+  } finally {
+    clearTimeout(timer);
+    release();
+  }
+});

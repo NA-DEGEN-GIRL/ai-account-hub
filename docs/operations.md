@@ -1,0 +1,101 @@
+# 설치와 운영
+
+Windows와 Ubuntu Server는 각자의 계정 목록, 폴백 순서, 키, 파일을 사용합니다. 같은 컴퓨터에서 실행한 stdio, HTTP, CLI는 같은 관리 폴더를 지정하면 상태를 공유합니다. 두 컴퓨터가 SQLite 파일을 동시 사용하는 구성은 지원하지 않습니다.
+
+## 준비
+
+- Node.js 22.13 이상과 npm이 필요합니다. Node 22에서는 내장 SQLite의 실험 기능 안내가 표준 오류로 출력될 수 있습니다. MCP의 표준 출력은 프로토콜용입니다.
+- 필요한 공급자 CLI를 같은 OS 사용자로 설치합니다. 명령 이름은 `codex`, `claude`, `agy`, `grok`, `muse`입니다. tmux 세션 기능은 `tmux`가 필요합니다. Windows에서는 tmux-windows로 시험했습니다. API 이미지 생성에는 Codex CLI가 필요 없습니다.
+- 관리 키와 MCP 키는 서로 바꿔 사용할 수 없습니다. 한 컴퓨터에서 토큰을 관리하는 사람은 그 컴퓨터에 등록한 계정의 권한과 비용을 사용할 수 있습니다. 키를 대화, 저장소, URL 또는 명령줄 인수에 넣지 마세요.
+- 한 관리 폴더에는 한 OS 사용자의 계정만 둡니다. 공유 드라이브, 동기화 폴더, 홈 디렉터리 전체를 관리 폴더로 사용하지 마세요.
+
+## Windows
+
+프로젝트 루트의 PowerShell에서 실행합니다. 새 설치에만 `Install`이 필요합니다. 이 명령은 잠금 파일의 의존성을 설치하고 기본 CLI 로그인 경로 5개를 등록합니다.
+
+```powershell
+Set-Location D:\projects\ai-account-hub
+.\scripts\windows.ps1 Install
+.\scripts\windows.ps1 Start
+.\scripts\windows.ps1 Status
+.\scripts\windows.ps1 Token
+```
+
+[계정 관리](http://127.0.0.1:4765/)에서 관리 키를 입력합니다. 원격 MCP 클라이언트를 설정할 때는 별도 명령 `.\scripts\windows.ps1 McpToken`을 사용합니다. 같은 Windows PC에서 쓰는 클라이언트에는 stdio가 간단합니다. 키를 클립보드로 옮긴 경우 붙여 넣은 뒤 지워 주세요.
+
+- `.\scripts\windows.ps1 Probe`는 각 CLI의 인증 상태를 검사합니다.
+- `node scripts/check-service.js --probe`는 계정 검사와 함께 HTTP 인증 분리, 도구 23개 및 실제 MCP 조회를 확인합니다. 유료 생성을 실행하지 않습니다.
+- `.\scripts\windows.ps1 Stop`은 해당 설치 경로, 프로세스 ID와 생성 시각이 일치하는 인스턴스에 종료를 요청합니다. 실행 중인 미디어 작업이 있으면 완료 후 다시 실행합니다.
+- 기본 포트를 바꾸려면 `Start -Port 4770`처럼 지정합니다. 데이터 폴더 변경은 `-DataDir D:\AIHubData` 또는 `AI_HUB_HOME`으로 합니다. CLI와 MCP 양쪽에 같은 경로를 지정합니다.
+- 강제 종료나 로그인 시 자동 시작 등록을 수행하지 않습니다. Windows를 다시 시작한 뒤에는 `Start`로 실행합니다.
+
+## Ubuntu Server
+
+서버의 프로젝트 루트에서 일반 사용자로 실행합니다. 설치 스크립트는 `systemd --user`, `systemd-analyze`, `ss`, `curl`과 `sha256sum`을 사용합니다. `--start`는 검증한 사용자 서비스를 설치하고 시작합니다. 이미 실행 중이면 재시작하므로 작업 상태를 먼저 확인하세요.
+
+```bash
+npm ci --omit=dev --ignore-scripts
+node bin/ai-account-hub.js init --adopt
+bash scripts/install-ubuntu.sh --start
+systemctl --user is-active ai-account-hub.service
+node scripts/check-service.js --probe
+node bin/ai-account-hub.js token admin
+```
+
+기본 서비스 포트는 4766입니다. 변경할 때는 `AI_HUB_PORT=4770 bash scripts/install-ubuntu.sh --start`처럼 지정합니다. 직접 실행하는 `node bin/ai-account-hub.js serve`의 기본 포트는 두 OS 모두 4765입니다. 스크립트의 서비스는 4766을 명시적으로 사용합니다.
+
+Windows에서 SSH 터널을 열어 두면 [Ubuntu 관리 화면](http://127.0.0.1:4766/)과 `http://127.0.0.1:4766/mcp`로 연결할 수 있습니다. 호스트 헤더 검사를 위해 터널 양쪽 포트가 같아야 합니다. SSH 창을 닫으면 해당 터널만 닫힙니다.
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4766:127.0.0.1:4766 ubuntu-server
+```
+
+```bash
+systemctl --user status ai-account-hub.service --no-pager
+journalctl --user -u ai-account-hub.service --since today
+systemctl --user stop ai-account-hub.service
+systemctl --user start ai-account-hub.service
+```
+
+서비스 파일은 `~/.config/systemd/user/ai-account-hub.service`에 있습니다. 설치 과정은 자동 시작이나 lingering 설정을 바꾸지 않습니다. 부팅 후 자동 실행을 원할 때만 `systemctl --user enable ai-account-hub.service`를 사용합니다. SSH 로그아웃 후에도 서비스가 필요하면 `loginctl show-user "$(id -u)" -p Linger`로 확인합니다. `Linger=no`인 시스템은 관리자가 사용자 서비스의 로그아웃 후 실행을 허용해야 할 수 있습니다.
+
+업데이트할 때는 새 릴리스 폴더에 파일을 풀어 테스트한 뒤 그 폴더에서 설치 스크립트를 실행합니다. 서비스의 실제 경로는 `systemctl --user show ai-account-hub.service -p WorkingDirectory`로 확인합니다. 기존 관리 폴더를 유지하면 다시 로그인할 필요가 없습니다. 이전 코드로 복귀할 때는 같은 관리 데이터 형식을 지원하는 이전 폴더에서 설치 명령을 실행합니다.
+
+## 계정과 과금
+
+기본 로그인은 OS 사용자의 표준 경로만 가리킵니다. 이전 라우터, 별도 데스크톱 프로그램, 다른 앱의 계정 DB가 필요하지 않습니다. 전용 프로필은 각 공급자의 CLI가 로그인 파일을 직접 생성합니다. Claude, Antigravity 등 여러 CLI가 같은 OS 사용자 권한으로 실행되므로 이 구조는 적대적인 프로그램을 차단하는 샌드박스가 아닙니다.
+
+관리 화면에서 **계정 추가 → 서비스 → 새 로그인 전용 프로필**을 선택합니다. 추가 후 표시되는 명령을 해당 컴퓨터의 프로젝트 루트에서 실행해 브라우저 또는 기기 코드를 통한 로그인을 마칩니다. SSH 환경에서는 Codex의 기기 코드 로그인이 편리합니다.
+
+```bash
+node bin/ai-account-hub.js add codex codex-02 --priority 10
+node bin/ai-account-hub.js login codex-02 --device
+node bin/ai-account-hub.js enable-video codex-02
+node bin/ai-account-hub.js probe codex-02
+node bin/ai-account-hub.js limits codex-02
+node bin/ai-account-hub.js route codex analysis codex-02 codex-local
+```
+
+`enable-video`는 해당 프로필에 Video Understanding 플러그인이 없는 경우에만 필요합니다. `codex-local`은 `init --adopt`로 등록한 기본 계정입니다. 원하는 순서를 저장하면 첫 계정이 로그아웃 상태이거나, 한도가 확인되어 소진됐거나, 다른 미디어 작업을 처리 중일 때 다음 계정을 확인합니다. 특정 계정만 쓰려면 도구 입력의 `account`를 지정합니다. 기능별 순서를 지울 때는 계정 목록 없이 `route codex analysis`를 실행합니다.
+
+Codex 로그인 후보가 여러 개면 공식 app-server의 사용 한도를 조회하고 5분간 재사용합니다. 한도 조회 자체가 실패하면 로그인 확인을 기준으로 선택합니다. 다른 공급자는 사용 한도를 추정하지 않습니다. Grok과 Muse의 기본 상태 확인은 로컬 인증 파일 형식만 검사하므로 원격 로그인이 만료되었을 수 있습니다. 현 시점에 계정 전환은 제출 전의 장애, Images API의 명시적인 401·429 응답 또는 접근 권한이 없는 모델이라는 403·404 응답처럼 접수되지 않았음을 알 수 있는 경우로 제한합니다. 타임아웃, 불명확한 CLI 실패, 정책 거절 시 새로 제출하지 않습니다.
+
+### Images API와 Codex 로그인 순서
+
+```bash
+node bin/ai-account-hub.js add codex api-01 --key-ref HUB_KEY_OPENAI
+node bin/ai-account-hub.js route codex image api-01 codex-02 codex-local
+```
+
+허브에는 변수 이름만 등록합니다. 실제 키는 운영자가 해당 서버 프로세스에 주입합니다. Windows에서는 보안 저장소에서 변수를 읽어 오는 PowerShell 세션에서 서버를 시작합니다. Ubuntu 사용자 서비스는 선택적으로 `~/.local/state/ai-account-hub/service.env`를 읽습니다. 이 파일을 만드는 경우 사용자 전용 권한 `0600`으로 두고 `HUB_KEY_OPENAI`와 같은 이름의 값만 입력합니다. 서비스 환경을 바꾼 뒤 작업이 없을 때 재시작합니다. stdio를 쓰는 클라이언트에는 해당 변수도 별도로 전달해야 합니다. 다른 앱이 보관한 키는 자동으로 가져오지 않습니다.
+
+명시적인 순서가 없으면 우선순위가 가장 높은 호환 계정의 과금 방식 안에서만 선택합니다. 그 방식의 모든 계정이 꺼져 있어도 다른 과금 방식으로 자동 전환하지 않습니다. 로그인과 API를 함께 쓰려면 위와 같이 명시적으로 저장합니다. API 모델을 고정하거나 JPEG·WebP를 지정한 요청은 로그인 계정에서 수행할 수 없습니다.
+
+## 파일과 기록
+
+- 기본 폴더는 `~/.local/state/ai-account-hub`입니다. `exchange`에는 모델로 보낼 파일만 놓습니다. 계정이나 비밀 키 파일을 두지 마세요. 안에 넣은 원본은 자동 삭제되지 않습니다.
+- HTTP 클라이언트가 사용할 다른 작업 폴더는 서버 프로세스의 `AI_HUB_WORKSPACES`에 등록합니다. Windows에서는 세미콜론으로, Ubuntu에서는 콜론으로 구분합니다. stdio는 실행 디렉터리도 허용합니다.
+- MCP는 호스트에서 공급자 CLI를 실행합니다. 신뢰한 클라이언트에만 연결하세요. 공급자에게 전달한 이미지, 영상, 질문은 해당 서비스에서 처리합니다. 로컬 파일 제한은 도구 인수를 검증하며 공급자 CLI 자체의 운영체제 권한을 제한하지 않습니다.
+- `hub.sqlite`에는 계정 참조, 순서, 상태, 이미지 작업 요약과 영상 분석 답변 등이 저장됩니다. 활동 기록은 새 기록을 추가할 때 90일 이전 항목을 정리합니다. 이미지 원본은 `state/images`, 영상은 `state/media`, 실제 제출 기록은 `state/video-jobs`에서 확인할 수 있습니다. Codex 생성 원본과 Muse 세션 기록이 공급자 프로필에도 남을 수 있습니다.
+- 장기 실행 stdio와 HTTP MCP 서버는 라우터 관련 입력·응답 및 영상 파일을 기본 14일 후 정리합니다. `LLM_ROUTER_MCP_RETENTION_DAYS=0`으로 자동 정리를 끌 수 있습니다. 유료 영상 중복 방지 키는 유지합니다. 이미지 및 SQLite의 분석 답변은 이 정리 대상에 포함되지 않습니다. 중요한 산출물은 별도 보관하세요.
+- 작업 도중 연결이 끊어졌다면 [미디어 복구 방법](media.md)을 따릅니다. 강제 종료한 직후에는 임시 잠금이 풀릴 때까지 최대 약 2분이 걸릴 수 있습니다.

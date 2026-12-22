@@ -97,6 +97,7 @@ async function start() {
         if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error("Invalid port");
         const mcp = cmd === "serve" ? (await import("../src/hub/mcp.js")).httpHandler(h) : undefined;
         const server = await listen(h, port, { mcp });
+        const retention = mcp ? (await import("../src/server.js")).startRetention(h) : undefined;
         console.error(
           "AI Account Hub http://127.0.0.1:" + server.address().port + "  •  ai-account-hub token admin",
         );
@@ -105,6 +106,7 @@ async function start() {
           if (h.draining) return;
           h.draining = true;
           clearInterval(control);
+          clearInterval(retention);
           const closed = new Promise((resolve) => server.close(resolve));
           // A disconnected HTTP client can still have a paid job committing.
           await Promise.allSettled([...h.activeRequests]);

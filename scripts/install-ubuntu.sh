@@ -52,6 +52,7 @@ After=network.target
 
 [Service]
 Type=simple
+Environment=AI_HUB_SYSTEMD_SCOPE=1
 WorkingDirectory=$root
 Environment="AI_HUB_HOME=$home"
 Environment="PATH=$(dirname "$node_bin"):$HOME/.local/bin:$HOME/.grok/bin:$HOME/.npm-global/bin:/usr/local/bin:/usr/bin:/bin"

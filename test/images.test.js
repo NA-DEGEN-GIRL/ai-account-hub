@@ -241,3 +241,20 @@ test("status reconciles interrupted local publication without submitting again",
   assert.equal(next.recovered, true);
   assert.equal(next.sha256, r.sha256);
 });
+
+test("verified model-access refusal can fall through but an unspecified 403 cannot", async (t) => {
+  const h = await setup(t);
+  for (const [key, code, expected] of [
+    ["allow", "model_not_found", "completed"],
+    ["block", "unrecognized", "failed"],
+  ]) {
+    const result = await route(h, plan, () =>
+      generateImage({ ...options, idempotencyKey: key }, false, {
+        fetch: async () => Response.json({ error: { code } }, { status: 403 }),
+        run: expected === "completed" ? mockNative() : () => assert.fail("must not fall back"),
+      }),
+    );
+    assert.equal(result.status, expected);
+    assert.equal(result.accountId, expected === "completed" ? "sub" : "api");
+  }
+});

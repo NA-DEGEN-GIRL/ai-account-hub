@@ -151,7 +151,19 @@ export function normalizeDimension(value, fallback) {
 }
 
 export async function runTmux(args, options = {}) {
-  return await runCommand("tmux", [...tmuxGlobalArgs(), ...args], options);
+  const tmuxArgs = [...tmuxGlobalArgs(), ...args];
+  const account = current()?.account;
+  if (args[0] === "new-session" && account && process.platform === "linux" && process.env.AI_HUB_SYSTEMD_SCOPE === "1") {
+    // A long-lived tmux server must not belong to the HTTP service's cgroup.
+    // The scope launcher needs the user bus, isolated CLI profiles do not.
+    const runtime = process.env.XDG_RUNTIME_DIR || "/run/user/" + process.getuid();
+    const bus = process.env.DBUS_SESSION_BUS_ADDRESS || "unix:path=" + runtime + "/bus";
+    const clean = account.mode === "system" ? [] : ["/usr/bin/env", "-u", "DBUS_SESSION_BUS_ADDRESS", "-u", "XDG_RUNTIME_DIR"];
+    return await runCommand("/usr/bin/systemd-run",
+      ["--user", "--scope", "--quiet", "--collect", "--", ...clean, "tmux", ...tmuxArgs],
+      { ...options, env: { ...options.env, XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: bus } });
+  }
+  return await runCommand("tmux", tmuxArgs, options);
 }
 
 export async function tmuxVersion() {

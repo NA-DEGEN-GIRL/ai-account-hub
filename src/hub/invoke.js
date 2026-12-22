@@ -11,7 +11,10 @@ export async function invoke(hub, name, args) {
   try {
     await client.connect(clientSide);
     const r = await client.callTool({ name, arguments: args }, undefined, {
-      timeout: Math.min(2147483647, Math.max(1800000, (args.timeoutMs || 0) + 90000)),
+      timeout: Math.min(
+        2147483647,
+        Math.max(1800000, Math.max(args.timeoutMs || 0, args.maxWaitMs || 0) + 90000),
+      ),
     });
     let body;
     try {

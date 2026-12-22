@@ -55,7 +55,8 @@ export function replayJob(hub, kind, key, hash, options = {}) {
   const row = hub.db.prepare("SELECT * FROM job WHERE claim=?").get(claimKey(kind, key));
   if (!row) return null;
   if (row.fingerprint !== hash) throw Error("This idempotency key belongs to different inputs");
-  if (row.state === "rejected" || (kind === "analysis" && row.state === "failed" && options.retryFailed))
+  if (row.state === "rejected") return null;
+  if (kind === "analysis" && options.retryFailed && ["failed", "unknown"].includes(describe(row).status))
     return null;
   if (options.account && options.account !== row.accountId)
     throw Error("Existing job belongs to a different account");
@@ -72,8 +73,19 @@ export async function performJob(kind, key, hash, timeoutMs, execute, options = 
     const replay = replayJob(hub, kind, key, hash, options);
     if (replay) return replay;
     const claim = key ? claimKey(kind, key) : null;
-    if (claim)
-      db.prepare("UPDATE job SET claim=NULL WHERE claim=? AND state IN ('rejected','failed')").run(claim);
+    if (claim) {
+      // replayJob was checked while holding this same write transaction.
+      // A dead analysis owner cannot finish and block an explicit retry.
+      if (kind === "analysis" && options.retryFailed) {
+        db.prepare("UPDATE job SET state='unknown',finished=? WHERE claim=? AND state='running'").run(
+          Date.now(),
+          claim,
+        );
+      }
+      db.prepare(
+        "UPDATE job SET claim=NULL WHERE claim=? AND (state='rejected' OR (kind='analysis' AND state IN ('failed','unknown')))",
+      ).run(claim);
+    }
     db.prepare(
       "INSERT INTO job(nonce,kind,claim,fingerprint,accountId,state,owner,started,deadline) VALUES(?,?,?,?,?,'running',?,?,?)",
     ).run(nonce, kind, claim, hash, account.id, process.pid, Date.now(), Date.now() + timeoutMs + 120000);

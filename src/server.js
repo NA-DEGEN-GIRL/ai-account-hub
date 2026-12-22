@@ -182,16 +182,14 @@ export function createServer(hub, { http = false } = {}) {
         inputSchema: {},
       },
       () => ({
-        accounts: hub
-          .list()
-          .map(({ id, provider, enabled, priority, status, mode }) => ({
-            id,
-            provider,
-            enabled,
-            priority,
-            status,
-            mode,
-          })),
+        accounts: hub.list().map(({ id, provider, enabled, priority, status, mode }) => ({
+          id,
+          provider,
+          enabled,
+          priority,
+          status,
+          mode,
+        })),
         routes: hub.routes(),
       }),
     );
@@ -611,12 +609,14 @@ export function createServer(hub, { http = false } = {}) {
   return server;
 }
 
-export async function main(hub) {
-  const server = createServer(hub);
-  // Old prompts, answers, and media go after the retention period.
+export function startRetention(hub) {
   const prune = () => pruneState(hub?.state).catch(() => {});
   prune();
-  setInterval(prune, 60 * 60 * 1000).unref();
+  return setInterval(prune, 60 * 60 * 1000).unref();
+}
+export async function main(hub) {
+  const server = createServer(hub);
+  startRetention(hub);
 
   await server.connect(new StdioServerTransport());
 

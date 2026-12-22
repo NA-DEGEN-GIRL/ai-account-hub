@@ -98,6 +98,15 @@ test("Codex-only launch, durable replay and failure on unsupported tools", async
     const retried = await analyze({ ...opts, idempotencyKey: "no-tool", retryFailed: true }, run);
     assert.equal(retried.status, "completed");
     assert.notEqual(retried.nonce, noTool.nonce);
+    h.db.prepare("UPDATE job SET state='running',deadline=0,result=NULL WHERE nonce=?").run(retried.nonce);
+    assert.equal(
+      (await analyze({ ...opts, idempotencyKey: "no-tool" }, () => assert.fail())).status,
+      "unknown",
+    );
+    const resumed = await analyze({ ...opts, idempotencyKey: "no-tool", retryFailed: true }, run);
+    assert.equal(resumed.status, "completed");
+    assert.notEqual(resumed.nonce, retried.nonce);
+    assert.equal(lookupJob(h, "analysis", { nonce: retried.nonce }).status, "unknown");
   });
   const other = h.add({ id: "other", provider: "muse" });
   await withAccount(h, other, () => assert.rejects(analyze(opts, run), /Only Codex/));

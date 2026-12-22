@@ -38,6 +38,8 @@ const states = {
   skipped: "건너뜀",
 };
 let generation = 0;
+const routeDrafts = new Map();
+const currentRoute = () => $("service").value + "/" + $("purpose").value;
 let view,
   filter = "all",
   order = [],
@@ -72,6 +74,7 @@ function notice(message) {
 }
 function lock() {
   generation++;
+  routeDrafts.clear();
   sessionStorage.removeItem("hub");
   token = "";
   view = null;
@@ -233,7 +236,11 @@ function setPurpose() {
 function loadOrder() {
   const p = $("service").value,
     t = $("purpose").value;
-  order = [...(view?.routes.find((r) => r.provider === p && r.purpose === t)?.order || [])];
+  order = [
+    ...(routeDrafts.get(currentRoute()) ??
+      view?.routes.find((r) => r.provider === p && r.purpose === t)?.order ??
+      []),
+  ];
   renderOrder();
 }
 function renderOrder() {
@@ -243,6 +250,7 @@ function renderOrder() {
     (a) => a.provider === p && !(t === "analysis" && a.mode === "key"),
   );
   const choices = [...order, ...list.filter((a) => !order.includes(a.id)).map((a) => a.id)];
+  $("save").textContent = routeDrafts.has(currentRoute()) ? "변경한 순서 저장" : "순서 저장";
   const target = $("order");
   target.replaceChildren();
   for (const id of choices) {
@@ -263,6 +271,7 @@ function renderOrder() {
         const j = i + delta;
         const b = button(icon, () => {
           [order[i], order[j]] = [order[j], order[i]];
+          routeDrafts.set(currentRoute(), [...order]);
           renderOrder();
         });
         b.disabled = j < 0 || j >= order.length;
@@ -274,6 +283,7 @@ function renderOrder() {
       button(i < 0 ? "추가" : "제외", () => {
         if (i < 0) order.push(id);
         else order.splice(i, 1);
+        routeDrafts.set(currentRoute(), [...order]);
         renderOrder();
       }),
     );
@@ -291,7 +301,17 @@ $("service").onchange = setPurpose;
 $("purpose").onchange = loadOrder;
 $("save").onclick = async () => {
   try {
-    await request("/api/routes", { provider: $("service").value, purpose: $("purpose").value, order });
+    const routeKey = currentRoute(),
+      draft = routeDrafts.get(routeKey),
+      epoch = generation;
+    await request("/api/routes", {
+      provider: $("service").value,
+      purpose: $("purpose").value,
+      order: [...order],
+    });
+    if (epoch !== generation) return;
+    if (routeDrafts.get(routeKey) === draft) routeDrafts.delete(routeKey);
+    loadOrder();
     notice("호출 순서를 저장했습니다.");
   } catch (e) {
     notice(e.message);

@@ -496,9 +496,43 @@ code {
     gap: 12px;
     flex-wrap: wrap;
   }
-  .identity + .identity {
+  .account {
+    display: grid;
+    grid-template-columns: 38px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "mark name toggle"
+      "status status status"
+      "priority priority check";
+    row-gap: 12px;
+  }
+  .account .mark {
+    grid-area: mark;
+  }
+  .account .mark + .identity {
+    grid-area: name;
+  }
+  .account .switch {
+    grid-area: toggle;
+    justify-self: end;
+  }
+  .account .identity + .identity {
+    grid-area: status;
+    display: flex;
+    align-items: center;
+    gap: 6px 10px;
+    flex-wrap: wrap;
     width: auto;
-    max-width: 43%;
+  }
+  .account .small {
+    grid-area: check;
+    justify-self: end;
+  }
+  .account .priority {
+    grid-area: priority;
+  }
+  .account code {
+    min-width: 0;
+    max-width: 100%;
   }
   .identity span {
     font-size: 11px;

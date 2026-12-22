@@ -132,7 +132,7 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
           check === probe
             ? probeUnderLock(hub, candidate, purpose, signal, !account && candidates.length > 1)
             : check(hub, candidate, purpose, signal),
-        wait,
+        90000,
       );
     } catch (e) {
       if (!(e instanceof BusyError)) throw e;
