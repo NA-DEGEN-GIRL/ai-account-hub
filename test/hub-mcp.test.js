@@ -52,6 +52,40 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
     assert.match(out.content[0].text, /disabled|fixed state/);
   }
 });
+test("the UI and MCP refuse cross-origin browser preflights and writes, even with valid keys", async (t) => {
+  const h = await setup(t);
+  const server = await listen(h, 0, { mcp: httpHandler(h) });
+  t.after(() => server.close());
+  const base = "http://127.0.0.1:" + server.address().port;
+  const origin = "https://other.example";
+  for (const [route, name] of [
+    ["/api/accounts", "admin"],
+    ["/mcp", "mcp"],
+  ]) {
+    const preflight = await fetch(base + route, {
+      method: "OPTIONS",
+      headers: {
+        origin,
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "x-ai-hub, content-type, authorization",
+      },
+    });
+    assert.equal(preflight.status, 403);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+    assert.equal(preflight.headers.get("access-control-allow-headers"), null);
+    const post = await fetch(base + route, {
+      method: "POST",
+      headers: {
+        origin,
+        authorization: "Bearer " + serviceToken(h, name),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ provider: "codex", id: "blocked" }),
+    });
+    assert.equal(post.status, 403);
+  }
+  assert.deepEqual(h.list(), []);
+});
 test("authenticated stateless MCP works through the SDK and cannot use admin credentials", async (t) => {
   const h = await setup(t);
   const server = await listen(h, 0, { mcp: httpHandler(h) });
@@ -68,6 +102,12 @@ test("authenticated stateless MCP works through the SDK and cannot use admin cre
     const response = await fetch(url, { method: "POST", headers, body: "{}" });
     assert.equal(response.status, 401);
   }
+  const wrongType = await fetch(url, {
+    method: "POST",
+    headers: { authorization: "Bearer " + serviceToken(h, "mcp"), "content-type": "application/jsonp" },
+    body: "{}",
+  });
+  assert.equal(wrongType.status, 415);
   const c = new Client({ name: "web-test", version: "1" });
   await c.connect(
     new StreamableHTTPClientTransport(url, {

@@ -18,6 +18,8 @@ v0.5.1부터 Windows와 Ubuntu 모두 관리 화면을 열면 별도의 로그�
 - HTTP MCP의 `/mcp`에는 `node bin/ai-account-hub.js token mcp`로 얻은 별도 Bearer 키가 필요합니다. 이 키로 유료 도구를 실행할 수 있으므로 대화, 저장소, URL 또는 명령줄 인수에 넣지 마세요.
 - 같은 컴퓨터의 stdio MCP는 기존처럼 별도 키 없이 실행합니다.
 
+브라우저 동작을 자동 검사하려면 개발 의존성을 설치한 프로젝트에서 `AI_HUB_TEST_CHROME` 환경 변수를 Chrome 실행 파일의 전체 경로로 지정하고 `node --test test/dashboard.test.js`를 실행합니다. 이 검사는 임시 폴더에서 별도의 허브를 실행하고 새 계정과 호출 순서를 저장한 뒤 새로고침합니다. 운영 계정이나 유료 도구를 사용하지 않습니다.
+
 ## Windows
 
 프로젝트 루트의 PowerShell 7(`pwsh`)에서 실행합니다. 스크립트 실행이 제한된 환경에서는 아래의 Node.js 명령을 직접 사용해도 됩니다. 새 설치에만 `Install`이 필요합니다. 이 명령은 잠금 파일의 의존성을 설치하고 기본 CLI 로그인 경로 5개를 등록합니다.

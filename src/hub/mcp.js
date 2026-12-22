@@ -8,7 +8,7 @@ export function httpHandler(hub) {
       res.end();
       return;
     }
-    if (!req.headers["content-type"]?.toLowerCase().startsWith("application/json")) {
+    if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
       res.writeHead(415);
       res.end();
       return;

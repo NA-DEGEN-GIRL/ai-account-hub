@@ -41,6 +41,9 @@ assert.equal(await local("/api/summary", mcp), 401);
 assert.equal(await local("/mcp", {}, {}), 401);
 assert.equal(await local("/mcp", ui, {}), 401);
 assert.equal(await local("/api/summary", ui), 200);
+// Exercise the browser write guards without modifying an account.
+assert.equal(await local("/api/check-only", ui, {}), 404);
+assert.equal(await local("/api/check-only", { "x-ai-hub": "local-ui" }, {}), 403);
 assert.equal(await local("/api/summary", { ...ui, origin: "https://example.org" }), 403);
 assert.equal(await local("/api/summary", { ...ui, ...mcp }), 401);
 const client = new Client({ name: "account-hub-install-check", version: "1" });

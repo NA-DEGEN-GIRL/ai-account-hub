@@ -47,7 +47,8 @@ function reply(res, code, data) {
   res.end(JSON.stringify(data));
 }
 async function body(req) {
-  if (req.headers["content-type"]?.split(";")[0] !== "application/json") throw Error("JSON required");
+  if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+    throw Error("JSON required");
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {

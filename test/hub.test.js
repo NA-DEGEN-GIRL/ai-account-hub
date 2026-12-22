@@ -142,6 +142,7 @@ test("the local dashboard opens directly and exposes neither service secret", as
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("set-cookie"), null);
     assert.equal(response.headers.get("cross-origin-resource-policy"), "same-origin");
+    assert.match(response.headers.get("content-security-policy"), /frame-ancestors 'none'/);
     assert.equal(response.headers.get("access-control-allow-origin"), null);
     const text = await response.text();
     for (const token of secrets) assert.ok(!text.includes(token));
@@ -159,16 +160,18 @@ test("the local dashboard opens directly and exposes neither service secret", as
 test("local UI checks the exact Host, Origin, fetch metadata and explicit credentials", async (t) => {
   const { h, port, url } = await dashboard(t);
   // Unlike fetch, node:http preserves a deliberately mismatched Host header.
-  const status = (headers) =>
+  const status = (headers, route = "/api/summary") =>
     new Promise((resolve, reject) => {
       http
-        .get(url + "/api/summary", { headers }, (res) => {
+        .get(url + route, { headers }, (res) => {
           res.resume();
           resolve(res.statusCode);
         })
         .on("error", reject);
     });
   const ui = { "X-AI-Hub": "local-ui" };
+  for (const route of ["/", "/app.js", "/style.css"])
+    assert.equal(await status({ host: "other.example:" + port }, route), 403);
   assert.equal(await status({}), 401);
   assert.equal(await status({ "X-AI-Hub": "wrong" }), 401);
   assert.equal(await status({ ...ui, origin: url, "Sec-Fetch-Site": "same-origin" }), 200);
@@ -213,12 +216,29 @@ test("local UI writes require the UI header, exact Origin and JSON", async (t) =
   assert.deepEqual(h.list(), []);
   assert.equal(await add(sameOrigin), 200);
   assert.equal(h.get("preview").provider, "muse");
+  const change = async (route, data) => {
+    const res = await fetch(url + route, {
+      method: "POST",
+      headers: sameOrigin,
+      body: JSON.stringify(data),
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const updated = await change("/api/update", { id: "preview", patch: { priority: 7 } });
+  assert.equal(updated.accounts[0].priority, 7);
+  const route = { provider: "muse", purpose: "video", order: ["preview"] };
+  const saved = await change("/api/routes", route);
+  assert.deepEqual(saved.routes, [route]);
   assert.equal(fs.existsSync(path.join(h.home, "admin.secret")), false);
 });
 
 test("the existing admin bearer still works independently of the local UI", async (t) => {
   const { h, url } = await dashboard(t);
-  const headers = { "content-type": "application/json", authorization: "Bearer " + serviceToken(h) };
+  const headers = {
+    "content-type": "Application/JSON ; charset=utf-8",
+    authorization: "Bearer " + serviceToken(h),
+  };
   const add = { method: "POST", headers, body: JSON.stringify({ provider: "muse", id: "preview" }) };
   assert.equal((await fetch(url + "/api/summary")).status, 401);
   assert.equal(
