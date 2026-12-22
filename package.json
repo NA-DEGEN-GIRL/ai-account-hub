@@ -1,23 +1,26 @@
 {
-  "name": "llm-router-mcp",
-  "version": "0.4.0",
-  "description": "Local MCP server for Codex, Claude, Grok, Antigravity and Muse Code with tmux sessions, one-shot calls and Grok Imagine and Muse video generation.",
+  "name": "ai-account-hub",
+  "version": "0.1.0",
+  "description": "Local multi-account router, media tools and MCP service for Windows and Ubuntu",
   "type": "module",
   "bin": {
+    "ai-account-hub": "./bin/ai-account-hub.js",
     "llm-router-mcp": "./bin/llm-router-mcp.js"
   },
   "scripts": {
-    "start": "node ./bin/llm-router-mcp.js",
-    "test": "node --test test/*.test.js",
-    "test:real": "node ./scripts/e2e-real.js"
+    "start": "node ./bin/ai-account-hub.js web",
+    "test": "node --test --test-concurrency=2 test/*.test.js",
+    "test:real": "node ./scripts/e2e-real.js",
+    "hub": "node ./bin/ai-account-hub.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.21.1",
     "image-size": "2.1.0",
     "zod": "^3.25.76"
   },
-  "devDependencies": {}
+  "devDependencies": {},
+  "private": true
 }

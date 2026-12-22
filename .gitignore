@@ -21,3 +21,11 @@ responses/
 media/
 workdirs/
 .antigravitycli/
+
+*.sqlite*
+profiles/
+*.secret
+.hub/
+coverage/
+playwright-report/
+test-results/

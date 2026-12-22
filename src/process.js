@@ -1,3 +1,4 @@
+import { current } from "./hub/context.js";
 import { spawn, spawnSync } from "node:child_process";
 import fsSync from "node:fs";
 import os from "node:os";
@@ -184,7 +185,7 @@ function envValue(env, name) {
 export function childEnv(extra = {}) {
   const scrub = process.env.LLM_ROUTER_MCP_SCRUB_ENV !== "0";
   const env = {};
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(current()?.env ?? process.env)) {
     if (value === undefined || (scrub && HOST_SESSION_ENV.has(key.toUpperCase()))) {
       continue;
     }
@@ -272,7 +273,7 @@ function isRunnableFile(filePath) {
   }
 }
 
-function resolveSpawn(command, args, env) {
+export function resolveSpawn(command, args, env) {
   if (!IS_WINDOWS) {
     return { command, args, verbatim: false, via: "direct" };
   }
