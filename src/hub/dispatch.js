@@ -81,6 +81,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
             ...extra,
             signal: undefined,
             sendNotification: async (msg) => {
+              if (hub.draining) return;
               try {
                 await extra.sendNotification(msg);
               } catch {}

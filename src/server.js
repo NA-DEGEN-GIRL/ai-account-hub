@@ -618,8 +618,6 @@ export async function main(hub) {
   const server = createServer(hub);
   startRetention(hub);
 
-  await server.connect(new StdioServerTransport());
-
   // Stop waiting and probing on disconnect. Once a paid execution has entered
   // its handler, preserve the result even if its caller has gone away.
   let closing = false;
@@ -643,11 +641,15 @@ export async function main(hub) {
     }
     process.exit(0);
   };
+  // A dead client may close the read side first. The SDK writes to stdout
+  // directly, so EPIPE is a stream error outside the notification promise.
+  process.stdout.on("error", shutdown);
   process.stdin.on("end", shutdown);
   process.stdin.on("close", shutdown);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, shutdown);
   }
+  await server.connect(new StdioServerTransport());
 }
 
 function tool(handler, hub, name) {
@@ -656,7 +658,9 @@ function tool(handler, hub, name) {
       hub && ["image_generate", "image_edit", "video_understand"].includes(name)
         ? progressSender(extra)
         : null;
-    const ping = () => report({ message: "Processing " + name + "…" }).catch(() => {});
+    const ping = () => {
+      if (!hub.draining) report({ message: "Processing " + name + "…" }).catch(() => {});
+    };
     const heartbeat = report ? setInterval(ping, 15000).unref() : null;
     if (report) ping();
     try {
