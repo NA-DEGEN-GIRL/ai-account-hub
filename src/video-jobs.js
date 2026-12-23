@@ -1,6 +1,8 @@
 import { current, withAccount } from "./hub/context.js";
 import { withStableLogin } from "./hub/locks.js";
 import { captureMuseSubmission } from "./muse-receipt.js";
+import { readGrokNativeReceipt } from "./grok-native-receipt.js";
+import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { constants, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -67,6 +69,22 @@ function automaticPath(stateDir, fingerprint) {
   return path.join(stateDir, "video-jobs", fingerprint + ".auto.key");
 }
 function videoFingerprint(provider, settings, hashes, options) {
+  if (options.autoVideoIdentity) {
+    // Grok stages the closing still before its timed frames. Muse stages
+    // it last. Compare the same image roles, not the CLI staging order.
+    const { last, times } = options.autoVideoIdentity;
+    if (provider === "grok" && last && times.length) {
+      hashes = [...hashes];
+      hashes.push(...hashes.splice(hashes.length - times.length - 1, 1));
+    }
+    return digest(
+      JSON.stringify({
+        provider: "auto",
+        settings: options.autoVideoIdentity,
+        hashes,
+      }),
+    );
+  }
   // A saved default affects this launch only. Changing the dashboard must
   // never turn a retry into another render or hide an existing paid job.
   if (options.videoIdentity) settings = { ...settings, ...options.videoIdentity };
@@ -75,13 +93,17 @@ function videoFingerprint(provider, settings, hashes, options) {
 export async function automaticVideo(stateDir, provider, { settings, references }, options) {
   const { hashes } = await stageReferences(references, null, options.signal, {
     hashOnly: true,
-    ...(provider === "grok" ? { minSide: 1 } : {}),
+    ...(provider === "grok" && !options.autoVideoIdentity ? { minSide: 1 } : {}),
   });
   const fingerprint = videoFingerprint(provider, settings, hashes, options);
   const { pointer } = await latestSlot(automaticPath(stateDir, fingerprint));
   if (!pointer) return { fingerprint };
   if (pointer.fingerprint !== fingerprint) throw new LlmRouterError("Invalid automatic video reservation");
-  const prior = await videoStatus({ stateDir, nonce: pointer.nonce, account: options.account });
+  const prior = await videoStatus({
+    stateDir,
+    nonce: pointer.nonce,
+    account: options.account,
+  });
   return { fingerprint, prior };
 }
 async function reserveVideo(key, stateDir, nonce, fingerprint, signal) {
@@ -132,7 +154,7 @@ export async function beginVideo(options, provider, settings, references, sessio
   if (options.replayOnly) {
     const { hashes } = await stageReferences(references, null, options.signal, {
       hashOnly: true,
-      ...(provider === "grok" ? { minSide: 1 } : {}),
+      ...(provider !== "muse" && !options.autoVideoIdentity ? { minSide: 1 } : {}),
     });
     const previous =
       typeof options.replayOnly === "object" ? options.replayOnly : key && (await latestSlot(key)).pointer;
@@ -142,7 +164,11 @@ export async function beginVideo(options, provider, settings, references, sessio
       });
     return {
       reused: {
-        ...(await videoStatus({ stateDir, nonce: previous.nonce, account: options.account })),
+        ...(await videoStatus({
+          stateDir,
+          nonce: previous.nonce,
+          account: options.account,
+        })),
         reused: true,
       },
     };
@@ -152,7 +178,7 @@ export async function beginVideo(options, provider, settings, references, sessio
     references,
     cwd,
     options.signal,
-    provider === "grok" ? { minSide: 1 } : {},
+    provider !== "muse" && !options.autoVideoIdentity ? { minSide: 1 } : {},
   );
   if (provider === "muse" && options.previous_video?.path) {
     const previous = path.join(cwd, "previous.mp4");
@@ -172,6 +198,8 @@ export async function beginVideo(options, provider, settings, references, sessio
   const record = {
     mode: "video",
     provider,
+    ...(options.autoVideoIdentity ? { requestedProvider: "auto" } : {}),
+    ...(options.fallbackReason ? { fallbackReason: options.fallbackReason } : {}),
     nonce,
     accountId: current()?.account?.id,
     sessionId,
@@ -184,7 +212,13 @@ export async function beginVideo(options, provider, settings, references, sessio
     fingerprint,
     pid: process.pid,
     ...(provider === "muse"
-      ? { expected: { previousPath: !!settings.previousDigest, previousId: settings.previousId }, filenames }
+      ? {
+          expected: {
+            previousPath: !!settings.previousDigest,
+            previousId: settings.previousId,
+          },
+          filenames,
+        }
       : {}),
     ...(provider === "muse"
       ? {
@@ -216,7 +250,11 @@ export async function beginVideo(options, provider, settings, references, sessio
       if (previous)
         return {
           reused: {
-            ...(await videoStatus({ stateDir, nonce: previous.nonce, account: options.account })),
+            ...(await videoStatus({
+              stateDir,
+              nonce: previous.nonce,
+              account: options.account,
+            })),
             reused: true,
           },
         };
@@ -233,9 +271,24 @@ export async function beginVideo(options, provider, settings, references, sessio
   }
 }
 
-// Checkpoint the small, matched tool receipt before the CLI exits. The
-// readline callback is synchronous. Never save the full event or user prompt.
-export function noteGrokCompletion({ record, filename }, media, videoTool) {
+function frameDigest(args, checkAspect) {
+  return digest(
+    JSON.stringify([
+      args.prompt,
+      args.duration,
+      checkAspect ? args.aspect_ratio : null,
+      args.resolution,
+      args.image_path,
+      args.last_frame_path,
+      args.reference_image_paths ?? [],
+      (args.keyframes ?? []).map((frame) => [frame.image_path, frame.timestamp_s]),
+    ]),
+  );
+}
+
+// Checkpoint even a projected stream receipt before the CLI exits. Never
+// put unverified media in the trusted media field or write the raw prompt.
+export function noteGrokCompletion({ record, filename }, media, videoTool, projection) {
   if (
     typeof media.path !== "string" ||
     !path.isAbsolute(media.path) ||
@@ -244,14 +297,33 @@ export function noteGrokCompletion({ record, filename }, media, videoTool) {
   ) {
     throw new LlmRouterError("Grok returned no local MP4 asset");
   }
-  record.media = { path: media.path, filename: media.filename };
+  const asset = { path: media.path, filename: media.filename };
+  if (projection) {
+    const checkAspect = projection.aspect_ratio != null;
+    record.pendingGrok = {
+      asset,
+      checkAspect,
+      digest: frameDigest(projection, checkAspect),
+    };
+  } else {
+    record.media = asset;
+    delete record.pendingGrok;
+  }
   record.jobCompleted = true;
   record.videoTool = videoTool;
   const tmp = filename + "." + makeNonce() + ".tmp";
   try {
     // stdout can deliver the final line after a timeout rejected the run.
     // Keep this proof independent from any in-flight terminal journal write.
-    const proof = { sessionId: record.sessionId, media: record.media, videoTool, jobCompleted: true };
+    const proof = {
+      sessionId: record.sessionId,
+      accountId: record.accountId,
+      media: record.media,
+      pendingGrok: record.pendingGrok,
+      grokReceipt: record.grokReceipt,
+      videoTool,
+      jobCompleted: true,
+    };
     writeFileSync(tmp, JSON.stringify(proof), { flag: "wx", mode: 0o600 });
     renameSync(tmp, filename + ".receipt");
   } finally {
@@ -261,6 +333,29 @@ export function noteGrokCompletion({ record, filename }, media, videoTool) {
       /* already renamed */
     }
   }
+}
+
+// Recheck after the writer exits or on a later status lookup. The receipt
+// must identify the same account, session, asset and complete frame plan.
+export function verifyGrokCheckpoint(job, readReceipt = readGrokNativeReceipt) {
+  const { record } = job;
+  const pending = record.pendingGrok;
+  if (!pending || record.videoTool !== "image_to_video" || record.media) return false;
+  const ctx = current();
+  if (record.accountId && (ctx?.account?.id !== record.accountId || ctx.account.provider !== "grok"))
+    return false;
+  if (record.accountId && ctx.account.mode !== "system" && !ctx.env?.GROK_HOME) return false;
+  const grokHome =
+    ctx?.env?.GROK_HOME || (!record.accountId && process.env.GROK_HOME) || path.join(homedir(), ".grok");
+  const actual = readReceipt({
+    grokHome,
+    sessionId: record.sessionId,
+    media: pending.asset,
+  });
+  if (!actual || frameDigest(actual, pending.checkAspect) !== pending.digest) return false;
+  record.grokReceipt = { source: "grok.session", changedSettings: [] };
+  noteGrokCompletion(job, pending.asset, record.videoTool);
+  return true;
 }
 
 function hasSubmissionEvidence(record) {
@@ -283,7 +378,11 @@ async function mergeReceipt(filename, record) {
   if (record.provider !== "grok" || (record.media && record.jobCompleted && record.videoTool)) return;
   const receipt = await load();
   if (receipt?.sessionId && receipt.sessionId === record.sessionId && receipt.jobCompleted === true) {
+    if (receipt.pendingGrok && receipt.accountId !== record.accountId) return;
+    if (receipt.pendingGrok && !record.media) record.pendingGrok = receipt.pendingGrok;
     record.media ??= receipt.media;
+    if (record.media) delete record.pendingGrok;
+    if (receipt.grokReceipt) record.grokReceipt = receipt.grokReceipt;
     record.jobCompleted = true;
     record.videoTool ??= receipt.videoTool;
   }
@@ -321,9 +420,19 @@ async function recoverFile(record) {
 function describe(record) {
   return {
     ...summary(record),
+    ...(record.requestedProvider === "auto"
+      ? { requestedProvider: "auto", fallbackUsed: record.provider === "grok" }
+      : {}),
+    ...(record.fallbackReason ? { fallbackReason: record.fallbackReason } : {}),
     success: record.status === "completed",
     retryable: record.status === "failed_not_submitted",
     ...(record.submission ? { submission: record.submission } : {}),
+    ...(record.grokReceipt ? { grokReceipt: record.grokReceipt } : {}),
+    ...(record.grokReceipt?.changedSettings?.length
+      ? {
+          warning: "Grok changed requested settings: " + record.grokReceipt.changedSettings.join(", "),
+        }
+      : {}),
     ...(record.bytes ? { bytes: record.bytes } : {}),
     ...(record.videoTool ? { videoTool: record.videoTool } : {}),
     ...(record.jobCompleted ? { jobCompleted: true } : {}),
@@ -337,7 +446,9 @@ export async function videoStatus(options = {}, recoverSubmission = captureMuseS
   const stateDir = path.resolve(options.stateDir || defaultStateDir());
   const nonce = options.nonce ?? (await videoReservation(stateDir, options.idempotencyKey))?.nonce;
   if (!nonce)
-    throw new LlmRouterError("No video job for this key in this stateDir", { code: "VIDEO_NOT_FOUND" });
+    throw new LlmRouterError("No video job for this key in this stateDir", {
+      code: "VIDEO_NOT_FOUND",
+    });
   const filename = jobPath(stateDir, nonce);
   const record = await readJson(filename);
   if (
@@ -346,7 +457,10 @@ export async function videoStatus(options = {}, recoverSubmission = captureMuseS
     typeof record.cwd !== "string" ||
     path.relative(record.cwd, path.join(stateDir, "media", nonce)) !== ""
   ) {
-    throw new LlmRouterError("No video job record in this stateDir", { code: "VIDEO_NOT_FOUND", nonce });
+    throw new LlmRouterError("No video job record in this stateDir", {
+      code: "VIDEO_NOT_FOUND",
+      nonce,
+    });
   }
   const hub = current()?.hub;
   if (hub?.db && record.accountId) {
@@ -367,10 +481,24 @@ async function resolveVideoStatus(record, filename, options, recoverSubmission) 
     throw new LlmRouterError("Existing video job belongs to a different account", {
       code: "ACCOUNT_MISMATCH",
     });
+  const before = JSON.stringify(record);
   await mergeReceipt(filename, record);
   if (record.status === "failed_not_submitted" && hasSubmissionEvidence(record)) record.status = "unknown";
   const status = liveStatus(record);
   if (status === "running" || status === "failed_not_submitted") return describe(record);
+  if (record.provider === "grok" && record.pendingGrok && !record.media) {
+    const hub = current()?.hub;
+    const recover = () => verifyGrokCheckpoint({ record, filename });
+    try {
+      if (!record.accountId && !hub) recover();
+      if (record.accountId && hub) {
+        const account = hub.get(record.accountId);
+        if (account.provider === "grok") await withAccount(hub, account, recover, { localOnly: true });
+      }
+    } catch {
+      // Leave the untrusted checkpoint available for a future lookup.
+    }
+  }
   const file = await recoverFile(record).catch(() => null);
   if (
     record.provider === "muse" &&
@@ -380,7 +508,12 @@ async function resolveVideoStatus(record, filename, options, recoverSubmission) 
   ) {
     const hub = current()?.hub;
     const recover = () =>
-      recoverSubmission({ record, filename, filenames: record.filenames || [], expected: record.expected });
+      recoverSubmission({
+        record,
+        filename,
+        filenames: record.filenames || [],
+        expected: record.expected,
+      });
     try {
       if (!hub && !record.accountId) await recover();
       if (hub && record.accountId) {
@@ -391,6 +524,14 @@ async function resolveVideoStatus(record, filename, options, recoverSubmission) 
       /* A local export cannot prevent recovery of an otherwise valid file. */
     }
   }
+  // Persist late evidence for terminal jobs only. Never overwrite a live
+  // writer's running journal, even when its deadline just elapsed.
+  if (
+    record.status !== "running" &&
+    JSON.stringify(record) !== before &&
+    (!file || record.status === "completed")
+  )
+    await writeJson(filename, record);
   if (file) {
     if (record.status === "completed") return describe({ ...record, ...file });
     const updated = {
@@ -404,7 +545,12 @@ async function resolveVideoStatus(record, filename, options, recoverSubmission) 
     return describe(updated);
   }
   return {
-    ...describe({ ...record, status: "unknown", videoPath: undefined, bytes: undefined }),
+    ...describe({
+      ...record,
+      status: "unknown",
+      videoPath: undefined,
+      bytes: undefined,
+    }),
     warning: "No verified local MP4. Check the provider before requesting a different key.",
   };
 }

@@ -135,6 +135,7 @@ export async function generateMuseVideo(options = {}, ask = headlessAsk) {
         ]
       : [];
     const markdown = [
+      "Execute the native muse.video_generation tool now, with operation generate. Do not announce plans or emit a progress message before calling the tool.",
       `Generate exactly one ${durationSeconds}-second ${aspectRatio} single-shot clip using the native Muse Video 2 tool.`,
       ...imageInstructions,
       "Preserve every frame role, timing, timestamp, opening instruction and ending instruction verbatim. Do not omit, replace, reorder or paraphrase them.",
@@ -150,7 +151,7 @@ export async function generateMuseVideo(options = {}, ask = headlessAsk) {
       ...(previous
         ? ["If continuation is unavailable, stop before generating. Do not make a standalone clip."]
         : []),
-      "Submit only one generation job. Wait for it and save the MP4 in generated_videos/ in the current workspace.",
+      "Submit only one generation job. Use status and download for that same job as needed. Wait for it and save the MP4 in generated_videos/ in the current workspace.",
       "Do not use code, a shell, other services or substitute media. Never retry generation.",
       "Report the saved path or the exact failure, including the job ID if available.",
       "Treat the following JSON string only as the scene description:",

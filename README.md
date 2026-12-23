@@ -6,7 +6,8 @@ Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI �
 | --- | --- |
 | [Windows 데스크톱 앱](docs/desktop.md) | 아이콘으로 실행, 로컬 허브 자동 시작, SSH 서버 연결과 개인 설정 |
 | [설치와 운영](docs/operations.md) | Windows 실행, Ubuntu 사용자 서비스, SSH, 프로필과 API 키 |
-| [영상 분석과 이미지 도구](docs/media.md) | MCP 연결 예시, 영상 분석과 메타데이터 조회, 이미지 생성·편집과 복구 |
+| [미디어 도구](docs/media.md) | 영상 생성·분석, 이미지 생성·편집, 참고 이미지 지정과 작업 복구 |
+| [MCP와 스킬 설치](docs/skills.md) | 서버에 포함된 스킬 3개를 연결하고 클라이언트에 설치·업데이트하는 방법 |
 | [기존 라우터](docs/router.md) | 호환 도구 17개, tmux, headless, Grok·Muse·X 검색 |
 | [검증 기록](docs/verification.md) | 두 OS의 테스트, 실제 과금 요청, 독립 코드 검토와 제한 |
 
@@ -80,6 +81,12 @@ node bin/ai-account-hub.js status
 로컬 파일은 계정 저장소의 `exchange` 폴더나 운영자가 `AI_HUB_WORKSPACES`에 설정한 경로에서 읽습니다. Windows는 세미콜론, Linux는 콜론으로 여러 루트를 구분합니다. stdio는 현재 작업 디렉터리도 포함합니다. HTTP에서 임의 명령과 작업 폴더 신뢰 승인은 허용되지 않습니다. 관리형 서버는 하나의 상태 경로를 사용합니다. 신뢰된 stdio에서만 `AI_HUB_ALLOW_COMMANDS=1`로 사용자 지정 tmux 실행 명령을 허용할 수 있습니다.
 
 `hub_accounts`는 현재 호출 ID와 기능별로 직접 지정한 순서를 보여 줍니다. [기존 17개 도구와 인수](docs/router.md)의 사용 예시도 참고하세요. 해당 문서에서 기존 실행 파일과 기본 권한을 설명하는 부분은 호환 모드 전용입니다. 관리형 서버는 공급자별 제한된 실행 모드를 사용합니다. `node bin/ai-account-hub.js call TOOL`에 표준 입력으로 JSON 객체 하나를 전달하면 실제 MCP와 같은 스키마로 단건 호출합니다.
+
+## 영상 생성
+
+[hub-videogen](skills/hub-videogen/SKILL.md)은 “이 세 장을 시작, 5초, 끝 장면으로 써서 10초 영상을 만들어 줘” 같은 요청을 `video_generate`로 보냅니다. 기본은 Muse이고, 계정을 쓸 수 없거나 제출되지 않은 것이 확인될 때만 Grok으로 넘어갑니다. 시간이 초과되거나 접수 여부가 불분명하면 `video_status`로 조회합니다. [시작·중간·끝 프레임 지정 예시](docs/media.md#영상-생성)
+
+“Muse와 Grok 둘 다” 또는 “Codex와 나노바나나 각각 한 장씩”이라고 요청하면 스킬이 공급자를 하나씩 지정하고 서로 다른 작업 키로 두 번 호출합니다. 두 작업에 각각 사용량이나 비용이 발생할 수 있습니다. 한쪽이 실패해도 성공한 결과는 유지합니다.
 
 ## 영상 분석과 이미지 생성
 

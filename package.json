@@ -1,6 +1,6 @@
 {
   "name": "ai-account-hub",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "description": "Local multi-account router, media tools and MCP service for Windows and Ubuntu",
   "type": "module",
   "bin": {

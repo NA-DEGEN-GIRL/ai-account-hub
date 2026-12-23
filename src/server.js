@@ -2,6 +2,8 @@ import { imageSchema, editSchema, generateImage, imageStatus, inlineImage } from
 import { analysisSchema, analyze } from "./hub/analysis.js";
 import { jobQuery, lookupJob } from "./hub/jobs.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
+import { registerHubSkills } from "./hub/skills.js";
+import { videoSchema } from "./hub/videos.js";
 import { readDefaults } from "./hub/model-defaults.js";
 import { callIdView } from "./hub/call-id-view.js";
 import { readFileSync } from "node:fs";
@@ -171,7 +173,10 @@ export function createServer(hub, { http = false } = {}) {
   const register = (name, spec, handler) => {
     const managed = hub ? managedSchema(name, spec) : spec;
     // A silently stripped mask, reference or interval could change a paid request.
-    if (hub && ["image_generate", "image_edit", "video_understand"].includes(name))
+    if (
+      hub &&
+      ["image_generate", "image_edit", "video_understand", "video_generate", "video_status"].includes(name)
+    )
       managed.inputSchema = z.strictObject(managed.inputSchema);
     return server.registerTool(
       name,
@@ -582,6 +587,30 @@ export function createServer(hub, { http = false } = {}) {
   );
 
   if (hub) {
+    registerHubSkills(server);
+    register(
+      "video_generate",
+      {
+        title: "Generate one video through Account Hub",
+        description:
+          "Generate one paid video. Default Muse → Grok only before submission. Pin muse or grok to disable provider fallback. For both providers, make two pinned calls with distinct keys. Use firstFramePath for the opening, keyframes [{path,timestampSeconds}] for intermediate states and lastFramePath for the ending. Muse receives ordered @Image tags and timing instructions, Grok receives native frame fields. Exact matches are not guaranteed. Use referenceImages for subject or style guidance. Save the key and use video_status after an interruption.",
+        inputSchema: { ...videoSchema, timeoutMs: optionalCommon.timeoutMs },
+      },
+      (args, extra) => {
+        const generate = args.provider === "muse" ? generateMuseVideo : generateGrokVideo;
+        return generate({ ...args, signal: extra.signal, onProgress: progressSender(extra) });
+      },
+    );
+    register(
+      "video_status",
+      {
+        title: "Check a generated video",
+        description:
+          "Read a Hub video job by key or nonce on this host without submitting a new render. Check status and videoPath for completion.",
+        inputSchema: { nonce: nonceSchema, idempotencyKey },
+      },
+      async (args) => ({ ...(await videoStatus(args)), ok: true }),
+    );
     for (const [name, edit] of [
       ["image_generate", false],
       ["image_edit", true],
@@ -594,7 +623,7 @@ export function createServer(hub, { http = false } = {}) {
             (edit
               ? "Edit images[0] and preserve unchanged details. Explain each additional reference. A mask requires the OpenAI Images API. For Gemini layer separation use one extractPart per job with the same original. "
               : "Create one new image. Optional referenceImages guide style, subject or composition in the order supplied. Use image_edit to change a specific original. ") +
-            "Default: OpenAI via Codex or Images API. Only when explicitly asked for Gemini or Nano Banana, set provider=gemini for the agy login route (up to 3 inputs, no API or OpenAI fallback). Use background=transparent for real alpha and verify the result. May incur charges. Use a stable idempotencyKey per output and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
+            "Default: OpenAI via Codex or Images API. Only when explicitly asked for Gemini or Nano Banana, set provider=gemini for the agy login route (up to 3 inputs, no API or OpenAI fallback). For both, make one call per provider with distinct keys. Use background=transparent for real alpha and verify the result. May incur charges. Use a stable idempotencyKey per output and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
           inputSchema: {
             ...(edit ? editSchema : imageSchema),
             includeImage: z
@@ -686,7 +715,7 @@ export async function main(hub) {
 function tool(handler, hub, name) {
   return async (args, extra) => {
     const report =
-      hub && ["image_generate", "image_edit", "video_understand"].includes(name)
+      hub && ["image_generate", "image_edit", "video_understand", "video_generate"].includes(name)
         ? progressSender(extra)
         : null;
     const ping = () => {

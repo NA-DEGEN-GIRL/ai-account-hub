@@ -12,7 +12,9 @@ import { museVideoPlan } from "../muse-video.js";
 import { grokVideoPlan } from "../grok-video.js";
 import { hasSession, normalizeProvider, resolveSessionName, validateSessionName } from "../core.js";
 import { withAccount, withHub } from "./context.js";
-import { route } from "./accounts.js";
+import { NotSubmitted, route } from "./accounts.js";
+import { routeVideo } from "./videos.js";
+import { LlmRouterError } from "../runtime.js";
 import { acquire, pin, pinned, serialized, unpin, withCliUse } from "./locks.js";
 import { scopedInput } from "./paths.js";
 
@@ -21,6 +23,7 @@ const direct = new Set([
   "llm_requests",
   "llm_write_input",
   "llm_video_status",
+  "video_status",
   "analysis_status",
   "image_status",
   "hub_accounts",
@@ -77,7 +80,10 @@ function applyDefaults(hub, name, provider, purpose, args) {
     if (purpose === "video" && saved) {
       // Preserve pre-upgrade fingerprints for both keyed and keyless jobs.
       const model = resolveModel(provider, args.model);
-      args.videoIdentity = { model, effort: resolveEffort(provider, args.effort, model) };
+      args.videoIdentity = {
+        model,
+        effort: resolveEffort(provider, args.effort, model),
+      };
     }
     Object.assign(args, launchOptions(hub, provider, args, saved));
   }
@@ -108,7 +114,44 @@ export function managedSchema(name, spec) {
 }
 export async function dispatch(hub, name, input, extra, handler, http = false) {
   if (hub.draining) throw Error("Service is stopping. No request submitted.");
-  const paid = ["image_generate", "image_edit", "llm_muse_video", "llm_grok_video"].includes(name);
+  if (name === "video_generate") {
+    return routeVideo(
+      scopedInput(hub, input, http),
+      (provider, args) => {
+        const tool = "llm_" + provider + "_video";
+        return dispatch(
+          hub,
+          tool,
+          args,
+          extra,
+          async (scoped, context) => {
+            try {
+              return await handler({ ...scoped, provider }, context);
+            } catch (error) {
+              // Only a terminal journal record with proof of non-submission
+              // may advance the account order. Never interpret CLI messages.
+              if (
+                !scoped.replayOnly &&
+                !scoped.account &&
+                error instanceof LlmRouterError &&
+                error.details?.status === "failed_not_submitted" &&
+                error.details.retryable &&
+                !error.details.cancelled &&
+                !error.details.timedOut
+              )
+                throw new NotSubmitted("Video was not submitted", 0, {
+                  cause: error,
+                });
+              throw error;
+            }
+          },
+          http,
+        );
+      },
+      extra?.signal,
+    );
+  }
+  const paid = name === "image_generate" || name === "image_edit" || media[name]?.[1] === "video";
   if (http || !direct.has(name)) {
     const signals = [hub.stopping.signal, extra?.signal].filter(Boolean);
     extra = { ...extra, signal: AbortSignal.any(signals) };
@@ -119,7 +162,11 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   const run = () => dispatchRequest(hub, name, input, extra, handler, http, paid);
   const guarded = async () => (direct.has(name) ? run() : withCliUse(hub, destination(name, input)[0], run));
   const request = guarded().then((result) => {
-    if (name === "llm_requests") return { ...result, requests: result.requests.map(callIdView(hub).record) };
+    if (name === "llm_requests")
+      return {
+        ...result,
+        requests: result.requests.map(callIdView(hub).record),
+      };
     return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
   });
   // Let cancelled analysis jobs finish recording their status before closing SQLite.
@@ -161,7 +208,11 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   applyDefaults(hub, name, provider, purpose, args);
   if (purpose === "image") {
     const prior = imageReplay(hub, await prepareImage(args, name === "image_edit"), args);
-    if (prior) return { ...(await imageStatus(hub, { nonce: prior.nonce })), reused: true };
+    if (prior)
+      return {
+        ...(await imageStatus(hub, { nonce: prior.nonce })),
+        reused: true,
+      };
   }
   if (purpose === "analysis" && args.idempotencyKey) {
     const prior = await analysisReplay(hub, args);
@@ -189,7 +240,17 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   }
   const signal = extra?.signal;
   async function invoke(account, session) {
-    return route(hub, { provider, purpose, account, signal }, async (a) => {
+    const grokFallback = !!args.autoVideoIdentity && provider === "grok" && !args.replayOnly;
+    return route(hub, { provider, purpose, account, signal, grokFallback }, async (a) => {
+      if (
+        grokFallback &&
+        a.mode === "key" &&
+        !hub.routes().some((r) => r.provider === provider && r.purpose === "video" && r.order.includes(a.id))
+      )
+        throw new LlmRouterError(
+          "Automatic fallback to a Grok API key requires an explicit Grok video account order. No Grok request submitted.",
+          { code: "FALLBACK_BILLING_DISABLED" },
+        );
       if (session) pin(hub, provider, session, a.id);
       try {
         const body = await call();

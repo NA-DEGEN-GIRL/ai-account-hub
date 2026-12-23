@@ -99,6 +99,15 @@ export function supports(a, purpose) {
   }
 }
 
+// Only selection exhaustion is safe to distinguish from an exception thrown
+// by the provider, the database, or a cancelled request.
+export class NoAvailableAccount extends Error {
+  constructor(provider, message, options) {
+    super(message, options);
+    this.provider = provider;
+  }
+}
+
 // Disabling a login must not silently switch traffic to paid API calls.
 // A disabled key, however, should not block remaining login profiles.
 function defaultGroup(compatible) {
@@ -294,14 +303,20 @@ export class Hub {
         .map((purpose) => [purpose, groupFor(purpose)]),
     );
   }
-  candidates(provider, purpose = "chat", account) {
+  candidates(provider, purpose = "chat", account, { grokFallback = false } = {}) {
     const route = this.db
       .prepare("SELECT ids FROM route WHERE provider=? AND purpose=?")
       .get(provider, purpose);
     if (!account && route?.ids === "[]") {
       if (purpose === "analysis")
-        throw Error("All analysis accounts excluded. Add a Codex login to the order or reset it to automatic.");
-      throw Error("All accounts excluded from automatic routing for " + provider + "/" + purpose);
+        throw new NoAvailableAccount(
+          provider,
+          "All analysis accounts excluded. Add a Codex login to the order or reset it to automatic.",
+        );
+      throw new NoAvailableAccount(
+        provider,
+        "All accounts excluded from automatic routing for " + provider + "/" + purpose,
+      );
     }
     const selected = account
       ? [this.get(account)]
@@ -309,16 +324,34 @@ export class Hub {
         ? JSON.parse(route.ids).map((id) => this.get(id))
         : this.list();
     const compatible = selected.filter((a) => a.provider === provider && supports(a, purpose));
-    if (purpose === "analysis" && !compatible.length) throw Error("Video analysis requires a Codex login");
+    if (purpose === "analysis" && !compatible.length)
+      throw new NoAvailableAccount(provider, "Video analysis requires a Codex login");
     let ready = compatible.filter((a) => a.enabled);
+    // An implicit provider switch must never opt into key billing. Filter
+    // before applying defaultGroup, even if a key normally ranks first.
+    if (grokFallback && !route && !account && ready.some((a) => a.mode === "key")) {
+      const logins = ready.filter((a) => a.mode !== "key");
+      if (logins.length) return logins;
+      throw new NoAvailableAccount(
+        provider,
+        "Automatic fallback to a Grok API key requires an explicit Grok video account order. No Grok request submitted.",
+      );
+    }
     // Mixed API/subscription billing is opt-in via an explicit purpose route.
     if (!account && !route && ready.length) {
       const useApi = defaultGroup(compatible) === "api";
       ready = ready.filter((a) => (a.mode === "key") === useApi);
       if (!ready.length)
-        throw Error("No enabled login account. Select an explicit route to allow API billing.");
+        throw new NoAvailableAccount(
+          provider,
+          "No enabled login account. Select an explicit route to allow API billing.",
+        );
     }
-    if (!ready.length) throw Error("No enabled, compatible account for " + provider + "/" + purpose);
+    if (!ready.length)
+      throw new NoAvailableAccount(
+        provider,
+        "No enabled, compatible account for " + provider + "/" + purpose,
+      );
     return ready;
   }
   limits(id) {

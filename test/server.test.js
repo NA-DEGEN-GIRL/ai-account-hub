@@ -179,6 +179,8 @@ test("Muse video forwards ordered image references and roles over stdio", async 
   const calls = (await fs.readFile(callsPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(calls.length, 3, "invalid references must fail before Muse starts");
   const [textOnly, one, two] = calls;
+  assert.doesNotMatch(textOnly.prompt, /MUSE_TMUX_STARTED|Automation markers/);
+  assert.match(textOnly.prompt, /muse\.video_generation/);
   const imageArgs = ({ args }) => args.flatMap((arg, i) => arg === "--image" ? [args[i + 1]] : []);
   assert.deepEqual(imageArgs(textOnly), []);
   assert.deepEqual(imageArgs(one), ["reference-1.png"]);

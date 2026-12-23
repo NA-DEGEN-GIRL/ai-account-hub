@@ -54,8 +54,13 @@ try {
     }),
   );
   const names = (await client.listTools()).tools.map((t) => t.name);
-  assert.equal(names.length, 23);
+  assert.equal(names.length, 25);
+  const { resources } = await client.listResources();
+  for (const skill of ["hub-imagegen", "hub-video-understanding", "hub-videogen"])
+    assert.ok(resources.some(({ uri }) => uri === "account-hub://skills/" + skill + "/SKILL.md"));
   for (const required of [
+    "video_generate",
+    "video_status",
     "video_understand",
     "llm_muse_video",
     "image_edit",

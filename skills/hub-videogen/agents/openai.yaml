@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hub Videogen"
+  short_description: "Create videos with Muse or Grok through Account Hub"
+  default_prompt: "Use $hub-videogen to create a video from my description and any supplied stills."

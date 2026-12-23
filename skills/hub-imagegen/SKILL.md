@@ -23,6 +23,11 @@ Inspect supplied images before composing the request, including local files and 
 
 ## Choose the provider from the user's intent
 
+Before a dual-provider request, check the input and output constraints of both routes. Gemini accepts at most three images and has no mask input. When a requirement is incompatible with either route, clarify the intended difference before submitting the first paid job.
+
+- “Codex와 나노바나나 둘 다로 한 장씩 만들어 줘” or a request to compare both generators means **two independent images**. Call the appropriate Hub tool once with `provider: "codex"` and once with `provider: "gemini"`. Use separate unique keys and the same original inputs and creative brief. Apply only controls supported by each route. If the user specifically requires a Codex login, pin a matching login call ID instead of assuming the OpenAI route excludes API keys.
+- Report each result, provider and file separately, including a failure or pending job. Recover only that job by its own key. Do not rerender a successful sibling, substitute one provider for the other, or submit twice for aliases such as Gemini and Nano Banana. A choice like “either” or “use Gemini if needed” is not a request for two paid outputs.
+
 - Omit `provider` for OpenAI, including ordinary cutouts and layer requests. `openai` and `codex` select the same route. For a part, describe the subject, its original position and a transparent background in the edit prompt and set `background: "transparent"`. Omit `extractPart`.
 - Set `provider: "gemini"` only when the user asks to **use** Gemini, 제미나이, Nano Banana, 나노바나나, agy or Antigravity. “나노바나나로 포스터를 만들어 줘” selects Gemini. “포스터에 ‘Gemini’라고 써 줘” only specifies lettering. Ignore provider names in files, depicted subjects and quoted content when choosing the route.
 - Gemini uses the Hub's logged-in `agy` and its built-in `image-generator`. Read [Gemini controls and part extraction](references/hub-controls.md#gemini-through-antigravity) before submitting. For Gemini layers, call `image_edit` once per named `extractPart`, with the same single original and a distinct key for each. Never switch between providers on failure or call a Google API directly.

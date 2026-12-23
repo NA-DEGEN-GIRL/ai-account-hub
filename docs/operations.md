@@ -54,7 +54,7 @@ Set-Location -LiteralPath 'C:\src\ai-account-hub'
 Node.js로 직접 실행할 때는 프로젝트 디렉터리에서 `node bin/ai-account-hub.js serve`를 사용합니다. 새 설치라면 먼저 README의 설치와 초기화를 마치세요. 직접 실행한 창은 열어 두고, 종료할 때는 그 창에서 Ctrl+C를 누릅니다. 실행 중인 관리 서버와 같은 포트를 중복 사용하지 마세요.
 
 - `.\scripts\windows.ps1 Probe`는 각 CLI의 인증 상태를 검사합니다.
-- `node scripts/check-service.js --probe`는 계정 상태, 관리 화면의 API 접근, HTTP MCP 인증, 도구 23개 및 실제 MCP 조회를 확인합니다. 유료 생성을 실행하지 않습니다.
+- `node scripts/check-service.js --probe`는 계정 상태, 관리 화면의 API 접근, HTTP MCP 인증, 도구 25개와 스킬 3개 및 실제 MCP 조회를 확인합니다. 유료 생성을 실행하지 않습니다.
 - `.\scripts\windows.ps1 Stop`은 해당 설치 경로, 프로세스 ID와 생성 시각이 일치하는 인스턴스에 종료를 요청합니다. 실행 중인 미디어 작업이 있으면 완료 후 다시 실행합니다.
 - 기본 포트를 바꾸려면 `Start -Port 4770`처럼 지정합니다. 데이터 폴더 변경은 `-DataDir C:\AIHubData` 또는 `AI_HUB_HOME`으로 합니다. CLI와 MCP 양쪽에 같은 경로를 지정합니다.
 - 강제 종료나 로그인 시 자동 시작 등록을 수행하지 않습니다. Windows를 다시 시작한 뒤에는 `Start`로 실행합니다.

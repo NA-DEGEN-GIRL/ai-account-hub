@@ -1107,7 +1107,9 @@ export async function headlessAsk(options = {}) {
   const model = resolveModel(provider, options.model);
   const effort = resolveEffort(provider, options.effort, model);
   const { inputPath, markdown } = await readInput(options, provider, stateDir);
-  let prompt = buildPrompt({
+  // A video run has a native tool receipt and an MP4. Requesting a text
+  // start marker before any action can end the headless turn prematurely.
+  let prompt = options.museVideo && provider === "muse" ? markdown : buildPrompt({
     provider,
     mode: "headless",
     inputPath,

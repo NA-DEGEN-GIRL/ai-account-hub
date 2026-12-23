@@ -1,6 +1,6 @@
-# 영상 분석과 이미지 도구
+# 영상 생성·분석과 이미지 도구
 
-관리 서버는 기존 라우터 도구 17개와 계정·미디어 도구 6개를 제공합니다. MCP의 `tools/list`가 실제 설치본의 입력 스키마입니다. 서버가 실행 중인 컴퓨터의 로컬 경로를 사용합니다. 영상과 이미지를 해당 공급자에게 전송할 수 있으므로, 외부 반출을 허용한 파일만 사용합니다.
+관리 서버는 기존 라우터 도구 17개와 계정·미디어 도구 8개를 제공합니다. MCP의 `tools/list`가 실제 설치본의 입력 스키마입니다. 서버가 실행 중인 컴퓨터의 로컬 경로를 사용합니다. 영상과 이미지를 해당 공급자에게 전송할 수 있으므로, 외부 반출을 허용한 파일만 사용합니다.
 
 ## MCP 연결
 
@@ -20,6 +20,43 @@ stdio를 지원하는 클라이언트에서는 아래처럼 설정합니다. 예
 Streamable HTTP를 쓰려면 Windows에는 `http://127.0.0.1:4765/mcp`, Ubuntu 사용자 서비스에는 `http://127.0.0.1:4766/mcp`를 설정합니다. 클라이언트의 비밀 저장소에서 `Authorization: Bearer <MCP_KEY>` 헤더를 주입합니다. 이 값은 `node bin/ai-account-hub.js token mcp`로 해당 호스트에서만 확인하세요. POST 기반의 무상태 연결이며 동영상이나 이미지 작업은 수 분이 걸릴 수 있습니다. 도구 호출 제한 시간을 생성 제한보다 길게 설정합니다. 키가 다른 두 서버를 연결할 때는 서버 이름을 달리 지정하세요.
 
 MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-account-hub.js call TOOL`로 같은 입력 스키마를 시험합니다. Linux는 `node bin/ai-account-hub.js call hub_accounts < args.json`, PowerShell 7은 `Get-Content -Raw -Encoding utf8 args.json | node bin/ai-account-hub.js call hub_accounts`처럼 사용합니다. `hub_accounts`의 입력은 `{}`입니다. CLI 단건 호출은 응답의 JSON 부분만 출력합니다.
+
+## 영상 생성
+
+[hub-videogen](../skills/hub-videogen/SKILL.md)은 한 편마다 `video_generate`를 한 번 호출합니다. `idempotencyKey`는 필수입니다. `provider`를 생략하면 Muse의 영상 계정 순서를 먼저 사용합니다. 사용 가능한 계정이 없거나 작업 기록상 제출되지 않은 경우에만 Grok 순서로 넘어갑니다. 이미 제출했을 가능성이 있으면 자동으로 새 작업을 시작하지 않습니다. 공급자별 허용 범위와 과금 방식이 다르므로 한쪽만 허용한다면 `provider`를 지정하세요. `account`로 계정을 지정할 때도 공급자를 함께 지정합니다.
+
+| 입력 | 용도 | 예시 |
+| --- | --- | --- |
+| `firstFramePath` | 시작 이미지 | 빈 유리잔 |
+| `keyframes` | 중간 이미지 1~4장과 각 시각 | 5초에 절반 찬 유리잔 |
+| `lastFramePath` | 끝 이미지 | 가득 찬 유리잔 |
+| `referenceImages` | 인물·제품·화풍 같은 공통 참고 자료와 역할 | 색상표, 제품 외관 |
+
+아래 예시의 `@Image1`은 색상표입니다. 요청자는 일반 참고 자료만 1부터 번호를 매깁니다. 시작·중간·끝 이미지는 별도 필드에 한 번씩 넣습니다. 중간 시각은 0초와 영상 길이 사이에서 오름차순으로 지정합니다. 서버가 각 도구의 이미지 번호를 변환합니다.
+
+```json
+{
+  "idempotencyKey": "glass-demo-take-01",
+  "prompt": "Water fills the same glass in one steady pour. Fixed camera. Use the palette in @Image1.",
+  "durationSeconds": 10,
+  "firstFramePath": "/frames/empty.png",
+  "keyframes": [{"path": "/frames/half.png", "timestampSeconds": 5}],
+  "lastFramePath": "/frames/full.png",
+  "referenceImages": [{"path": "/frames/palette.png", "role": "Color palette"}]
+}
+```
+
+Muse에는 시작 이미지, 일반 참고 자료, 시간순 중간 이미지, 끝 이미지 순으로 전달합니다. 각 역할과 시점을 프롬프트에도 적습니다. Grok에는 시작·끝 이미지와 중간 시각을 전용 도구 인수로 보냅니다. 두 방식 모두 결과의 시각과 구도가 정확히 일치한다는 보장은 없습니다. 실제 화면을 검증하려면 생성된 MP4를 `video_understand`로 확인하세요.
+
+| 경로 | 길이와 화면비 | 추가 조건 |
+| --- | --- | --- |
+| 기본 `auto` | 4~15초, 16:9·9:16·1:1·4:3·3:4 | 기본 4초·16:9, 일반 참고 최대 14장 |
+| `muse` | 4~30초, 21:9 추가 | 프레임 포함 총 20장, `previous_video`로 이어 만들기 |
+| `grok` | 1~15초, 3:2·2:3 추가 | 일반 참고 최대 14장, 480p·720p, 텍스트 또는 시작 이미지 단독은 1080p 가능 |
+
+자동 폴백으로 Grok API 키를 사용하려면 해당 키를 Grok 영상 생성 호출 순서에 직접 추가하세요. 자동 경로와 Grok에서 중간 프레임끼리는 1/3초 이상 간격을 둡니다.
+
+두 결과를 요청하면 `provider`를 각각 `muse`와 `grok`으로 지정하고 다른 키를 씁니다. 이미지에서도 `codex`와 `gemini`를 각각 지정합니다. 첫 요청 전에 두 경로에서 입력을 모두 받을 수 있는지 확인합니다. 각 결과에 사용량이 따로 발생합니다. 실패한 쪽만 해당 키로 조회합니다. 기존 `llm_muse_video`와 `llm_grok_video`도 원래 입력 형식과 기본값을 유지합니다.
 
 ## Codex Video Understanding
 
@@ -154,7 +191,7 @@ Google은 [나노바나나의 투명 배경과 피사체 분리](https://antigra
 | --- | --- |
 | 영상 분석 | `analysis_status` |
 | 이미지 생성·편집 | `image_status` |
-| Muse·Grok 영상 생성 | `llm_video_status` |
+| Muse·Grok 영상 생성 | `video_status` 또는 기존 `llm_video_status` |
 
 ```json
 {"idempotencyKey":"ceramic-product-01"}
@@ -162,7 +199,7 @@ Google은 [나노바나나의 투명 배경과 피사체 분리](https://antigra
 
 `nonce`와 `idempotencyKey` 중 하나만 지정합니다. 생성에 사용한 호스트와 같은 관리 폴더에서 조회해야 합니다. 두 컴퓨터가 서로의 키를 공유하지 않으므로 호스트를 바꿔서 재시도하지 마세요. `image_status`에도 `includeImage:true`를 지정할 수 있습니다. 긴 작업 중 연결이 끊어지면 조회 도구를 먼저 사용하세요.
 
-허브에서 영상을 생성할 때 `idempotencyKey`를 생략하면 공급자, 모델과 생성 설정, 프롬프트, 이미지의 내용·순서·역할, 키프레임 시점, 이어 만들 원본을 기준으로 같은 요청을 찾습니다. 같은 관리 폴더 내에서는 선택된 계정이나 전송 방식, 타임아웃이 바뀌어도 자동 재제출하지 않습니다. 키를 생략한 요청은 다시 키 없이 같은 입력으로 보내면 기존 작업을 조회할 수 있습니다. 수동으로 계정을 지정했는데 기존 기록과 일치하지 않으면 오류를 반환합니다. 입력 파일이 바뀌거나 키를 새로 지정하면 별도의 유료 작업이 될 수 있습니다. 기존 결과가 만료된 후에도 중복 방지 기록은 남습니다.
+`video_generate`는 항상 작업 키를 받습니다. 기존 `llm_muse_video`와 `llm_grok_video`에서만 키를 생략할 수 있습니다. 이때 허브는 공급자, 생성 설정, 프롬프트, 이미지 내용·순서·역할, 키프레임 시점, 이어 만들 원본으로 같은 요청을 찾습니다. 입력이 같으면 키 없이 다시 호출해 기존 작업을 조회할 수 있습니다. 키나 호스트가 바뀌면 별도 유료 작업이 될 수 있습니다.
 
 - `completed`면 저장된 결과를 사용합니다. 파일이 사라졌거나 바뀌어 무결성을 확인할 수 없으면 이미지 조회가 `unknown`으로 돌아올 수 있습니다.
 - `running`이면 같은 작업을 계속 확인합니다. `unknown`이면 결과가 남아 있는지 확인합니다. 다른 키로 다시 제출하면 중복 과금될 수 있습니다. 공급자의 작업 내역도 확인하세요.
@@ -171,4 +208,4 @@ Google은 [나노바나나의 투명 배경과 피사체 분리](https://antigra
 
 ## 하네스에서 스킬 사용
 
-[영상 분석 스킬](../skills/hub-video-understanding/SKILL.md)과 [이미지 스킬](../skills/hub-imagegen/SKILL.md)은 각 도구의 선택, 재조회와 결과 해석을 안내합니다. 대상 하네스의 스킬 폴더에 원하는 디렉터리를 등록하고 MCP를 연결합니다. 이미지 스킬은 `hub-imagegen` 이름을 그대로 사용하고 기존 `imagegen` 폴더는 유지하세요. 계정 선택과 재시도 정책은 서버가 관리합니다. 스킬 안에는 키가 필요하지 않습니다.
+[영상 생성](../skills/hub-videogen/SKILL.md), [영상 분석](../skills/hub-video-understanding/SKILL.md), [이미지 생성·편집](../skills/hub-imagegen/SKILL.md) 지침을 관리형 MCP 리소스로 제공합니다. 로컬 스킬 자동 선택이 필요한 클라이언트는 [스킬 설치와 업데이트](skills.md)를 참고하세요. 기본 `imagegen`은 그대로 유지합니다. 스킬에는 키가 필요하지 않습니다.

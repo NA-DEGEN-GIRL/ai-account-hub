@@ -9,7 +9,9 @@ import { childEnv, findExecutable, killProcessTree, resolveSpawn, runCommand } f
 import { PROVIDERS } from "../providers.js";
 import { current, withAccount, localAuthStatus } from "./context.js";
 import path from "node:path";
-import { privateDir, providers, supports } from "./store.js";
+import { NoAvailableAccount, privateDir, providers, supports } from "./store.js";
+
+export { NoAvailableAccount };
 
 const statusArgs = {
   codex: ["login", "status"],
@@ -169,8 +171,8 @@ export async function login(hub, a, device, signal = hub.stopping.signal) {
 // This exception is reserved for a preflight failure or an explicit rejection
 // from a trusted API transport. Never infer non-submission from CLI text.
 export class NotSubmitted extends Error {
-  constructor(message, cooldown = 0) {
-    super(message);
+  constructor(message, cooldown = 0, options) {
+    super(message, options);
     this.cooldown = cooldown;
   }
 }
@@ -187,13 +189,23 @@ async function waitForMedia(hub, waiting, deadline, signal) {
         return { candidate, release };
       }
     }
-    await delay(Math.min(150, Math.max(0, deadline - Date.now())), undefined, { signal });
+    await delay(Math.min(150, Math.max(0, deadline - Date.now())), undefined, {
+      signal,
+    });
   }
 }
 
-export async function route(hub, { provider, purpose = "chat", account, signal, check = probe }, execute) {
+export async function route(
+  hub,
+  { provider, purpose = "chat", account, signal, check = probe, grokFallback },
+  execute,
+) {
+  signal?.throwIfAborted();
   const reasons = [];
-  const candidates = hub.candidates(provider, purpose, account);
+  const candidates = hub.candidates(provider, purpose, account, {
+    grokFallback,
+  });
+  let lastRejection;
   const pending = [...candidates],
     waiting = [];
   let mediaDeadline;
@@ -265,6 +277,7 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
           waiting.push(a);
           continue;
         }
+        if (e.cause) lastRejection = e.cause;
         if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
         const reason =
           e.message === "Request requires an OpenAI Images API key" ? "api-key-required" : "rejected";
@@ -288,5 +301,10 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
     }
   }
   reasons.push(...waiting.map((a) => hub.callId(a.id) + "=busy"));
-  throw Error("No available " + provider + " account (" + reasons.join(", ") + ")");
+  signal?.throwIfAborted();
+  throw new NoAvailableAccount(
+    provider,
+    "No available " + provider + " account (" + reasons.join(", ") + ")",
+    { cause: lastRejection },
+  );
 }
