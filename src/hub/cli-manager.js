@@ -157,13 +157,17 @@ class NpmWriteDenied extends Error {}
 function npmRecipe(file, launch, cwd, find) {
   // Bind both the package and the destination to the shim used for inference.
   // Never use the user's default npm prefix (it may be a different copy).
-  const prefix = windows ? path.dirname(file) : path.dirname(path.dirname(file));
+  // A PATH entry can be a symlink to the actual global bin directory. Resolve
+  // the directory independently of the executable so npm link and wrappers
+  // pointing at another prefix cannot select an arbitrary install destination.
+  const bin = windows ? path.dirname(file) : realpathSync(path.dirname(file));
+  const prefix = windows ? bin : path.dirname(bin);
   const modules = windows ? path.join(prefix, "node_modules") : path.join(prefix, "lib", "node_modules");
   const pkg = path.join(modules, "@openai", "codex");
   const script = windows ? launch.args[0] : realpathSync(file);
   if (
     (windows && launch.via !== "npm-shim") ||
-    (!windows && file !== path.join(prefix, "bin", "codex")) ||
+    (!windows && (path.basename(file) !== "codex" || path.basename(bin) !== "bin")) ||
     path.relative(path.join(pkg, "bin", "codex.js"), script) !== "" ||
     !lstatSync(pkg).isDirectory() ||
     JSON.parse(smallFile(path.join(pkg, "package.json"))).name !== "@openai/codex"
@@ -173,8 +177,7 @@ function npmRecipe(file, launch, cwd, find) {
     // npm must replace the bin link and create/rename entries in both directories.
     // Ask the OS, so ACLs and group permissions of the running service are honored.
     try {
-      for (const dir of [path.join(prefix, "bin"), modules, path.dirname(pkg)])
-        accessSync(dir, constants.W_OK | constants.X_OK);
+      for (const dir of [bin, modules, path.dirname(pkg)]) accessSync(dir, constants.W_OK | constants.X_OK);
     } catch {
       throw new NpmWriteDenied();
     }
@@ -232,6 +235,12 @@ function recipe(provider, file, launch, cwd, find) {
   return { method: commands[provider] + " update", command: file, args: ["update"] };
 }
 
+function sameTarget(one, two) {
+  return (
+    !!one && !!two && one.command === two.command && JSON.stringify(one.args) === JSON.stringify(two.args)
+  );
+}
+
 export function createCliManager(
   hub,
   {
@@ -242,6 +251,7 @@ export function createCliManager(
   } = {},
 ) {
   const signal = hub.stopping?.signal;
+  const checkedTargets = new Map();
   const invoke = (target, options, timeoutMs) =>
     run(target.command, target.args, {
       ...options,
@@ -266,14 +276,14 @@ export function createCliManager(
     const channel = provider === "claude" ? claudeChannel(claudeSettings) : undefined;
     let plan, options;
     try {
-      const file = find(commands[provider]);
-      if (!file) info.message = "이 호스트에서 CLI를 찾을 수 없습니다.";
+      const selected = find(commands[provider]);
+      if (!selected) info.message = "이 호스트에서 CLI를 찾을 수 없습니다.";
       else {
-        if (
-          !path.isAbsolute(file) ||
-          /^[\\/]{2}/.test(file) ||
-          /[\\/]node_modules[\\/]\.bin[\\/]/i.test(file)
-        )
+        if (!path.isAbsolute(selected) || /^[\\/]{2}/.test(selected)) throw Error("Unsupported CLI path");
+        // The Unix Muse launcher stores its active release beside the real
+        // script. Pin that path both for metadata reads and a confirmed launch.
+        const file = !windows && provider === "muse" ? realpathSync(selected) : selected;
+        if ([selected, file].some((p) => /[\\/]node_modules[\\/]\.bin[\\/]/i.test(p)))
           throw Error("Unsupported CLI path");
         options = {
           cwd: privateDir(path.join(hub.state, "cli-maintenance")),
@@ -351,6 +361,13 @@ export function createCliManager(
     if (!version(expectedVersion) || info.installed !== expectedVersion)
       return { ...info, outcome: "failed", message: "설치 버전을 다시 확인한 뒤 업데이트해 주세요." };
     if (!before.plan) return { ...info, outcome: "manual" };
+    const checked = checkedTargets.get(provider);
+    if (checked && !sameTarget(checked, before.plan))
+      return {
+        ...info,
+        outcome: "failed",
+        message: "확인한 CLI 설치 경로가 변경되었습니다. 버전을 다시 확인해 주세요.",
+      };
     if (!info.latest) return { ...info, outcome: "failed" };
     if (!info.updateAvailable) return { ...info, outcome: "unchanged", message: "이미 최신 버전입니다." };
     // Re-check after network access, immediately before the only mutating call.
@@ -359,10 +376,8 @@ export function createCliManager(
       return { ...info, outcome: "failed", message: "서비스 종료 요청으로 업데이트를 시작하지 않았습니다." };
     if (
       current.info.installed !== expectedVersion ||
-      !current.plan ||
       current.info.method !== info.method ||
-      current.plan.command !== before.plan.command ||
-      JSON.stringify(current.plan.args) !== JSON.stringify(before.plan.args)
+      !sameTarget(current.plan, before.plan)
     )
       return {
         ...current.info,
@@ -378,7 +393,17 @@ export function createCliManager(
     } catch {
       ok = false;
     }
-    const after = (await inspect(provider, false, true)).info;
+    const { info: after, plan: verifiedPlan } = await inspect(provider, false, true);
+    if (
+      !windows &&
+      (provider === "muse" || current.plan.args.includes("--prefix")) &&
+      !sameTarget(verifiedPlan, current.plan)
+    )
+      return {
+        ...after,
+        outcome: "failed",
+        message: "업데이트를 확인하는 동안 CLI 설치 경로가 변경되었습니다. 버전을 다시 확인해 주세요.",
+      };
     after.latest = provider === "claude" && after.method !== info.method ? null : info.latest;
     after.updateAvailable = after.installed && after.latest ? newer(after.latest, after.installed) : null;
     if (ok && after.installed && newer(after.installed, expectedVersion))
@@ -392,7 +417,13 @@ export function createCliManager(
     };
   }
   return {
-    check: async (provider, { latest = false } = {}) => (await inspect(provider, latest)).info,
+    async check(provider, { latest = false } = {}) {
+      const { info, plan } = await inspect(provider, latest);
+      // The public response intentionally omits local paths. Keep the target
+      // bound to the displayed version even when a link changes to another copy.
+      if (!windows && (provider === "muse" || provider === "codex")) checkedTargets.set(provider, plan);
+      return info;
+    },
     update,
   };
 }

@@ -59,14 +59,22 @@ function validate(hub, provider, defaults) {
             throw new SettingsError("선택한 모델의 추론 강도를 확인하거나 모델 목록을 갱신하세요.");
         }
       }
-      if (effort) {
+      const base = inherited(provider, purpose);
+      const selected = model || base.model;
+      const implied =
+        provider === "antigravity" && model ? agyEffortSuffix(model)?.[1]?.toLowerCase() : undefined;
+      const effectiveEffort = effort ?? implied ?? base.effort;
+      if (effectiveEffort) {
         try {
-          resolveEffort(provider, effort, model);
+          resolveEffort(provider, effectiveEffort, selected);
         } catch {
           throw new SettingsError("선택한 모델과 추론 강도가 맞지 않습니다.");
         }
-        const supported = modelEfforts(provider, model || inherited(provider, purpose).model, hub);
-        if ((supported && !supported.includes(effort)) || (purpose === "analysis" && effort === "minimal"))
+        const supported = modelEfforts(provider, selected, hub);
+        if (
+          (supported && !supported.includes(effectiveEffort)) ||
+          (purpose === "analysis" && effectiveEffort === "minimal")
+        )
           throw new SettingsError("선택한 모델에서 지원하는 추론 강도를 선택하세요.");
       }
     }

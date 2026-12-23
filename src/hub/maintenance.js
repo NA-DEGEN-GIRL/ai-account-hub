@@ -74,7 +74,7 @@ export function maintenance(hub, { cliManager = createCliManager(hub), loadCatal
         .then((info) => {
           state.set(provider, {
             provider,
-            state: info.outcome === "failed" ? "failed" : "finished",
+            state: ["failed", "manual"].includes(info.outcome) ? "failed" : "finished",
             info,
             previous: expectedVersion,
           });

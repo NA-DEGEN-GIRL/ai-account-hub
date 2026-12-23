@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createCliManager } from "../src/hub/cli-manager.js";
@@ -38,6 +38,7 @@ function fixture(t) {
     },
     async fetch(url, options) {
       requests.push({ url, options });
+      mock.onFetch?.();
       if (mock.release instanceof Error) throw mock.release;
       return new Response(typeof mock.release === "string" ? mock.release : JSON.stringify(mock.release));
     },
@@ -367,3 +368,105 @@ test("Codex uses a matching global package and prefix, never a guessed npm desti
   assert.equal(args.at(-1), "@openai/codex@latest");
   assert.ok(!JSON.stringify(result).includes(mock.state));
 });
+
+test(
+  "Unix Codex follows a linked bin directory only to the matching global package",
+  { skip: win },
+  async (t) => {
+    const mock = fixture(t);
+    const prefix = path.join(mock.state, "node-global");
+    const bin = path.join(prefix, "bin");
+    const pkg = path.join(prefix, "lib", "node_modules", "@openai", "codex");
+    const install = (dir) => {
+      mock.write(path.join(dir, "package.json"), JSON.stringify({ name: "@openai/codex" }));
+      return mock.write(path.join(dir, "bin", "codex.js"));
+    };
+    const entry = install(pkg);
+    const other = path.join(mock.state, "other", "lib", "node_modules", "@openai", "codex");
+    const unrelated = install(other);
+    mkdirSync(bin);
+    const shim = path.join(bin, "codex");
+    symlinkSync(path.relative(bin, entry), shim);
+    const alias = path.join(mock.state, "active-bin");
+    symlinkSync(bin, alias);
+    mock.files.codex = path.join(alias, "codex");
+    mock.files.npm = mock.write(path.join(prefix, "lib", "node_modules", "npm", "bin", "npm-cli.js"));
+    mock.release = { name: "@openai/codex", version: "0.180.0" };
+    let installed = "0.179.0";
+    mock.output = (_, args) => {
+      if (args.includes("install")) installed = "0.180.0";
+      return "codex-cli " + installed;
+    };
+    const result = await mock.update("codex", installed);
+    assert.equal(result.outcome, "updated");
+    const action = mock.calls.find(({ options }) => options.updating);
+    assert.equal(action.args[action.args.indexOf("--prefix") + 1], prefix);
+    unlinkSync(shim);
+    symlinkSync(unrelated, shim);
+    assert.equal((await mock.check("codex")).canUpdate, false);
+    unlinkSync(shim);
+    rmSync(pkg, { recursive: true, force: true });
+    symlinkSync(other, pkg);
+    symlinkSync(entry, shim);
+    assert.equal((await mock.check("codex")).canUpdate, false);
+    assert.equal(mock.calls.filter(({ options }) => options.updating).length, 1);
+  },
+);
+
+test(
+  "Unix Muse reads the target of the launcher link without running it and detects a changed target",
+  { skip: win },
+  async (t) => {
+    const mock = fixture(t);
+    const versionFile = (launcher, v) => {
+      mock.write(path.join(path.dirname(launcher), ".muse-version"), v);
+      mock.write(path.join(path.dirname(launcher), "muse-bin-" + v));
+    };
+    function install(name) {
+      const dir = path.join(mock.state, name);
+      const launcher = mock.write(path.join(dir, "muse"), "MUSE_SYNC_UPDATE");
+      mock.write(path.join(dir, ".muse-release-info.json"), JSON.stringify({ channel: "muse-stable" }));
+      versionFile(launcher, "1.5.4-R11531.1");
+      return launcher;
+    }
+    const first = install("release-a");
+    const second = install("release-b");
+    const alias = path.join(mock.state, "bin", "muse");
+    const swap = (target) => {
+      unlinkSync(alias);
+      symlinkSync(target, alias);
+    };
+    symlinkSync(first, alias);
+    mock.files.muse = alias;
+    mock.release = { channel: "muse-stable", version: "1.5.5-R12000.1" };
+    versionFile(alias, "0.0.1");
+    const initial = await mock.check("muse", { latest: true });
+    assert.equal(initial.installed, "1.5.4-R11531.1");
+    assert.equal(initial.canUpdate, true);
+    assert.equal(mock.calls.length, 0);
+    swap(second);
+    assert.equal((await mock.update("muse", initial.installed)).outcome, "failed");
+    assert.equal(mock.calls.length, 0);
+    swap(first);
+    mock.onFetch = () => swap(second);
+    assert.equal((await mock.update("muse", initial.installed)).outcome, "failed");
+    assert.equal(mock.calls.length, 0);
+    mock.onFetch = null;
+    await mock.check("muse");
+    mock.output = () => {
+      versionFile(first, mock.release.version);
+      swap(first);
+    };
+    assert.equal((await mock.update("muse", initial.installed)).outcome, "failed");
+    assert.equal(mock.calls[0].command, second);
+    assert.deepEqual(mock.calls[0].args, ["--version"]);
+    assert.equal(mock.calls[0].options.env.MUSE_SYNC_UPDATE, "1");
+    swap(second);
+    mock.output = () => versionFile(second, mock.release.version);
+    const updated = await mock.update("muse", initial.installed);
+    assert.equal(updated.outcome, "updated");
+    assert.equal(updated.installed, mock.release.version);
+    assert.equal(mock.calls.length, 2);
+    assert.equal(mock.calls[1].command, second);
+  },
+);

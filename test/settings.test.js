@@ -157,6 +157,42 @@ test("saved choices follow the CLI's refreshed effort set across processes", asy
   assert.deepEqual(readSettings(peer, provider).defaults, defaults);
 });
 
+test("a partial default must be compatible with the inherited model or effort", async (t) => {
+  const { call } = await fixture(t);
+  const settings = {
+    LLM_ROUTER_MCP_ANTIGRAVITY_MODEL: "gemini-future-high",
+    LLM_ROUTER_MCP_CODEX_EFFORT: "ultra",
+  };
+  for (const [k, v] of Object.entries(settings)) {
+    const previous = process.env[k];
+    t.after(() => {
+      if (previous === undefined) delete process.env[k];
+      else process.env[k] = previous;
+    });
+    process.env[k] = v;
+  }
+  await call(
+    "settings/save",
+    { provider: "antigravity", defaults: { chat: { effort: "low" } }, expectedRevision: 0 },
+    400,
+  );
+  await call(
+    "settings/save",
+    { provider, defaults: { chat: { model: "gpt-5.5" } }, expectedRevision: 0 },
+    400,
+  );
+  await call("settings/save", {
+    provider,
+    defaults: { chat: { model: "gpt-5.5", effort: "high" } },
+    expectedRevision: 0,
+  });
+  await call("settings/save", {
+    provider: "antigravity",
+    defaults: { chat: { model: "gemini-4-carbon-low" } },
+    expectedRevision: 0,
+  });
+});
+
 test("invalid model, effort, provider and feature combinations cannot partially replace existing defaults", async (t) => {
   const { hub, call } = await fixture(t);
   const initial = { chat: { effort: "high" } };

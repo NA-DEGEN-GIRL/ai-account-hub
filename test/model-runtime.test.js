@@ -98,6 +98,18 @@ test("CLI invoke and MCP report and use saved chat options, explicit values and 
   assert.equal(reset.effort, "low");
 });
 
+test("a provider-wide effort also applies when an explicit model has no known effort limits", async (t) => {
+  const { h, save } = await setup(t, "claude");
+  save({ chat: { effort: "medium" } });
+  const ask = (model, effort) =>
+    dispatch(h, "llm_headless_ask", { provider: "claude", model, effort }, {}, (args) => ({
+      effort: args.effort,
+    }));
+  assert.equal((await ask("sonnet")).effort, "medium");
+  assert.equal((await ask("future-model")).effort, "medium");
+  assert.equal((await ask("sonnet", "high")).effort, "high");
+});
+
 test("agy suffix wins over a saved effort and only known saved variants can change automatically", async (t) => {
   const { h, save } = await setup(t, "antigravity", true);
   save({ chat: { model: "gemini-4-neon-xhigh", effort: "xhigh" } });

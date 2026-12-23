@@ -51,13 +51,10 @@ function launchOptions(hub, provider, input, saved) {
     effort ??= implied;
   }
   if (effort === undefined && saved?.effort) {
-    // An explicit model may support a different subset of reasoning levels.
-    if (
-      input.model === undefined ||
-      model.trim() === saved.model ||
-      modelEfforts(provider, model.trim(), hub)?.includes(saved.effort)
-    )
-      effort = saved.effort;
+    // Unknown per-model limits inherit the provider's supported levels, just
+    // like the editor. Only a known incompatibility suppresses a saved effort.
+    const supported = modelEfforts(provider, model?.trim(), hub);
+    if (!supported || supported.includes(saved.effort)) effort = saved.effort;
   }
   return { model, effort };
 }

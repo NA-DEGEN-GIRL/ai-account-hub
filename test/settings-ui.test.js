@@ -102,6 +102,16 @@ test(
     await page.click(".serviceChoice[data-provider=antigravity]");
     await page.selectOption("#model-chat", "gemini-4-carbon-high");
     assert.equal(await page.inputValue("#effort-chat"), "high");
+    await page.selectOption("#model-chat", "");
+    assert.equal(await page.inputValue("#effort-chat"), "");
+    await page.selectOption("#model-chat", "gemini-4-neon-low");
+    await page.selectOption("#model-chat", "@manual");
+    assert.equal(await page.inputValue("#effort-chat"), "");
+    await page.getByLabel("대화 모델 ID").fill("gemini-future-high");
+    assert.equal(await page.inputValue("#effort-chat"), "high");
+    await page.getByLabel("대화 모델 ID").fill("gemini-future");
+    assert.equal(await page.inputValue("#effort-chat"), "");
+    await page.selectOption("#model-chat", "gemini-4-carbon-high");
     await page.selectOption("#effort-chat", "low");
     assert.equal(await page.inputValue("#model-chat"), "gemini-4-carbon-low");
     await page.click("#saveDefaults");
@@ -175,5 +185,39 @@ test(
     await page.getByText(/1.0.0 → 1.0.1 업데이트 완료/).waitFor();
     assert.equal(await page.locator("#updateCli").count(), 0);
     assert.equal(updates.length, 1);
+  },
+);
+
+test(
+  "review required effort choices and never style manual updates as success",
+  { skip: !executablePath },
+  async (t) => {
+    const { page } = await dashboard(t);
+    await page.route("**/api/settings", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.features.find((f) => f.purpose === "chat").inherited.effort = "ultra";
+      await route.fulfill({ response, json });
+    });
+    await page.reload();
+    await page.click("[data-tab=settings]");
+    await page.selectOption("#model-chat", "gpt-5.5");
+    assert.equal(await page.locator("#effort-chat:invalid").count(), 1);
+    await page.selectOption("#effort-chat", "high");
+    assert.equal(await page.locator("#effort-chat:invalid").count(), 0);
+    await page.waitForSelector("#checkVersion:enabled");
+    await page.click("#checkVersion");
+    await page.route("**/api/cli/update", (route) =>
+      route.fulfill({
+        json: {
+          provider: "codex",
+          state: "finished",
+          info: { installed: "1.0.0", outcome: "manual", message: "수동 업데이트 필요" },
+        },
+      }),
+    );
+    page.once("dialog", (d) => d.accept());
+    await page.click("#updateCli");
+    await page.locator("#cliPanel .error").getByText("수동 업데이트 필요").waitFor();
   },
 );

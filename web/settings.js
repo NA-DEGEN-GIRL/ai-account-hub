@@ -57,7 +57,9 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
     const busy = pending || state === "updating";
     const newer = info?.updateAvailable === true;
     version.textContent =
-      state === "updating" ? "업데이트 중…" : info?.installed || (error || info ? "확인 불가" : "확인 중…");
+      state === "updating"
+        ? "업데이트 중…"
+        : info?.installed || (error || info || state === "failed" ? "확인 불가" : "확인 중…");
     dot.hidden = !newer || busy;
     if (provider !== current) return;
     const panel = $("cliPanel");
@@ -114,8 +116,8 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
           : message || info?.message;
     panel.replaceChildren(head, line);
     if (details) panel.append(node("p", details, "tip"));
-    if (error || status)
-      panel.append(node("p", error || status, "tip " + (error || state === "failed" ? "error" : "result")));
+    const warning = error || state === "failed" || info?.outcome === "manual";
+    if (error || status) panel.append(node("p", error || status, "tip " + (warning ? "error" : "result")));
     if (info?.manualCommand) panel.append(node("code", info.manualCommand));
   }
 
@@ -198,25 +200,40 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
       const family = match.id.slice(0, -match.efforts[0].length);
       return catalog.models.filter((m) => m.efforts?.length === 1 && m.id === family + m.efforts[0]);
     }
+    function suffix(id) {
+      if (provider !== "antigravity") return;
+      return /-(none|low|medium|high|xhigh|max)$/i.exec(id)?.[1].toLowerCase();
+    }
     function syncEffort(reset) {
       if (!efforts.length) return;
       const selected = choice.model || inherited.model;
       const family = siblings();
+      const implied = suffix(selected);
       const supported = family.length
         ? family.map((m) => m.efforts[0])
-        : catalog.models.find((m) => m.id === selected)?.efforts;
+        : implied
+          ? [implied]
+          : catalog.models.find((m) => m.id === selected)?.efforts;
       const valid = efforts.filter((e) => !supported || supported.includes(e));
       if (reset && choice.effort && !valid.includes(choice.effort)) delete choice.effort;
-      const fixed = family.find((m) => m.id === choice.model)?.efforts[0];
+      const fixed = suffix(choice.model);
       if (fixed && reset) choice.effort = fixed;
       const opts = valid.map((e) => [e]);
-      if (!fixed) opts.unshift(["", inherited.effort ? "기본값 · " + inherited.effort : "기본값"]);
+      const fallback = implied || inherited.effort;
+      const conflict = !fixed && fallback && !valid.includes(fallback);
+      if (!fixed)
+        opts.unshift(["", conflict ? "강도 선택 필요" : fallback ? "기본값 · " + fallback : "기본값"]);
       if (choice.effort && !valid.includes(choice.effort))
         opts.push([choice.effort, choice.effort + " (확인 필요)"]);
       options(effort, opts, choice.effort || fixed || "");
+      if (conflict) effort.options[0].disabled = true;
+      effort.setCustomValidity(
+        conflict && !effort.value ? "기본 추론 강도가 이 모델과 맞지 않습니다. 다른 강도를 선택하세요." : "",
+      );
     }
     syncEffort(false);
     model.onchange = () => {
+      if (suffix(choice.model)) delete choice.effort;
       manual.hidden = model.value !== custom;
       if (!manual.hidden) {
         choice.model = manual.value.trim();
@@ -227,11 +244,13 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
       changed();
     };
     manual.oninput = () => {
+      if (suffix(choice.model)) delete choice.effort;
       choice.model = manual.value.trim();
       syncEffort(true);
       changed();
     };
     effort.onchange = () => {
+      effort.setCustomValidity("");
       const variant = siblings().find((m) => m.efforts[0] === effort.value);
       if (variant) model.value = choice.model = variant.id;
       if (effort.value) choice.effort = effort.value;
@@ -333,6 +352,8 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
   }
 
   async function saveDraft(draft) {
+    const invalid = $("modelPanel").querySelector("select:invalid");
+    if (invalid) return invalid.reportValidity();
     const { provider, values, revision } = draft;
     if (Object.values(values).some((v) => v.model === ""))
       return notice("직접 입력할 모델 ID를 적어 주세요.");
