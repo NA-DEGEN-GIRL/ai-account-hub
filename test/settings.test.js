@@ -37,7 +37,7 @@ async function fixture(t) {
         latest: latest ? mock.latest : null,
         updateAvailable: latest ? mock.latest !== mock.installed : null,
         canUpdate: mock.canUpdate,
-        checkedAt: Date.now(),
+        checkedAt: mock.checkedAt ?? Date.now(),
       };
     },
     async update(id, version) {
@@ -138,6 +138,25 @@ test("each provider can persist independent supported features and effort-only c
   }
 });
 
+test("saved choices follow the CLI's refreshed effort set across processes", async (t) => {
+  const { call, peer } = await fixture(t);
+  peer.db.prepare("INSERT INTO model_catalog VALUES (?,?)").run(
+    "codex",
+    JSON.stringify({
+      checkedAt: Date.now(),
+      models: [{ id: "gpt-5.5", efforts: ["medium", "max"] }],
+    }),
+  );
+  const defaults = { chat: { model: "gpt-5.5", effort: "max" } };
+  await call("settings/save", { provider, defaults, expectedRevision: 0 });
+  await call(
+    "settings/save",
+    { provider, defaults: { chat: { model: "gpt-5.5", effort: "high" } }, expectedRevision: 1 },
+    400,
+  );
+  assert.deepEqual(readSettings(peer, provider).defaults, defaults);
+});
+
 test("invalid model, effort, provider and feature combinations cannot partially replace existing defaults", async (t) => {
   const { hub, call } = await fixture(t);
   const initial = { chat: { effort: "high" } };
@@ -165,6 +184,7 @@ test("invalid model, effort, provider and feature combinations cannot partially 
   }
   for (const [id, defaults] of [
     ["antigravity", { chat: { model: "gemini-4-carbon-high", effort: "low" } }],
+    ["antigravity", { chat: { model: "gemini-4-carbon-xhigh" } }],
     ["grok", { chat: { model: "grok-4.5", effort: "xhigh" } }],
     ["claude", { imageApi: { model: "gpt-image-2" } }],
     ["muse", { search: { model: "grok-4.7" } }],
@@ -200,6 +220,20 @@ test("maintenance is POST-only with local UI request guards, strict inputs and n
   await call("cli/check", check, 409);
   await call("settings/models", { provider }, 409);
   assert.deepEqual(calls, []);
+});
+
+test("a local rescan keeps the last release check until the installed version changes", async (t) => {
+  const { call, mock, calls } = await fixture(t);
+  mock.checkedAt = Date.now() - 120000;
+  const original = await call("cli/check", check);
+  assert.equal(original.info.updateAvailable, true);
+  assert.deepEqual(await call("cli/check"), original);
+  assert.equal(calls.length, 2);
+  mock.installed = "1.1.0";
+  const changed = await call("cli/check");
+  assert.equal(changed.info.latest, null);
+  assert.equal(changed.info.installed, "1.1.0");
+  await call("cli/update", request, 409);
 });
 
 test("CLI updates require consent and an exact currently upgradable version", async (t) => {

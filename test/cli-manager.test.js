@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createCliManager } from "../src/hub/cli-manager.js";
@@ -29,6 +29,7 @@ function fixture(t) {
     requests,
     write,
     ctrl,
+    claudeSettings: path.join(state, ".claude", "settings.json"),
     output: "2.1.9 (Claude Code)",
     release: "2.1.10",
     async run(command, args, options) {
@@ -98,6 +99,7 @@ test("release requests use bounded HTTPS sources without following metadata link
   mock.output = "1.6.2";
   mock.release = { version: "1.6.3", url: "https://invalid.test/PRIVATE" };
   const result = await mock.check("antigravity", { latest: true });
+  assert.equal(mock.calls[0].options.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
   assert.equal(result.updateAvailable, true);
   assert.equal(result.latest, "1.6.3");
   assert.equal(mock.requests.length, 1);
@@ -116,6 +118,47 @@ test("release requests use bounded HTTPS sources without following metadata link
   const failed = await mock.update("antigravity", "1.6.2");
   assert.equal(failed.outcome, "failed");
   assert.doesNotMatch(JSON.stringify(failed), /PRIVATE/);
+  assert.ok(mock.calls.every((c) => c.args[0] === "--version"));
+});
+
+test("Claude tracks the user's channel, preserves the native default, and hides unrelated settings", async (t) => {
+  const mock = fixture(t);
+  for (const [settings, channel] of [
+    [undefined, "latest"],
+    [{ env: { API_KEY: "PRIVATE" } }, "latest"],
+    [{ autoUpdatesChannel: "stable", env: { API_KEY: "PRIVATE" } }, "stable"],
+    [{ autoUpdatesChannel: "latest" }, "latest"],
+  ]) {
+    if (settings) mock.write(mock.claudeSettings, JSON.stringify(settings));
+    const result = await mock.check("claude", { latest: true });
+    assert.equal(result.canUpdate, true);
+    assert.equal(result.method, "claude update · " + channel);
+    assert.equal(mock.requests.at(-1).url, "https://downloads.claude.ai/claude-code-releases/" + channel);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|API_KEY|settings.json/);
+  }
+  const count = mock.requests.length;
+  for (const text of ["bad-json", JSON.stringify({ autoUpdatesChannel: "../../PRIVATE" })]) {
+    mock.write(mock.claudeSettings, text);
+    const result = await mock.update("claude", "2.1.9");
+    assert.equal(result.outcome, "manual");
+    assert.equal(result.installed, "2.1.9");
+    assert.equal(result.latest, null);
+    assert.equal(result.canUpdate, false);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|bad-json/);
+  }
+  assert.equal(mock.requests.length, count);
+  assert.ok(mock.calls.every((c) => c.args[0] === "--version"));
+});
+
+test("changing the Claude channel during a check prevents the old release from being installed", async (t) => {
+  const mock = fixture(t);
+  mock.output = () => {
+    mock.write(mock.claudeSettings, JSON.stringify({ autoUpdatesChannel: "stable" }));
+    return "2.1.9";
+  };
+  const result = await mock.update("claude", "2.1.9");
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.method, "claude update · stable");
   assert.ok(mock.calls.every((c) => c.args[0] === "--version"));
 });
 
@@ -173,8 +216,29 @@ test("native updates use only the resolved executable and verify the result even
   assert.equal(update.command, mock.files.agy);
   assert.deepEqual(update.args, ["update"]);
   assert.equal(update.options.env.DISABLE_AUTOUPDATER, undefined);
-  assert.equal(update.options.timeoutMs, 180000);
+  assert.equal(update.options.env.AGY_CLI_DISABLE_AUTO_UPDATE, undefined);
+  assert.equal(update.options.timeoutMs, 30 * 60 * 1000);
   assert.deepEqual(mock.calls.at(-1).args, ["--version"]);
+});
+
+test("shutdown stops preflight but drains an installer and verifies it under the maintenance lease", async (t) => {
+  const before = fixture(t);
+  before.ctrl.abort();
+  assert.equal((await before.update("claude", "2.1.9")).outcome, "failed");
+  assert.ok(before.calls.every((c) => !c.options.updating));
+  const during = fixture(t);
+  during.output = (_, args, options) => {
+    if (args[0] === "update") {
+      during.ctrl.abort();
+      assert.equal(options.signal, undefined);
+    }
+    return during.ctrl.signal.aborted ? "2.1.10" : "2.1.9";
+  };
+  assert.equal((await during.update("claude", "2.1.9")).outcome, "updated");
+  const verify = during.calls.at(-1);
+  assert.deepEqual(verify.args, ["--version"]);
+  assert.equal(verify.options.signal, undefined);
+  assert.equal(verify.options.timeoutMs, 12000);
 });
 
 test("local project bins and ambiguous Grok releases do not select update commands", async (t) => {
@@ -274,6 +338,21 @@ test("Codex uses a matching global package and prefix, never a guessed npm desti
     mock.files.codex = path.join(prefix, "bin", "codex");
     symlinkSync(entry, mock.files.codex);
     mock.files.npm = mock.write(path.join(prefix, "lib", "node_modules", "npm", "bin", "npm-cli.js"));
+    if (process.getuid() !== 0) {
+      for (const dir of [path.join(prefix, "bin"), path.dirname(path.dirname(pkg)), path.dirname(pkg)]) {
+        chmodSync(dir, 0o555);
+        try {
+          const denied = await mock.update("codex", installed);
+          assert.equal(denied.canUpdate, false);
+          assert.equal(denied.outcome, "manual");
+          assert.match(denied.message, /쓰기 권한/);
+          assert.ok(!JSON.stringify(denied).includes(prefix));
+          assert.ok(mock.calls.every((c) => !c.options.updating));
+        } finally {
+          chmodSync(dir, 0o755);
+        }
+      }
+    }
   }
   const result = await mock.update("codex", installed);
   assert.equal(result.outcome, "updated");

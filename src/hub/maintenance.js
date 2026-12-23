@@ -34,7 +34,18 @@ export function maintenance(hub, { cliManager = createCliManager(hub), loadCatal
     if (!latest && current.info && Date.now() - current.info.checkedAt < 60000) return current;
     const promise = withCliUse(hub, provider, async () => {
       const info = await cliManager.check(provider, { latest });
-      const result = { provider, state: "checked", info };
+      // A local rescan has no release data. Keep the last remote check and
+      // update outcome across tabs until the installation actually changes.
+      const same =
+        !latest &&
+        info.installed &&
+        info.installed === current.info?.installed &&
+        info.method === current.info?.method &&
+        info.canUpdate === current.info?.canUpdate;
+      const result =
+        same && (current.info.latest || current.info.outcome)
+          ? current
+          : { provider, state: "checked", info };
       state.set(provider, result);
       return result;
     }).finally(() => checks.delete(provider));

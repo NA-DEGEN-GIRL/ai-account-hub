@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EFFORT_LEVELS, resolveModel, resolveEffort } from "../providers.js";
+import { EFFORT_LEVELS, agyEffortSuffix, resolveModel, resolveEffort } from "../providers.js";
 import { providers, purposes, supports } from "./store.js";
 import { imageModelPattern, imageModels, modelEfforts } from "./model-catalog.js";
 import { codexModel } from "./codex.js";
@@ -31,7 +31,7 @@ function features(provider) {
   return result;
 }
 
-function validate(provider, defaults) {
+function validate(hub, provider, defaults) {
   const result = {};
   for (const [purpose, entry] of Object.entries(defaults)) {
     if (!features(provider).includes(purpose))
@@ -52,6 +52,12 @@ function validate(provider, defaults) {
         }
         if (provider === "codex" && /^(gpt-image-|chatgpt-image-)/i.test(model))
           throw new SettingsError("GPT Image 모델은 Images API 항목에서 지정하세요.");
+        const suffix = provider === "antigravity" && agyEffortSuffix(model);
+        if (suffix) {
+          const variants = modelEfforts(provider, model.slice(0, suffix.index), hub);
+          if (variants && !variants.includes(suffix[1].toLowerCase()))
+            throw new SettingsError("선택한 모델의 추론 강도를 확인하거나 모델 목록을 갱신하세요.");
+        }
       }
       if (effort) {
         try {
@@ -59,7 +65,7 @@ function validate(provider, defaults) {
         } catch {
           throw new SettingsError("선택한 모델과 추론 강도가 맞지 않습니다.");
         }
-        const supported = modelEfforts(provider, model || inherited(provider, purpose).model);
+        const supported = modelEfforts(provider, model || inherited(provider, purpose).model, hub);
         if ((supported && !supported.includes(effort)) || (purpose === "analysis" && effort === "minimal"))
           throw new SettingsError("선택한 모델에서 지원하는 추론 강도를 선택하세요.");
       }
@@ -110,10 +116,10 @@ export function readSettings(hub, provider) {
 
 export function saveDefaults(hub, input) {
   const { provider, defaults, expectedRevision } = update.parse(input);
-  const normalized = validate(provider, defaults);
   return hub.transaction(() => {
     if ((stored(hub, provider)?.revision ?? 0) !== expectedRevision)
       throw new SettingsError("다른 창에서 설정을 변경했습니다. 최신 설정을 다시 불러오세요.", 409);
+    const normalized = validate(hub, provider, defaults);
     hub.db
       .prepare(
         "INSERT INTO model_defaults(provider,revision,settings) VALUES(?,?,?) " +

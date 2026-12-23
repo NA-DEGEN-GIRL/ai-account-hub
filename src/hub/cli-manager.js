@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -33,6 +33,21 @@ function smallFile(file) {
   const info = lstatSync(file);
   if (!info.isFile() || info.size > limit) throw Error("Invalid CLI metadata");
   return readFileSync(file, "utf8").trim();
+}
+
+// Native Claude Code and 'claude update' share the user setting. Older installs
+// may have no settings file or no channel key, in which case the CLI uses latest.
+function claudeChannel(file) {
+  try {
+    if (!lstatSync(file, { throwIfNoEntry: false })) return "latest";
+    const settings = JSON.parse(smallFile(file));
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
+    const channel = settings.autoUpdatesChannel;
+    if (channel === undefined) return "latest";
+    return channel === "latest" || channel === "stable" ? channel : null;
+  } catch {
+    return null;
+  }
 }
 
 // Maintenance never inherits account keys, host sessions or a request working directory.
@@ -82,13 +97,13 @@ function execute(command, args, { env, cwd, signal, timeoutMs, verbatim, updatin
   });
 }
 
-async function release(provider, fetchImpl, signal) {
+async function release(provider, fetchImpl, signal, channel) {
   // Google publishes one manifest per platform through the official agy bootstrapper.
   const os = windows ? "windows" : "linux";
   const arch = process.arch === "arm64" ? "arm64" : "amd64";
   const url = {
     codex: "https://registry.npmjs.org/@openai%2Fcodex/latest",
-    claude: "https://downloads.claude.ai/claude-code-releases/latest",
+    claude: "https://downloads.claude.ai/claude-code-releases/" + channel,
     antigravity:
       "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" +
       os +
@@ -137,6 +152,8 @@ function scopedEnv(hub, provider, file) {
   return env;
 }
 
+class NpmWriteDenied extends Error {}
+
 function npmRecipe(file, launch, cwd, find) {
   // Bind both the package and the destination to the shim used for inference.
   // Never use the user's default npm prefix (it may be a different copy).
@@ -146,11 +163,22 @@ function npmRecipe(file, launch, cwd, find) {
   const script = windows ? launch.args[0] : realpathSync(file);
   if (
     (windows && launch.via !== "npm-shim") ||
+    (!windows && file !== path.join(prefix, "bin", "codex")) ||
     path.relative(path.join(pkg, "bin", "codex.js"), script) !== "" ||
     !lstatSync(pkg).isDirectory() ||
     JSON.parse(smallFile(path.join(pkg, "package.json"))).name !== "@openai/codex"
   )
     return null;
+  if (!windows) {
+    // npm must replace the bin link and create/rename entries in both directories.
+    // Ask the OS, so ACLs and group permissions of the running service are honored.
+    try {
+      for (const dir of [path.join(prefix, "bin"), modules, path.dirname(pkg)])
+        accessSync(dir, constants.W_OK | constants.X_OK);
+    } catch {
+      throw new NpmWriteDenied();
+    }
+  }
   const npm = windows
     ? path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")
     : realpathSync(find("npm"));
@@ -206,7 +234,12 @@ function recipe(provider, file, launch, cwd, find) {
 
 export function createCliManager(
   hub,
-  { find = findExecutable, run = execute, fetch: fetchImpl = globalThis.fetch } = {},
+  {
+    find = findExecutable,
+    run = execute,
+    fetch: fetchImpl = globalThis.fetch,
+    claudeSettings = path.join(homedir(), ".claude", "settings.json"),
+  } = {},
 ) {
   const signal = hub.stopping?.signal;
   const invoke = (target, options, timeoutMs) =>
@@ -214,11 +247,11 @@ export function createCliManager(
       ...options,
       timeoutMs,
       verbatim: target.verbatim ?? false,
-      signal,
+      signal: options.updating || options.verifying ? undefined : signal,
       env: { ...options.env, ...target.extra },
     });
 
-  async function inspect(provider, latest) {
+  async function inspect(provider, latest, verifying = false) {
     if (typeof provider !== "string" || !Object.hasOwn(commands, provider))
       throw Error("Unknown CLI provider");
     const info = {
@@ -230,6 +263,7 @@ export function createCliManager(
       method: "확인 불가",
       checkedAt: Date.now(),
     };
+    const channel = provider === "claude" ? claudeChannel(claudeSettings) : undefined;
     let plan, options;
     try {
       const file = find(commands[provider]);
@@ -244,6 +278,7 @@ export function createCliManager(
         options = {
           cwd: privateDir(path.join(hub.state, "cli-maintenance")),
           env: scopedEnv(hub, provider, file),
+          verifying,
         };
         const launch = resolveSpawn(file, ["--version"], options.env);
         if (provider === "muse") {
@@ -272,13 +307,19 @@ export function createCliManager(
         info.method = "수동 업데이트";
         try {
           plan = recipe(provider, file, launch, options.cwd, find);
-        } catch {
-          /* Unsupported installation layout. */
+        } catch (error) {
+          if (error instanceof NpmWriteDenied)
+            info.message =
+              "현재 사용자에게 npm 전역 설치 폴더의 쓰기 권한이 없습니다. 설치한 계정으로 직접 업데이트해 주세요.";
+        }
+        if (provider === "claude" && !channel) {
+          info.message = "Claude Code의 업데이트 채널을 확인할 수 없습니다. 설정에서 채널을 확인해 주세요.";
+          plan = null;
         }
         if (plan) {
-          info.method = plan.method;
+          info.method = channel ? plan.method + " · " + channel : plan.method;
           info.canUpdate = true;
-        } else info.message = "이 CLI는 설치에 사용한 도구로 업데이트해 주세요.";
+        } else info.message ??= "이 CLI는 설치에 사용한 도구로 업데이트해 주세요.";
       }
     } catch {
       info.installed = null;
@@ -293,7 +334,7 @@ export function createCliManager(
             if (data.currentVersion === info.installed && data.installedVersion === info.installed)
               info.latest = version(data.latestVersion);
           }
-        } else info.latest = await release(provider, fetchImpl, signal);
+        } else if (channel !== null) info.latest = await release(provider, fetchImpl, signal, channel);
       } catch {
         /* Do not forward network or process errors. */
       }
@@ -314,9 +355,12 @@ export function createCliManager(
     if (!info.updateAvailable) return { ...info, outcome: "unchanged", message: "이미 최신 버전입니다." };
     // Re-check after network access, immediately before the only mutating call.
     const current = await inspect(provider, false);
+    if (signal?.aborted)
+      return { ...info, outcome: "failed", message: "서비스 종료 요청으로 업데이트를 시작하지 않았습니다." };
     if (
       current.info.installed !== expectedVersion ||
       !current.plan ||
+      current.info.method !== info.method ||
       current.plan.command !== before.plan.command ||
       JSON.stringify(current.plan.args) !== JSON.stringify(before.plan.args)
     )
@@ -327,13 +371,16 @@ export function createCliManager(
       };
     let ok = true;
     try {
-      await invoke(current.plan, { ...current.options, updating: true }, 180000);
+      // Once an installer can be replacing files, ordinary server shutdown must
+      // drain it and its verification under the same lease. Only the independent
+      // 30-minute watchdog may stop a hung installer.
+      await invoke(current.plan, { ...current.options, updating: true }, 30 * 60 * 1000);
     } catch {
       ok = false;
     }
-    const after = (await inspect(provider, false)).info;
-    after.latest = info.latest;
-    after.updateAvailable = after.installed ? newer(info.latest, after.installed) : null;
+    const after = (await inspect(provider, false, true)).info;
+    after.latest = provider === "claude" && after.method !== info.method ? null : info.latest;
+    after.updateAvailable = after.installed && after.latest ? newer(after.latest, after.installed) : null;
     if (ok && after.installed && newer(after.installed, expectedVersion))
       return { ...after, outcome: "updated", message: "설치 버전이 변경되었습니다." };
     return {

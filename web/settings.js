@@ -127,9 +127,17 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
     try {
       const state = await api("/api/cli/" + type, { provider, ...data });
       versions.set(provider, state);
+      if (type === "status" && state.state === "idle") return versionRequest(provider, "check");
       if (state.state === "updating") setTimeout(() => versionRequest(provider, "status"), 1500);
     } catch (e) {
-      versions.set(provider, { info: prior.info, error: e.message || "버전을 다시 확인하세요." });
+      if (type === "status" || (type === "update" && !e.status)) {
+        versions.set(provider, {
+          state: "updating",
+          info: prior.info,
+          error: "서버에 다시 연결해 업데이트 상태를 확인하고 있습니다.",
+        });
+        setTimeout(() => versionRequest(provider, "status"), 4000);
+      } else versions.set(provider, { info: prior.info, error: e.message || "버전을 다시 확인하세요." });
     }
     versionView(provider);
   }

@@ -113,6 +113,21 @@ test("agy suffix wins over a saved effort and only known saved variants can chan
   await assert.rejects(ask({ model: "gemini-4-carbon-low", effort: "high" }), /conflicts/);
   save({ chat: { model: "gemini-4-carbon-high" } });
   await assert.rejects(ask({ effort: "xhigh" }), /conflicts/);
+  const other = new Hub(h.home);
+  try {
+    other.db.prepare("INSERT INTO model_catalog VALUES(?,?)").run(
+      "antigravity",
+      JSON.stringify({
+        checkedAt: Date.now(),
+        models: ["low", "high"].map((level) => ({ id: "gemini-future-" + level, efforts: [level] })),
+      }),
+    );
+    save({ chat: { model: "gemini-future-high", effort: "high" } });
+    assert.equal((await ask({ effort: "low" })).model, "gemini-future-low");
+    await assert.rejects(ask({ effort: "medium" }), /conflicts/);
+  } finally {
+    other.close();
+  }
 });
 
 test("a CLI update blocks account selection and an in-flight request blocks maintenance", async (t) => {

@@ -63,9 +63,7 @@ const builtins = {
   muse: [{ id: "muse-spark-1.2", efforts: ["none", "minimal", ...toUltra] }],
 };
 
-export function modelEfforts(provider, model) {
-  if (!model || !Object.hasOwn(builtins, provider)) return;
-  const entries = builtins[provider];
+function lookupEfforts(provider, model, entries) {
   const exact = entries.find(({ id }) => id === model);
   if (exact) return exact.efforts?.slice();
   if (provider === "antigravity") {
@@ -76,11 +74,24 @@ export function modelEfforts(provider, model) {
   }
 }
 
-const cache = new WeakMap();
+export function modelEfforts(provider, model, hub) {
+  if (!model || !Object.hasOwn(builtins, provider)) return;
+  const models = hub && readCatalog(hub, provider).models;
+  return (
+    (models && lookupEfforts(provider, model, models)) ?? lookupEfforts(provider, model, builtins[provider])
+  );
+}
+
+const pending = new WeakMap();
 const maxBytes = 4 * 1024 * 1024;
 const exec = promisify(execFile);
 const sources = { codex: "Codex CLI", antigravity: "Antigravity CLI", grok: "Grok CLI 캐시" };
 const basic = "기본 목록";
+const modelIds = {
+  codex: /^(?:gpt-\d|o\d|codex-)[a-z0-9.-]{0,70}$/,
+  grok: /^grok-\d+(?:\.\d+)*$/,
+  antigravity: /^(?:gemini-[a-z0-9.-]{1,70}|claude-(?:sonnet|opus|haiku)-[a-z0-9.-]{1,58})$/,
+};
 
 function distinct(models) {
   const seen = new Set();
@@ -97,11 +108,8 @@ function parseCli(provider, text) {
   if (provider === "antigravity") {
     const models = [];
     for (const line of stripVTControlCharacters(text).split(/\r?\n/)) {
-      const id =
-        /^(gemini-[a-z0-9.-]{1,70}|claude-(?:sonnet|opus|haiku)-[a-z0-9.-]{1,58})\s+(?:Gemini |Claude |Orchestrator )/.exec(
-          line.trim(),
-        )?.[1];
-      if (id) models.push(record(id, [id.split("-").at(-1)]));
+      const id = /^(\S+)\s+(?:Gemini |Claude |Orchestrator )/.exec(line.trim())?.[1];
+      if (id && modelIds.antigravity.test(id)) models.push(record(id, [id.split("-").at(-1)]));
     }
     return distinct(models);
   }
@@ -110,8 +118,7 @@ function parseCli(provider, text) {
     return distinct(
       Object.entries(models).flatMap(([id, entry]) => {
         const info = entry?.info;
-        if (!/^grok-\d+(?:\.\d+)*$/.test(id) || id.length > 80 || info?.id !== id || info.hidden !== false)
-          return [];
+        if (!modelIds.grok.test(id) || id.length > 80 || info?.id !== id || info.hidden !== false) return [];
         return [
           record(
             id,
@@ -124,12 +131,7 @@ function parseCli(provider, text) {
   return distinct(
     models.flatMap((item) => {
       const id = item?.slug;
-      if (
-        item?.visibility !== "list" ||
-        typeof id !== "string" ||
-        !/^(?:gpt-\d|o\d|codex-)[a-z0-9.-]{0,70}$/.test(id)
-      )
-        return [];
+      if (item?.visibility !== "list" || typeof id !== "string" || !modelIds.codex.test(id)) return [];
       return [
         record(
           id,
@@ -229,9 +231,42 @@ async function firstAvailable(hub, accounts, signal, load) {
   }
 }
 
-async function discover(hub, provider, previous) {
+// A dashboard and a stdio worker can be different processes. Read the current
+// row even for an already open hub. Never store CLI output or account metadata.
+function readCatalog(hub, provider) {
+  const row = hub.db.prepare("SELECT catalog FROM model_catalog WHERE provider=?").get(provider);
+  if (!row || row.catalog.length > 65536) return {};
+  let saved;
+  try {
+    saved = JSON.parse(row.catalog);
+  } catch {
+    return {};
+  }
+  if (!Number.isSafeInteger(saved?.checkedAt)) return {};
+  const data = { checkedAt: saved.checkedAt };
+  if (modelIds[provider] && Array.isArray(saved.models)) {
+    const models = saved.models
+      .slice(0, 128)
+      .filter(
+        (entry) =>
+          typeof entry?.id === "string" && entry.id.length <= 80 && modelIds[provider].test(entry.id),
+      )
+      .map(({ id, efforts }) => record(id, Array.isArray(efforts) ? efforts : []));
+    if (models.length) data.models = models;
+  }
+  if (provider === "codex" && Array.isArray(saved.images)) {
+    const images = saved.images
+      .slice(0, 128)
+      .filter((id) => typeof id === "string" && imageModelPattern.test(id));
+    if (images.length) data.images = images;
+  }
+  if (["missing", "failed"].includes(saved.cliStatus)) data.cliStatus = saved.cliStatus;
+  if (["missing", "failed"].includes(saved.imageStatus)) data.imageStatus = saved.imageStatus;
+  return data;
+}
+
+async function discover(hub, provider) {
   const checkedAt = Date.now();
-  if (!sources[provider]) return { ...previous, checkedAt, message: "이 CLI는 기본 목록을 제공합니다." };
   const signal = AbortSignal.any([hub.stopping.signal, AbortSignal.timeout(12000)]);
   const accounts = hub.list().filter((a) => a.enabled && a.provider === provider);
   const cli = accounts.filter((a) => a.mode !== "key");
@@ -241,56 +276,67 @@ async function discover(hub, provider, previous) {
     provider === "codex" &&
       firstAvailable(hub, keys, signal, (a) => readImages(process.env[a.keyRef].trim(), signal)),
   ]);
-  const result = { ...previous, checkedAt };
+  // A failed channel must not overwrite a good result from another handle.
+  // Do not hold the SQLite writer lock while waiting for a CLI or the API.
+  hub.transaction(() => {
+    const previous = readCatalog(hub, provider);
+    if (previous.checkedAt > checkedAt) return;
+    const data = { checkedAt, models: models || previous.models };
+    if (!models) data.cliStatus = cli.length ? "failed" : "missing";
+    if (provider === "codex") {
+      data.images = images || previous.images;
+      if (!images) data.imageStatus = keys.length ? "failed" : "missing";
+    }
+    hub.db
+      .prepare(
+        "INSERT INTO model_catalog(provider,catalog) VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET catalog=excluded.catalog",
+      )
+      .run(provider, JSON.stringify(data));
+  });
+}
+
+// Normal reads never start a process or contact a provider. Only in-flight
+// work is coalesced in memory, and only inside the same hub.
+export async function modelCatalog(hub, provider, { refresh = false } = {}) {
+  if (typeof provider !== "string" || !Object.hasOwn(builtins, provider))
+    throw Error("지원하지 않는 서비스입니다.");
+  if (refresh === true && sources[provider]) {
+    if (!pending.has(hub)) pending.set(hub, new Map());
+    const jobs = pending.get(hub);
+    if (!jobs.has(provider))
+      jobs.set(
+        provider,
+        discover(hub, provider).finally(() => jobs.delete(provider)),
+      );
+    await jobs.get(provider);
+  }
+  const saved = readCatalog(hub, provider);
+  const result = {
+    models: saved.models ?? builtins[provider],
+    source: saved.models ? sources[provider] : basic,
+  };
+  if (saved.checkedAt) result.checkedAt = saved.checkedAt;
   const notices = [];
-  delete result.message;
-  if (models) {
-    result.models = models;
-    result.source = sources[provider];
-  } else
+  if (!sources[provider] && refresh === true) {
+    result.checkedAt = Date.now();
+    notices.push("이 CLI는 기본 목록을 제공합니다.");
+  }
+  if (saved.cliStatus)
     notices.push(
-      cli.length ? "CLI 목록을 확인하지 못해 기존 목록을 표시합니다." : "활성화된 로그인 계정이 없습니다.",
+      saved.cliStatus === "failed"
+        ? "CLI 목록을 확인하지 못해 기존 목록을 표시합니다."
+        : "활성화된 로그인 계정이 없습니다.",
     );
   if (provider === "codex") {
-    if (images) {
-      result.imageModels = [...new Set([...images, ...imageModels])];
-      result.imageSource = "OpenAI API + 기본 목록";
-    } else
+    result.imageModels = [...new Set([...(saved.images || []), ...imageModels])];
+    result.imageSource = saved.images ? "OpenAI API + 기본 목록" : basic;
+    if (saved.imageStatus)
       notices.push(
-        keys.length
+        saved.imageStatus === "failed"
           ? "이미지 모델을 확인하지 못해 기존 목록을 표시합니다."
           : "사용 가능한 OpenAI API 키가 없습니다.",
       );
   }
   if (notices.length) result.message = notices.join(" ");
-  return result;
-}
-
-// Never start a process or contact a provider on a normal page load. Coalesce
-// refreshes within one hub only, keeping credentials out of the result cache.
-export async function modelCatalog(hub, provider, { refresh = false } = {}) {
-  if (typeof provider !== "string" || !Object.hasOwn(builtins, provider))
-    throw Error("지원하지 않는 서비스입니다.");
-  if (!cache.has(hub)) cache.set(hub, new Map());
-  const state = cache.get(hub);
-  if (!state.has(provider))
-    state.set(provider, {
-      value: {
-        models: builtins[provider],
-        source: basic,
-        ...(provider === "codex" && { imageModels, imageSource: basic }),
-      },
-    });
-  const entry = state.get(provider);
-  if (refresh === true) {
-    entry.pending ??= discover(hub, provider, entry.value)
-      .then((value) => {
-        entry.value = value;
-      })
-      .finally(() => {
-        delete entry.pending;
-      });
-    await entry.pending;
-  }
-  return structuredClone(entry.value);
+  return structuredClone(result);
 }

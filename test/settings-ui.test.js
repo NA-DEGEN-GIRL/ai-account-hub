@@ -168,6 +168,9 @@ test(
     await page.reload();
     await page.click("[data-tab=settings]");
     await page.getByText(/창을 닫아도 업데이트가 계속됩니다/).waitFor();
+    await page.route("**/api/cli/status", (route) => route.abort(), { times: 1 });
+    await page.getByText(/서버에 다시 연결해/).waitFor();
+    assert.equal(await page.locator("#updateCli").count(), 0);
     gate.resolve();
     await page.getByText(/1.0.0 → 1.0.1 업데이트 완료/).waitFor();
     assert.equal(await page.locator("#updateCli").count(), 0);

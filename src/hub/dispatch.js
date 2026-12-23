@@ -36,7 +36,7 @@ const media = {
 
 // A suffixed agy ID is also an explicit effort selection. Only rewrite a
 // saved ID, and only if the catalog actually contains that variant.
-function launchOptions(provider, input, saved) {
+function launchOptions(hub, provider, input, saved) {
   let model = input.model ?? saved?.model;
   let effort = input.effort;
   const suffix = provider === "antigravity" && agyEffortSuffix(model);
@@ -44,7 +44,7 @@ function launchOptions(provider, input, saved) {
     const implied = suffix[1].toLowerCase();
     if (effort && implied !== effort) {
       const family = model.slice(0, suffix.index);
-      if (input.model !== undefined || !modelEfforts(provider, family)?.includes(effort))
+      if (input.model !== undefined || !modelEfforts(provider, family, hub)?.includes(effort))
         throw Error("effort conflicts with the agy model suffix. Specify a compatible model and effort.");
       model = family + "-" + effort;
     }
@@ -55,7 +55,7 @@ function launchOptions(provider, input, saved) {
     if (
       input.model === undefined ||
       model.trim() === saved.model ||
-      modelEfforts(provider, model.trim())?.includes(saved.effort)
+      modelEfforts(provider, model.trim(), hub)?.includes(saved.effort)
     )
       effort = saved.effort;
   }
@@ -72,14 +72,14 @@ function applyDefaults(hub, name, provider, purpose, args) {
     if (purpose === "image") args.imageApiModel = defaults.imageApi?.model;
   } else if (name.startsWith("llm_tmux_")) {
     // Resolve only after checking the live pane, under the session lock.
-    args.launchDefaults = () => launchOptions(provider, args, saved);
+    args.launchDefaults = () => launchOptions(hub, provider, args, saved);
   } else {
     if (purpose === "video" && saved) {
       // Preserve pre-upgrade fingerprints for both keyed and keyless jobs.
       const model = resolveModel(provider, args.model);
       args.videoIdentity = { model, effort: resolveEffort(provider, args.effort, model) };
     }
-    Object.assign(args, launchOptions(provider, args, saved));
+    Object.assign(args, launchOptions(hub, provider, args, saved));
   }
 }
 

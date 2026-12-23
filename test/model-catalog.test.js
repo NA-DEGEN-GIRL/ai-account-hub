@@ -123,6 +123,17 @@ test("explicit refresh tries enabled keys via bounded GET only and preserves the
   assert.deepEqual(a.imageModels, ["gpt-image-3", "gpt-image-2.7", ...imageModels]);
   assert.doesNotMatch(JSON.stringify(a), /private-fixture|HUB_KEY_/);
   assert.deepEqual(await modelCatalog(hub, "codex"), a);
+  const other = new Hub(hub.home);
+  try {
+    assert.deepEqual(await modelCatalog(other, "codex"), a);
+    assert.equal(seen.length, 2);
+    assert.doesNotMatch(
+      other.db.prepare("SELECT catalog FROM model_catalog WHERE provider='codex'").get().catalog,
+      /private-fixture|HUB_KEY_|Bearer/,
+    );
+  } finally {
+    other.close();
+  }
   const failed = await modelCatalog(hub, "codex", { refresh: true });
   assert.deepEqual(failed.imageModels, a.imageModels);
   assert.match(failed.message, /이미지 모델/);
@@ -159,6 +170,52 @@ test("CLI refresh extracts only listed model identifiers and supported effort le
   const agy = await modelCatalog(hub, "antigravity", { refresh: true });
   assert.deepEqual(agy.models, [{ id: "gemini-4-carbon-medium", efforts: ["medium"] }]);
   assert.doesNotMatch(JSON.stringify([codex, agy]), /private-fixture/);
+  assert.deepEqual(modelEfforts("codex", "gpt-7-test", hub), ["high"]);
+  assert.deepEqual(modelEfforts("antigravity", "gemini-4-carbon", hub), ["medium"]);
+  assert.deepEqual(modelEfforts("antigravity", "gemini-4-carbon"), ["low", "medium", "high"]);
+});
+
+test("new and changed CLI families are visible to existing and reopened hub handles without spawning", async (t) => {
+  const hub = await fixture(t);
+  const provider = "antigravity",
+    family = "gemini-5-fixture";
+  hub.add({ id: "test-account", provider });
+  const peer = new Hub(hub.home);
+  try {
+    assert.equal(modelEfforts(provider, family, peer), undefined);
+    await modelCatalog(peer, provider);
+    await mockCli(
+      hub,
+      "agy",
+      ["--no-server", "models"],
+      family + "-low\tGemini Fixture (Low)\n" + family + "-high\tGemini Fixture (High)\n",
+    );
+    const first = await modelCatalog(hub, provider, { refresh: true });
+    assert.deepEqual(await modelCatalog(peer, provider), first);
+    assert.deepEqual(modelEfforts(provider, family, peer), ["low", "high"]);
+    assert.deepEqual(modelEfforts(provider, family + "-high", peer), ["high"]);
+    await mockCli(hub, "agy", ["--no-server", "models"], family + "-xhigh\tGemini Fixture (XHigh)\n");
+    const second = await modelCatalog(peer, provider, { refresh: true });
+    assert.deepEqual(await modelCatalog(hub, provider), second);
+    assert.deepEqual(modelEfforts(provider, family, hub), ["xhigh"]);
+    assert.equal(modelEfforts(provider, family + "-high", hub), undefined);
+    assert.deepEqual(modelEfforts(provider, "gemini-4-carbon", hub), ["low", "medium", "high"]);
+    assert.doesNotMatch(
+      hub.db.prepare("SELECT catalog FROM model_catalog WHERE provider=?").get(provider).catalog,
+      /test-account|Gemini Fixture/,
+    );
+  } finally {
+    peer.close();
+  }
+  const reopened = new Hub(hub.home);
+  try {
+    assert.deepEqual(modelEfforts(provider, family, reopened), ["xhigh"]);
+    reopened.db.prepare("UPDATE model_catalog SET catalog=? WHERE provider=?").run("invalid", provider);
+    assert.equal(modelEfforts(provider, family, hub), undefined);
+    assert.equal((await modelCatalog(hub, provider)).source, "기본 목록");
+  } finally {
+    reopened.close();
+  }
 });
 
 test("Grok only reads the selected profile's public model metadata", async (t) => {
