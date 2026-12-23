@@ -504,7 +504,8 @@ async function restoreManual(id, version) {
 $("closeManager").onclick = () => $("manager").close();
 $("manager").onclose = () => {
   if ($("manager").open) return;
-  restoreFocus("manage-" + managedId);
+  // Saving an alias can replace the original opener while the dialog is open.
+  $("manage-" + managedId)?.focus();
   managedId = undefined;
   dialogVersion++;
   clearSteps();
