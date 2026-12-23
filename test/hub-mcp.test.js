@@ -47,6 +47,9 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
     assert.ok(muse.inputSchema.properties[key]);
   assert.match(muse.description, /State at about 5 seconds/);
   assert.match(muse.description, /keyless/);
+  const analysis = tools.find((x) => x.name === "video_understand");
+  assert.match(analysis.description, /video_view.*paid.*video_read.*uploads entire clips/);
+  assert.match(analysis.inputSchema.properties.effort.description, /API keys.*xhigh.*max/);
   for (const [name, args] of [
     ["image_generate", { prompt: "fixture", idempotencyKey: "progress-only" }],
     ["video_understand", { videoPath: path.join(h.exchange, "missing.mp4"), mode: "summary" }],

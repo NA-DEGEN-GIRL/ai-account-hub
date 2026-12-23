@@ -53,7 +53,9 @@ function copyRoute(hub, provider, { purpose, order, mode }, ids, accounts) {
     if (!mapped.length) return false;
     // Automatic selection depends on local priorities, ID tie-breaks and billing.
     // Preserve it only if it produces this order without a possible paid fallback.
-    const eligible = accounts.filter((a) => supports(a, purpose));
+    const eligible = accounts.filter(
+      (a) => supports(a, purpose) && (purpose !== "analysis" || a.mode !== "key"),
+    );
     const current = eligible.filter((a) => a.enabled).map((a) => a.id);
     if (!eligible.some((a) => a.mode === "key") && isDeepStrictEqual(current, mapped)) {
       hub.setRoute({ provider, purpose, order: [] });
@@ -64,7 +66,7 @@ function copyRoute(hub, provider, { purpose, order, mode }, ids, accounts) {
   return true;
 }
 
-function copyDefaults(hub, provider, incoming) {
+export function copyDefaults(hub, provider, incoming) {
   // An empty choice resets that purpose in the settings editor. A transfer
   // only carries explicitly saved choices and cannot request such a reset.
   if (Object.values(incoming).some((choice) => !choice?.model && !choice?.effort)) return false;

@@ -42,7 +42,7 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimi
   try {
     status = await withAccount(hub, a, async () => {
       const exe = PROVIDERS[a.provider].executable;
-      if (a.mode === "key" && purpose === "image") return "key-present";
+      if (a.mode === "key" && ["image", "analysis"].includes(purpose)) return "key-present";
       if (!findExecutable(exe)) return "cli-missing";
       if (a.mode === "key") return "key-present";
       const args = statusArgs[a.provider];
@@ -187,6 +187,7 @@ async function waitForMedia(hub, waiting, deadline, signal) {
 
 export async function route(hub, { provider, purpose = "chat", account, signal, check = probe }, execute) {
   const reasons = [];
+  let cleanupWarning;
   const candidates = hub.candidates(provider, purpose, account);
   const pending = [...candidates],
     waiting = [];
@@ -260,11 +261,14 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
           continue;
         }
         if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
-        reasons.push(
-          hub.callId(a.id) +
-            "=" +
-            (e.message === "Request requires an OpenAI Images API key" ? "api-key-required" : "rejected"),
-        );
+        const reason =
+          purpose === "analysis" && /^VIDEO_API_[A-Z_]{1,40}$/.test(e.safeCode)
+            ? e.safeCode
+            : e.message === "Request requires an OpenAI Images API key"
+              ? "api-key-required"
+              : "rejected";
+        if (purpose === "analysis" && e.cleanupWarning) cleanupWarning = e.cleanupWarning;
+        reasons.push(hub.callId(a.id) + "=" + reason);
         continue;
       }
       try {
@@ -277,6 +281,8 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
       } catch {
         console.error("Activity log unavailable after execution");
       }
+      if (cleanupWarning)
+        return { ...result, warning: [result.warning, cleanupWarning].filter(Boolean).join(" ") };
       return result;
     } finally {
       releaseUse?.();
@@ -284,5 +290,6 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
     }
   }
   reasons.push(...waiting.map((a) => hub.callId(a.id) + "=busy"));
-  throw Error("No available " + provider + " account (" + reasons.join(", ") + ")");
+  const message = "No available " + provider + " account (" + reasons.join(", ") + ")";
+  throw Error(cleanupWarning ? message + " " + cleanupWarning : message);
 }

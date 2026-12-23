@@ -1046,9 +1046,7 @@ function loadOrder() {
   cancelOrderDrag?.();
   const p = $("service").value,
     t = $("purpose").value;
-  const list = (view?.accounts || []).filter(
-    (a) => a.provider === p && !(t === "analysis" && a.mode === "key"),
-  );
+  const list = (view?.accounts || []).filter((a) => a.provider === p);
   const group = view?.defaultBilling?.[p]?.[t];
   const manual = selectedRoute();
   const defaults = list.filter((a) => a.enabled && group === (a.mode === "key" ? "api" : "login"));
@@ -1091,6 +1089,12 @@ function loadOrder() {
       ? "목록에 있는 로그인 계정만 사용합니다."
       : "우선순위 숫자가 낮은 로그인 계정부터 사용합니다.";
   else billing.textContent = "";
+  if (t === "analysis" && list.some((a) => a.mode === "key")) {
+    const detail = groups.has(true)
+      ? "API로 분석할 때는 구간을 지정해도 전체 영상을 OpenAI에 업로드합니다."
+      : "영상 분석은 기본적으로 로그인 계정만 사용합니다. API 키를 쓰려면 이 순서에 추가하거나 호출 ID로 지정하세요.";
+    billing.textContent = [billing.textContent, detail].filter(Boolean).join(" ");
+  }
 }
 function editOrder(next, message, focusId) {
   routeDrafts.set(currentRoute(), next);

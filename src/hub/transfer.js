@@ -8,8 +8,18 @@ import { acquire, serialized, withStableLogin, withCliUse } from "./locks.js";
 import { emailKey, fingerprint, installLogin, loginDescriptor, selectedLogin } from "./transfer-login.js";
 import { snapshotTransferSettings, applyTransferSettings } from "./transfer-settings.js";
 import { importPrivateKey, resolveApiKey, storedKeyValue } from "./private-keys.js";
+import {
+  compareSettings,
+  digest,
+  exportSettings,
+  importSettings,
+  settingsIdentity,
+  settingsPacket,
+  settingsRequest,
+  summaries,
+  summarizeSettings,
+} from "./transfer-existing.js";
 
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const options = z.strictObject({
   names: z.boolean(),
   credentials: z.boolean(),
@@ -19,6 +29,7 @@ const options = z.strictObject({
 });
 export const requestSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("preview") }),
+  settingsRequest,
   z.strictObject({
     action: z.literal("apply"),
     stamp: digest,
@@ -95,7 +106,7 @@ function currentKeyDigest(hub, account, env) {
   const value = readApiKey(hub, account, env);
   return value ? apiKeyDigest(account.provider, value) : null;
 }
-export async function inventory(hub, source = false, env = process.env) {
+export async function inventory(hub, source = false, env = process.env, includeSettings = true) {
   const prior = state(hub);
   const waiting = source ? new Map() : pending(hub);
   const aliases = new Map(
@@ -149,12 +160,16 @@ export async function inventory(hub, source = false, env = process.env) {
         key: key ?? waiting.get(a.id) ?? null,
         subject,
       };
+      if (includeSettings) row.settingsId = key ? settingsIdentity(row) : null;
       return source ? { ...row, identity, portable, alias, enabled: a.enabled } : row;
     }),
   );
   check(prior === state(hub));
   const blocked = providers.filter((provider) => billingConflict(hub, provider));
-  return { version: 2, revision: prior, accounts, blocked, reserved: reserved(hub) };
+  const result = { version: 2, revision: prior, accounts, blocked, reserved: reserved(hub) };
+  if (includeSettings) result.settings = summarizeSettings(hub);
+  check(prior === state(hub));
+  return result;
 }
 function billingConflict(hub, provider) {
   const before = hub.defaultBilling(provider);
@@ -166,6 +181,7 @@ function billingConflict(hub, provider) {
 }
 const targetSchema = z.strictObject({
   version: z.union([z.literal(1), z.literal(2)]),
+  settings: summaries.optional(),
   blocked: z.array(z.enum(providers)),
   revision: digest,
   reserved: z.array(accountId),
@@ -178,6 +194,7 @@ const targetSchema = z.strictObject({
       busy: z.boolean(),
       key: digest.nullable(),
       subject: digest.nullable(),
+      settingsId: digest.nullable().optional(),
     }),
   ),
 });
@@ -230,12 +247,99 @@ export function preview(source, target, destination) {
       portable: a.portable && status === "new",
     };
   });
-  return { stamp: fingerprint(destination, source, remote), rows };
+  const settings = compareSettings(source, remote);
+  return { stamp: fingerprint(destination, source, remote), rows, ...(settings ? { settings } : {}) };
+}
+
+// Lock credentials during each local snapshot or write. The SSH round trip
+// never holds the database write lock. Recheck the destination inside it.
+async function existingSettings(hub, inv, selection, env, operation) {
+  const held = [];
+  try {
+    const rows = inv.accounts.filter((a) => selection.providers.includes(a.provider));
+    for (const a of rows) {
+      check(a.settingsId && !a.busy);
+      const unlock = acquire(hub, "use:" + a.id + ":settings", { excludes: "auth:" + a.id });
+      if (!unlock) throw new TransferError("busy");
+      held.push(unlock);
+    }
+    // External CLI logins can change without touching the hub database.
+    // Finish every probe before releasing any of the account leases.
+    const probes = await Promise.allSettled(
+      rows
+        .filter((a) => a.mode !== "key" && !a.subject)
+        .map(async (a) => {
+          const signal = AbortSignal.any([hub.stopping.signal, AbortSignal.timeout(20000)]);
+          const email = await serialized(
+            hub,
+            "probe:" + a.id,
+            signal,
+            () => readIdentity(hub, hub.get(a.id), signal),
+            2500,
+          );
+          check(emailKey(a.provider, email) === a.key);
+        }),
+    );
+    check(probes.every((p) => p.status === "fulfilled"));
+    return hub.transaction(() => {
+      hub.stopping.signal.throwIfAborted();
+      check(inv.revision === state(hub));
+      for (const a of rows) {
+        const current = hub.get(a.id);
+        if (a.mode === "key") check(currentKeyDigest(hub, current, env) === a.key);
+        else if (a.subject) check(loginDescriptor(hub, current, a.key).subject === a.subject);
+      }
+      const result = operation();
+      hub.stopping.signal.throwIfAborted();
+      return result;
+    });
+  } catch (error) {
+    if (error instanceof TransferError || hub.stopping.signal.aborted) throw error;
+    throw new TransferError("changed");
+  } finally {
+    for (const release of held) release();
+  }
+}
+
+export async function prepareSettings(hub, source, target, destination, input, env = process.env) {
+  const { stamp, ...request } = settingsRequest.parse(input);
+  const plan = preview(source, target, destination);
+  if (!plan.settings) throw new TransferError("update");
+  check(
+    plan.stamp === stamp &&
+      request.providers.every((name) => plan.settings.some((row) => row.provider === name && row.matched)),
+  );
+  const packet = { ...request, revision: target.revision };
+  if (request.direction === "push")
+    packet.data = await existingSettings(hub, source, request, env, () =>
+      exportSettings(hub, source, request),
+    );
+  return settingsPacket.parse(packet);
+}
+
+export async function receiveSettings(hub, target, input, env = process.env) {
+  const result = settingsPacket.safeParse(input);
+  check(result.success && target.settings && result.data.revision === target.revision);
+  const request = result.data;
+  await pollIO();
+  return existingSettings(hub, target, request, env, () =>
+    request.direction === "push"
+      ? importSettings(hub, target, request, request.data)
+      : exportSettings(hub, target, request),
+  );
+}
+
+export function finishPull(hub, source, target, request, data, env = process.env) {
+  check(request.direction === "pull" && target.settings);
+  return existingSettings(hub, source, request, env, () =>
+    importSettings(hub, source, request, data, target.settings),
+  );
 }
 
 // Only explicitly selected credentials enter the SSH packet. Reread them
 // under exclusive leases and reject any change since the preview.
 export async function prepare(hub, source, target, destination, request, env = process.env) {
+  check(request?.action === "apply");
   const { ids, options: opts, stamp } = requestSchema.parse(request);
   const plan = preview(source, target, destination);
   check(stamp === plan.stamp && state(hub) === source.revision);

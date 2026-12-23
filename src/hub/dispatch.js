@@ -116,7 +116,9 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     if (name === "llm_requests") return { ...result, requests: result.requests.map(callIdView(hub).record) };
     return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
   });
-  if (!http && !paid) return request;
+  // Analysis can reach either the cancellable CLI or the paid Responses API.
+  // Track it until the route finishes so stdio shutdown can drain API results.
+  if (!http && !paid && name !== "video_understand") return request;
   hub.activeRequests.add(request);
   try {
     return await request;
@@ -133,10 +135,10 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     [input.videoPath, input.comparePath].some((file) => file && !path.isAbsolute(file))
   )
     throw Error("Provide an absolute video path on the MCP host");
-  const call = () =>
+  const call = (billable = paid) =>
     handler(
       args,
-      paid
+      billable
         ? {
             ...extra,
             signal: undefined,
@@ -185,7 +187,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     return route(hub, { provider, purpose, account, signal }, async (a) => {
       if (session) pin(hub, provider, session, a.id);
       try {
-        const body = await call();
+        const body = await call(paid || (purpose === "analysis" && a.mode === "key"));
         return { ...body, accountId: body.accountId ?? a.id };
       } catch (e) {
         if (session && !args.sent && (await hasSession(args).catch(() => true)) === false)

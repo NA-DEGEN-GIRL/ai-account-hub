@@ -60,18 +60,20 @@ public partial class MainWindow : Window
         if (profile == null || closing) return;
         var dialog = new TransferDialog(profile) { Owner = this };
         if (dialog.ShowDialog() != true || closing) return;
-        // Keep the existing tunnel. Only reload on request, because the server tab can have unsaved edits.
-        if (dashboards[1] is { Ready: true, Connected: true } server)
+        // Either dashboard can contain unsaved edits.
+        int target = dialog.DestinationIsLocal ? 0 : 1;
+        string label = target == 0 ? "이 PC" : "서버";
+        if (dashboards[target] is { Ready: true, Connected: true } page)
         {
-            if (MessageBox.Show(this, "서버 화면을 새로 고칠까요? 저장하지 않은 서버 설정은 사라집니다.",
-                "서버 화면 열기", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
-                == MessageBoxResult.Yes && dashboards[1] == server && server.Connected)
+            if (MessageBox.Show(this, $"{label} 화면을 새로 고칠까요? 이 화면에서 저장하지 않은 설정은 사라집니다.",
+                $"{label} 화면 열기", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+                == MessageBoxResult.Yes && dashboards[target] == page && page.Connected)
             {
-                try { server.Browser.Reload(); }
-                catch (InvalidOperationException) { RemovePage(1); }
+                try { page.Browser.Reload(); }
+                catch (InvalidOperationException) { RemovePage(target); }
             }
         }
-        ShowTarget(1);
+        ShowTarget(target);
     }
 
     private void ConfigureClick(object sender, RoutedEventArgs e)

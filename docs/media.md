@@ -23,13 +23,20 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 
 ## Codex Video Understanding
 
-`video_understand`는 선택한 계정에서 [Codex CLI](https://developers.openai.com/codex/cli/)의 `codex exec --json`을 실행합니다. 모델이 Codex의 Video Understanding 플러그인을 통해 `video_understanding.video_view`를 사용합니다. 외부 하네스는 `video_understand`가 반환한 답변과 프레임 증거를 읽습니다. 별도 영상 분석 모델을 선택할 필요가 없습니다.
+`video_understand`는 선택한 계정에 따라 다음 두 방식으로 영상을 분석합니다. MCP 클라이언트는 두 방식에서 동일한 요청 형식을 사용하고 응답의 `source`로 실제 분석 경로를 확인할 수 있습니다.
 
-ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 계정에 플러그인이 없다면 해당 컴퓨터의 터미널에서 `node bin/ai-account-hub.js enable-video codex-local`로 설치를 시도합니다. 마켓플레이스나 조직 정책에 따라 설치가 제한될 수 있습니다. 일반 OpenAI API 키는 분석 계정으로 선택되지 않습니다.
+| 계정 | 분석 방법 | 응답의 `source` |
+| --- | --- | --- |
+| Codex 로그인 | [Codex CLI](https://developers.openai.com/codex/cli/)의 `codex exec --json`과 Video Understanding 플러그인 | `codex_apps.video_understanding.video_view` |
+| OpenAI API 키 | [Responses API의 서버 실행 방식](https://developers.openai.com/api/docs/guides/tools-video-understanding)과 `gpt-6.3-astra` | `openai.responses.video_read` |
 
-**모델 · CLI → Codex → 영상 분석**에서 [영상 분석을 지원하는 GPT-6.3 Astra](https://developers.openai.com/api/docs/guides/tools-video-understanding)와 추론 강도를 지정합니다. 단건 호출의 `model`과 `effort`가 우선합니다. 예를 들어 `"model":"gpt-6.3-astra","effort":"high"`를 쓸 수 있습니다. 허브는 Codex의 `video_view`를 사용합니다. 설정을 비워 두면 기존 `AI_HUB_CODEX_MODEL` 또는 `gpt-6.3-astra`를 사용합니다.
+기본 순서에서는 로그인 계정만 사용합니다. 로그인 계정이 없어도 API로 자동 전환하지 않습니다. 한 번만 API를 쓰려면 요청에 `"account":"api-01"`처럼 **활성화된 키 계정의 호출 ID**를 지정하세요. API 키 원문을 입력하지 마세요. 계속 쓰려면 **호출 순서 → Codex → 영상 분석**에서 키 계정을 명시적으로 추가하고 저장합니다. [순서 지정 예시](operations.md#영상-분석-계정-선택)
 
-허브는 계정마다 Codex app-server의 `plugin/installed`로 영상 플러그인이 설치되고 활성화된 상태인지 확인합니다. 플러그인이 없거나 사용 중지된 것으로 확인되면 분석 경로의 다음 계정을 검사합니다. 이 조회를 지원하지 않는 구형 CLI는 로컬 스킬 캐시와 `codex plugin list --json`을 보조 수단으로 사용합니다. 설치 상태를 확인할 수 없으면 분석을 시도할 수 있지만, 실제 영상 프레임을 읽은 기록이 있어야 성공으로 판정합니다.
+**API 분석은 유료이며 파일당 최대 512 MiB입니다.** 허브는 OpenAI Files API에 원본 전체를 업로드합니다. `interval`이나 `audio:false`는 분석 지시로, 업로드 전에 영상을 자르거나 오디오 트랙을 제거하지 않습니다. `compare`는 두 파일 모두 전송합니다. 허브는 업로드할 때 2시간 후 만료를 요청하고 Responses API에 `store:false`를 설정합니다. 성공 여부와 관계없이 업로드한 파일의 삭제를 시도하며 삭제를 확인하지 못하면 경고를 남깁니다.
+
+**모델 · CLI → Codex → 영상 분석**에서 두 방식이 공유하는 기본 모델과 추론 강도를 지정합니다. 단건 호출의 `model`과 `effort`가 우선합니다. 예를 들어 `"model":"gpt-6.3-astra","effort":"high"`를 쓸 수 있습니다.
+
+로그인 방식은 ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 플러그인이 없다면 해당 컴퓨터에서 `node bin/ai-account-hub.js enable-video codex-local`을 실행합니다. 마켓플레이스나 조직 정책에 따라 설치가 제한될 수 있습니다. 허브는 Codex app-server의 `plugin/installed`로 설치·활성화 상태를 확인하고, 구형 CLI에서는 로컬 스킬 캐시와 `codex plugin list --json`도 사용합니다. 플러그인이 없거나 꺼진 경우 다음 후보를 확인합니다. API 방식은 Codex 플러그인이 필요 없습니다.
 
 | mode | 입력 | 용도 |
 | --- | --- | --- |
@@ -52,7 +59,13 @@ ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 계�
 
 입력은 절대 경로의 MP4 또는 WebM입니다. `/srv/approved`는 관리자가 `AI_HUB_WORKSPACES`에 허용했다는 예시입니다. Windows에서는 `C:/approved/shot-a.mp4`처럼 표기할 수 있습니다. URL을 자동 다운로드하지 않습니다. 기본 제한은 10분, 최대 60분입니다.
 
-`answer`가 모델의 답변입니다. `clips`에는 파일별로 관찰한 프레임 수, 페이지 수, 방문 시각, 오디오 유무가 들어갑니다. 네이티브 도구 호출에서 파일 식별자, 페이지 및 실제 이미지가 연결되는지 검사합니다. 구간 분석은 지정한 범위 안의 프레임이 확인되어야 하고, 비교는 양쪽 파일에 모두 프레임이 있어야 합니다. `audio:true`를 요청해도 `audioObserved:false`이면 소리 관련 근거가 부족합니다. `timestamps`는 앞쪽 최대 40개를 보여 줍니다. 관찰하지 않은 프레임까지 정확한 시각을 보장하지 않습니다.
+`answer`가 모델의 답변입니다. `clips`에는 파일별로 관찰한 프레임 수, 페이지 수, 방문 시각과 오디오 확인 여부가 들어갑니다. 로그인 방식은 도구가 반환한 이미지가 요청한 파일의 호출 기록에 연결되는지 확인하고, API 방식은 업로드한 파일의 `video_read` 호출과 반환된 프레임 시각을 대조합니다. 구간 분석은 지정한 범위 안의 프레임이 확인되어야 하고, 비교는 양쪽 파일에 모두 프레임이 있어야 합니다. `timestamps`는 앞쪽 최대 40개를 보여 줍니다. `audio:true`를 요청해도 `audioObserved:false`이면 소리를 확인할 수 없습니다. 오디오를 읽은 경우에도 모델이 답한 소리의 시작·종료 시각은 추정치입니다.
+
+API 결과의 `audioStartSeconds`는 도구가 읽은 오디오 구간의 시작 시각입니다. 실제 발화나 효과음이 시작된 시각과 다를 수 있습니다. 영상 길이를 확인하지 못하면 전체 구간을 살펴봤는지 검증할 수 없다는 경고도 표시합니다.
+
+분석마다 `idempotencyKey`를 지정하세요. 생략하면 같은 입력으로도 새 분석이 시작됩니다. 연결이 끊기면 같은 허브에서 `analysis_status`에 `{"idempotencyKey":"demo-transition-01"}`을 보내세요. API 접수 여부가 불분명한 경우 허브는 다른 계정으로 자동 재제출하지 않습니다. [재조회와 중복 방지](#재조회와-중복-방지)
+
+허브는 업로드 직후 원본이 바뀐 것을 감지하면 API 분석 요청을 보내지 않습니다. 요청을 보낸 뒤 원본이 바뀌었다면 이미 완료된 답변을 저장하고 업로드한 사본을 기준으로 분석했다는 경고를 남깁니다. 이 경우 `analysis_status`로 기존 답변을 읽을 수 있습니다.
 
 ## 이미지 생성과 편집
 

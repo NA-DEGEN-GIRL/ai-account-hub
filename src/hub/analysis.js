@@ -4,22 +4,24 @@ import { z } from "zod";
 import { EFFORT_LEVELS } from "../providers.js";
 import { current } from "./context.js";
 import { codexModel, codexNative } from "./codex.js";
+import { apiAnalysis } from "./analysis-api.js";
+import { analysisApiModel } from "./model-catalog.js";
 import { requestKey, performJob, fingerprint, MediaError, replayJob } from "./jobs.js";
 
 export const analysisSchema = {
   model: z
-    .literal("gpt-6.3-astra")
+    .literal(analysisApiModel)
     .optional()
     .describe("Codex model with verified Video Understanding support."),
   effort: z
     .enum(EFFORT_LEVELS.codex.filter((e) => e !== "minimal"))
     .optional()
-    .describe("Override the saved video analysis reasoning effort."),
+    .describe("Override the saved reasoning effort. API keys support low, medium, high, xhigh or max."),
   videoPath: z
     .string()
     .min(1)
     .describe(
-      "Absolute local MP4 or WebM path on the MCP host. Codex can upload the selected clip for analysis.",
+      "Absolute local MP4 or WebM path on the MCP host. The API uploads the complete clip to OpenAI, including in interval mode.",
     ),
   mode: z.enum(["summary", "query", "interval", "compare"]).default("summary"),
   question: z.string().trim().min(1).max(16000).optional(),
@@ -34,9 +36,13 @@ export const analysisSchema = {
     .boolean()
     .default(false)
     .describe(
-      "Explicitly retry a failed or interrupted analysis under the same key. Completed jobs are never repeated.",
+      "Explicitly retry a failed or interrupted analysis under the same key. An interrupted API call may already have been billed. Completed jobs are never repeated.",
     ),
-  idempotencyKey: requestKey.optional(),
+  idempotencyKey: requestKey
+    .optional()
+    .describe(
+      "Reuse the same key on retries to avoid duplicate API charges. Omitted keys start new analyses.",
+    ),
   timeoutMs: z.number().int().min(1000).max(3600000).default(600000),
 };
 function parseMeta(result) {
@@ -217,7 +223,10 @@ async function prepare(input) {
     model: requested,
     effort: options.effort,
   });
-  const model = options.model ?? input.modelDefaults?.model ?? requested;
+  const model =
+    options.model ??
+    input.modelDefaults?.model ??
+    (current()?.account?.mode === "key" ? analysisApiModel : requested);
   const effort = options.effort ?? input.modelDefaults?.effort;
   return { options, files, metadata, model, effort, hash };
 }
@@ -225,9 +234,8 @@ export async function analysisReplay(hub, input) {
   const { hash } = await prepare(input);
   return replayJob(hub, "analysis", input.idempotencyKey, hash, input);
 }
-export async function analyze(input, run) {
-  const { options, files, model, effort, metadata, hash } = await prepare(input);
-  const { mode, question, startSeconds, endSeconds, audio, idempotencyKey, timeoutMs } = options;
+async function cliAnalysis({ options, files, model, effort }, nonce, signal, run) {
+  const { mode, question, startSeconds, endSeconds, audio, timeoutMs } = options;
   const instructions = [
     "Analyze the exact local video files below using only the Codex Video Understanding plugin, codex_apps video_understanding.video_view.",
     "For each path obtain metadata and use its actual source_ref to inspect video frames. Follow cursors where necessary. Never substitute shell commands, other MCP servers, web research, other models, or guesses. If unavailable return VIDEO_TOOL_UNAVAILABLE.",
@@ -243,39 +251,61 @@ export async function analyze(input, run) {
     "Answer the question in its language. Default to Korean. Clearly flag sampling limitations.",
     JSON.stringify({ files, mode, question, startSeconds, endSeconds }),
   ].join("\n");
+  const evidence = videoEvidence(files);
+  const answer = await codexNative({
+    kind: "analysis",
+    model,
+    effort,
+    nonce,
+    instructions,
+    timeoutMs,
+    signal,
+    observe: evidence.observe,
+    run,
+  });
+  const clips = evidence.verify(options);
+  return {
+    answer,
+    source: "codex_apps.video_understanding.video_view",
+    clips,
+    ...(audio && clips.some((c) => !c.audioObserved)
+      ? { warning: "Audio was not confirmed for every clip. Rely on the visual evidence only." }
+      : {}),
+  };
+}
+export async function analyze(input, run, send) {
   if (current()?.account?.provider !== "codex") throw Error("Only Codex can analyze video");
+  const prepared = await prepare(input);
+  const { options, model, effort, metadata, hash } = prepared;
+  const { mode, idempotencyKey, timeoutMs } = options;
   return performJob(
     "analysis",
     idempotencyKey,
     hash,
     timeoutMs,
     async (nonce) => {
-      const evidence = videoEvidence(files);
-      const answer = await codexNative({
-        kind: "analysis",
-        model,
-        effort,
-        nonce,
-        instructions,
-        timeoutMs,
-        signal: input.signal,
-        observe: evidence.observe,
-        run,
-      });
-      const clips = evidence.verify(options);
-      if (JSON.stringify(metadata) !== JSON.stringify((await prepare(input)).metadata))
-        throw new MediaError("Video changed during analysis");
+      const result =
+        current().account.mode === "key"
+          ? await apiAnalysis(prepared, input.signal, send)
+          : await cliAnalysis(prepared, nonce, input.signal, run);
+      const after = await prepare(input).catch(() => null);
+      if (JSON.stringify(metadata) !== JSON.stringify(after?.metadata)) {
+        if (current().account.mode !== "key") throw new MediaError("Video changed during analysis");
+        // The API read the uploaded snapshot. Keep its already-billed answer
+        // available by job ID even when the original was edited or removed.
+        result.warning = [
+          "Local video changed after upload. This answer describes the uploaded copy.",
+          result.warning,
+        ]
+          .filter(Boolean)
+          .join(" ");
+      }
       return {
         provider: "codex",
         model,
         ...(effort ? { effort } : {}),
         mode,
-        answer,
-        source: "codex_apps.video_understanding.video_view",
-        clips,
-        ...(audio && clips.some((c) => !c.audioObserved)
-          ? { warning: "Audio was not confirmed for every clip. Rely on the visual evidence only." }
-          : {}),
+        ...result,
       };
     },
     input,

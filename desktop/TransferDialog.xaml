@@ -15,6 +15,33 @@
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
+    <Style x:Key="ModeButton" TargetType="RadioButton">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#46635D"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Box" CornerRadius="6" Background="Transparent" Padding="14,6" BorderThickness="1" BorderBrush="Transparent">
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="White"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="#BFD6CD"/>
+                <Setter Property="Foreground" Value="#08735B"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="#77C4A9"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="#08735B"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
   </Window.Resources>
   <Grid Margin="24,19,24,17">
     <Grid.RowDefinitions>
@@ -23,10 +50,20 @@
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
     <StackPanel Margin="0,0,0,14">
-      <TextBlock Text="계정 전송" FontWeight="SemiBold" FontSize="22"/>
+      <DockPanel>
+        <Border x:Name="Modes" DockPanel.Dock="Right" CornerRadius="8" Padding="3" Background="#E2ECE9" Visibility="Collapsed">
+          <StackPanel Orientation="Horizontal">
+            <RadioButton x:Name="AccountMode" GroupName="Mode" Style="{StaticResource ModeButton}" Content="신규 계정"
+                         AutomationProperties.AutomationId="TransferModeAccounts" Checked="ModeChanged"/>
+            <RadioButton x:Name="SettingsMode" GroupName="Mode" Style="{StaticResource ModeButton}" Content="기존 계정 설정"
+                         AutomationProperties.AutomationId="TransferModeSettings" Checked="ModeChanged"/>
+          </StackPanel>
+        </Border>
+        <TextBlock Text="계정 전송" FontWeight="SemiBold" FontSize="22" VerticalAlignment="Center"/>
+      </DockPanel>
       <TextBlock Margin="0,7,0,0" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#08735B"
                  x:Name="Destination" AutomationProperties.AutomationId="Destination"/>
-      <TextBlock Text="선택한 계정을 서버에 새로 등록합니다. 이 PC의 계정은 그대로 유지됩니다."
+      <TextBlock x:Name="Description" Text="선택한 계정을 서버에 새로 등록합니다. 이 PC의 계정은 그대로 유지됩니다."
                  Style="{StaticResource Muted}" Margin="0,4,0,0"/>
     </StackPanel>
     <Grid x:Name="ContentPane" Grid.Row="1" Visibility="Collapsed">
@@ -110,6 +147,74 @@
         </StackPanel>
         <Border x:Name="NoticeBox" Background="#E8F1EF" CornerRadius="7" Margin="0,13,0,0" Padding="12,9">
           <TextBlock x:Name="Notice" TextWrapping="Wrap" FontSize="13" LineHeight="20"/>
+        </Border>
+      </StackPanel>
+    </Grid>
+    <Grid x:Name="SettingsPane" Grid.Row="1" Visibility="Collapsed">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <DockPanel Margin="0,0,0,10">
+        <TextBlock x:Name="ProviderSummary" DockPanel.Dock="Right" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="전송 방향" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,18,0"/>
+          <RadioButton x:Name="Push" GroupName="Direction" Content="이 PC → 서버" Padding="6,0,0,0" Margin="0,0,20,0"
+                       VerticalContentAlignment="Center" Cursor="Hand" AutomationProperties.AutomationId="TransferPush" Checked="DirectionChanged"/>
+          <RadioButton x:Name="Pull" GroupName="Direction" Content="서버 → 이 PC" Padding="6,0,0,0"
+                       VerticalContentAlignment="Center" Cursor="Hand" AutomationProperties.AutomationId="TransferPull" Checked="DirectionChanged"/>
+        </StackPanel>
+      </DockPanel>
+      <Border Grid.Row="1" Background="White" BorderBrush="#D5E2DE" BorderThickness="1" CornerRadius="9">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Border Background="#E9F1EF" CornerRadius="8,8,0,0" Padding="14,9">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.2*"/><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Style="{StaticResource Muted}" Text="제공자"/>
+              <TextBlock Style="{StaticResource Muted}" Grid.Column="1" Text="계정 일치 여부"/>
+              <TextBlock Style="{StaticResource Muted}" Grid.Column="2" Text="원본 호출 순서"/>
+              <TextBlock Style="{StaticResource Muted}" Grid.Column="3" Text="원본 기본값"/>
+            </Grid>
+          </Border>
+          <ScrollViewer x:Name="ProviderScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl x:Name="ProviderList" AutomationProperties.AutomationId="TransferProviders">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border BorderBrush="#E8EEEC" BorderThickness="0,0,0,1" Padding="14,14">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.2*"/><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <CheckBox Content="{Binding Name}" FontWeight="SemiBold" IsEnabled="{Binding Available}"
+                                IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                AutomationProperties.AutomationId="{Binding AutomationId}"
+                                Checked="SettingsChanged" Unchecked="SettingsChanged"/>
+                      <TextBlock Text="{Binding Match}" Grid.Column="1" Foreground="{Binding Color}" TextWrapping="Wrap" FontSize="13"/>
+                      <TextBlock Text="{Binding Order}" Grid.Column="2" TextWrapping="Wrap" FontSize="13"/>
+                      <TextBlock Text="{Binding Models}" Grid.Column="3" TextWrapping="Wrap" FontSize="13"/>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+          <TextBlock x:Name="NoProviders" Grid.Row="1" Style="{StaticResource Muted}" HorizontalAlignment="Center"
+                     VerticalAlignment="Center" TextAlignment="Center" Margin="18,0" Visibility="Collapsed"/>
+        </Grid>
+      </Border>
+      <StackPanel Grid.Row="2">
+        <UniformGrid Columns="2" Margin="0,15,0,0">
+          <CheckBox x:Name="SettingsRoutes" Content="호출 순서" AutomationProperties.AutomationId="SettingsRoutes"
+                    Checked="SettingsChanged" Unchecked="SettingsChanged"/>
+          <CheckBox x:Name="SettingsDefaults" Content="모델·Effort 기본값" AutomationProperties.AutomationId="SettingsDefaults"
+                    Checked="SettingsChanged" Unchecked="SettingsChanged"/>
+        </UniformGrid>
+        <Border x:Name="SettingsNoticeBox" Background="#E8F1EF" CornerRadius="7" Margin="0,13,0,0" Padding="12,9">
+          <TextBlock x:Name="SettingsNotice" AutomationProperties.AutomationId="SettingsNotice" TextWrapping="Wrap" FontSize="13" LineHeight="20"/>
         </Border>
       </StackPanel>
     </Grid>

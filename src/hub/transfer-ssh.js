@@ -4,7 +4,17 @@ import path from "node:path";
 import { z } from "zod";
 import { acquire } from "./locks.js";
 import { isPrivateKeyRef } from "./private-keys.js";
-import { inventory, preview, prepare, receive, requestSchema, TransferError } from "./transfer.js";
+import {
+  inventory,
+  preview,
+  prepare,
+  receive,
+  prepareSettings,
+  receiveSettings,
+  finishPull,
+  requestSchema,
+  TransferError,
+} from "./transfer.js";
 
 const profile = z.object({
   host: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/),
@@ -43,7 +53,7 @@ export function sshArgs(input) {
       ' " | grep -Fq "pid=$pid," && break; [ "$i" != 10 ] || exit 1; sleep .2; done',
     'cd "/proc/$pid/cwd"',
     "if [ ! -f ./bin/account-transfer.js ]; then echo HUB_UPDATE; exit 1; fi",
-    'exec "/proc/$pid/exe" ./bin/account-transfer.js receive "$pid"',
+    'exec "/proc/$pid/exe" ./bin/account-transfer.js receive "$pid" settings-v1',
   ].join("; ");
   return [
     "-T",
@@ -106,11 +116,17 @@ async function next(iterator) {
   if (done) throw new TransferError("ssh");
   return value;
 }
-export async function serveTransfer(hub, input, output, keyEnvironment = process.env) {
+export async function serveTransfer(
+  hub,
+  input,
+  output,
+  keyEnvironment = process.env,
+  includeSettings = true,
+) {
   const release = acquire(hub, "transfer:receive");
   if (!release) throw new TransferError("busy");
   try {
-    const target = await inventory(hub, false, keyEnvironment);
+    const target = await inventory(hub, false, keyEnvironment, includeSettings);
     await send(output, target);
     const packet = await next(frames(input));
     if (packet.action === "close") return;
@@ -122,7 +138,8 @@ export async function serveTransfer(hub, input, output, keyEnvironment = process
     try {
       if (input.readableEnded || input.destroyed || output.destroyed) disconnect();
       input.resume();
-      await send(output, await receive(hub, target, packet, keyEnvironment));
+      const handle = packet.action === "settings" ? receiveSettings : receive;
+      await send(output, await handle(hub, target, packet, keyEnvironment));
     } finally {
       for (const event of ["end", "close", "error"]) input.off(event, disconnect);
       for (const event of ["close", "error"]) output.off(event, disconnect);
@@ -149,11 +166,19 @@ const reportSchema = z.strictObject({
 export async function exchange(hub, message, input, output) {
   const { host, port, request } = messageSchema.parse(message);
   const remote = frames(input);
-  const [source, target] = await Promise.all([inventory(hub, true), next(remote)]);
+  const [source, target] = await Promise.all([inventory(hub, true, process.env, true), next(remote)]);
   const destination = { host, port };
   if (request.action === "preview") {
     await send(output, { action: "close" });
     return preview(source, target, destination);
+  }
+  if (request.action === "settings") {
+    const packet = await prepareSettings(hub, source, target, destination, request);
+    await send(output, packet);
+    const response = await next(remote);
+    return request.direction === "push"
+      ? reportSchema.parse(response)
+      : finishPull(hub, source, target, request, response);
   }
   const packet = await prepare(hub, source, target, destination, request);
   await send(output, packet);

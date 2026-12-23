@@ -112,7 +112,18 @@ if (executablePath) {
     assert.deepEqual(await order(), ["primary", "travel"]);
     await page.selectOption("#purpose", "analysis");
     assert.deepEqual(await order(), defaults);
-    assert.equal(await page.locator("#available .orderRow").count(), 0);
+    assert.equal(await page.locator('#available .orderRow[data-id="api"]').count(), 1);
+    assert.match(await page.textContent("#billing"), /로그인 계정만/);
+    await page.locator('#available .orderRow[data-id="api"]').getByText("추가").click();
+    assert.match(await page.textContent("#billing"), /별도 요금.*전체 영상을 OpenAI에 업로드/);
+    await save([...defaults, "api"]);
+    assert.deepEqual(
+      hub.candidates("codex", "analysis").map((a) => a.id),
+      [...defaults, "api"],
+    );
+    await page.click("#resetOrder");
+    await save([]);
+    assert.deepEqual(await order(), defaults);
     await page.selectOption("#purpose", "chat");
     assert.deepEqual(await order(), ["primary", "travel"]);
     await page.locator('#available .orderRow[data-id="backup"]').getByText("추가").click();

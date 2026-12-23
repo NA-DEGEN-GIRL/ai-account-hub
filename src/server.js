@@ -591,9 +591,9 @@ export function createServer(hub, { http = false } = {}) {
     register(
       "video_understand",
       {
-        title: "Analyze a local video with Codex",
+        title: "Analyze a local video with GPT-6.3 Astra",
         description:
-          "Analyze an MP4 or WebM through Codex Video Understanding only. Supports summary, query, interval and comparing two clips. Evidence requires completed video_view media calls. Local videos may be uploaded to OpenAI.",
+          "Summarize, query, inspect an interval, or compare two MP4/WebM clips. Codex logins use video_view. Only a pinned API key account or a manually configured analysis route can use paid OpenAI Responses video_read, which uploads entire clips to OpenAI. Both paths require verified tool evidence. Set idempotencyKey to avoid duplicate charges on retry.",
         inputSchema: analysisSchema,
       },
       (args, extra) => analyze({ ...args, signal: extra.signal }),

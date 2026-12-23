@@ -83,7 +83,6 @@ export function privateDir(dir) {
 export function supports(a, purpose) {
   switch (purpose) {
     case "analysis":
-      return a.provider === "codex" && a.mode !== "key";
     case "image":
       return a.provider === "codex";
     case "video":
@@ -99,12 +98,14 @@ export function supports(a, purpose) {
 
 // Disabling a login must not silently switch traffic to paid API calls.
 // A disabled key, however, should not block remaining login profiles.
-function defaultGroup(compatible) {
+function defaultGroup(compatible, purpose) {
   let login = Infinity,
     api = Infinity;
   for (const a of compatible) {
     if (a.mode !== "key") login = Math.min(login, a.priority);
-    else if (a.enabled) api = Math.min(api, a.priority);
+    // Existing video users must opt into uploading to the paid API through
+    // a manual analysis route or an explicit call ID, even on key-only hosts.
+    else if (a.enabled && purpose !== "analysis") api = Math.min(api, a.priority);
   }
   if (api < login) return "api";
   return login < Infinity ? "login" : null;
@@ -129,15 +130,22 @@ export class Hub {
   close() {
     this.db.close();
   }
+  #writing = false;
   transaction(fn) {
-    this.db.exec("BEGIN IMMEDIATE");
+    // A settings transfer holds one write lock across the preview check and
+    // the existing route/default editors. Keep inner rollbacks local.
+    const nested = this.#writing;
+    this.db.exec(nested ? "SAVEPOINT hub_edit" : "BEGIN IMMEDIATE");
+    this.#writing = true;
     try {
       const value = fn();
-      this.db.exec("COMMIT");
+      this.db.exec(nested ? "RELEASE hub_edit" : "COMMIT");
       return value;
     } catch (e) {
-      this.db.exec("ROLLBACK");
+      this.db.exec(nested ? "ROLLBACK TO hub_edit; RELEASE hub_edit" : "ROLLBACK");
       throw e;
+    } finally {
+      this.#writing = nested;
     }
   }
   add(data, { initialize, privateKey = false } = {}) {
@@ -278,10 +286,11 @@ export class Hub {
   }
   defaultBilling(provider, accounts = this.list()) {
     const own = accounts.filter((a) => a.provider === provider);
+    const groupFor = (purpose) => defaultGroup(own.filter((a) => supports(a, purpose)), purpose);
     return Object.fromEntries(
       purposes
         .filter((purpose) => supports({ provider, mode: "profile" }, purpose))
-        .map((purpose) => [purpose, defaultGroup(own.filter((a) => supports(a, purpose)))]),
+        .map((purpose) => [purpose, groupFor(purpose)]),
     );
   }
   candidates(provider, purpose = "chat", account) {
@@ -299,7 +308,7 @@ export class Hub {
     let ready = compatible.filter((a) => a.enabled);
     // Mixed API/subscription billing is opt-in via an explicit purpose route.
     if (!account && !route && ready.length) {
-      const useApi = defaultGroup(compatible) === "api";
+      const useApi = defaultGroup(compatible, purpose) === "api";
       ready = ready.filter((a) => (a.mode === "key") === useApi);
       if (!ready.length)
         throw Error("No enabled login account. Select an explicit route to allow API billing.");

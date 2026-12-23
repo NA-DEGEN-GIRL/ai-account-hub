@@ -1,0 +1,325 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { tmpdir } from "node:os";
+import { PassThrough } from "node:stream";
+import { Hub } from "../src/hub/store.js";
+import { managePrivateKey, resolveApiKey } from "../src/hub/private-keys.js";
+import { readDefaults, saveDefaults } from "../src/hub/model-defaults.js";
+import {
+  inventory,
+  preview,
+  prepareSettings,
+  receiveSettings,
+  requestSchema,
+  finishPull,
+} from "../src/hub/transfer.js";
+import { exchange, serveTransfer } from "../src/hub/transfer-ssh.js";
+import { acquire } from "../src/hub/locks.js";
+import { exportSettings, importSettings, summarizeSettings } from "../src/hub/transfer-existing.js";
+
+const destination = { host: "hub-test", port: 4766 },
+  provider = "codex";
+const key = "fake-settings-only-video-key";
+const choices = {
+  chat: { model: "gpt-6.3-astra", effort: "high" },
+  imageApi: { model: "gpt-image-2" },
+  analysis: { model: "gpt-6.3-astra", effort: "low" },
+};
+const settings = (stamp, overrides = {}) => ({
+  action: "settings",
+  direction: "push",
+  providers: [provider],
+  routes: true,
+  defaults: true,
+  stamp,
+  ...overrides,
+});
+function login(hub, id, subject, mail = subject) {
+  hub.add({ id, provider, alias: "Private label " + id });
+  const dir = path.join(hub.profiles, id, ".codex");
+  mkdirSync(dir);
+  const payload = Buffer.from(JSON.stringify({ email: mail + "@example.test", sub: subject })).toString(
+    "base64url",
+  );
+  const file = path.join(dir, "auth.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      auth_mode: "chatgpt",
+      tokens: {
+        account_id: "identity-" + subject,
+        id_token: "a." + payload + ".b",
+        access_token: "fake-access-token",
+        refresh_token: "fake-refresh-token",
+      },
+    }),
+  );
+  return file;
+}
+async function pair(t, withAccounts = true) {
+  const root = mkdtempSync(path.join(tmpdir(), "hub-existing-"));
+  const pc = new Hub(path.join(root, "pc")),
+    server = new Hub(path.join(root, "server"));
+  t.after(() => {
+    pc.close();
+    server.close();
+    rmSync(root, { force: true, recursive: true, maxRetries: 4 });
+  });
+  if (withAccounts) {
+    login(pc, "a", "one");
+    login(pc, "b", "two");
+    login(server, "aa", "two");
+    login(server, "bb", "one");
+    pc.setNames("a", { callId: "local-display" });
+    server.setNames("bb", { callId: "server-display" });
+    for (const [hub, id] of [
+      [pc, "local-key"],
+      [server, "remote-key"],
+    ])
+      await managePrivateKey(hub, "add", { id, provider, mode: "key", key, priority: 700 });
+    server.update("remote-key", { enabled: false });
+  }
+  const run = async (request, modern = true) => {
+    const input = new PassThrough(),
+      output = new PassThrough();
+    try {
+      const [result] = await Promise.all([
+        exchange(pc, { ...destination, request }, output, input),
+        serveTransfer(server, input, output, process.env, modern),
+      ]);
+      return result;
+    } finally {
+      input.destroy();
+      output.destroy();
+    }
+  };
+  const plan = async (overrides = {}) => {
+    const source = await inventory(pc, true),
+      target = await inventory(server);
+    const view = preview(source, target, destination),
+      request = settings(view.stamp, overrides);
+    return {
+      source,
+      target,
+      view,
+      request,
+      packet: () => prepareSettings(pc, source, target, destination, request),
+    };
+  };
+  return { pc, server, run, plan };
+}
+function noSecrets(value) {
+  assert.doesNotMatch(
+    JSON.stringify(value),
+    /fake-|@example|Private label|HUB_KEY_|identity-|local-display|server-display|remote-key|local-key|credentials|apiKeys|access_token/,
+  );
+}
+test("matched settings push remaps login and key IDs, mixed video routes, exclusions and explicit defaults without copying accounts", async (t) => {
+  const { pc, server, plan, run } = await pair(t);
+  pc.setRoute({ provider, purpose: "analysis", order: ["b", "local-key", "a"] });
+  pc.setRoute({ provider, purpose: "image", order: [], excludeAll: true });
+  saveDefaults(pc, { provider, defaults: choices, expectedRevision: 0 });
+  const before = server.list();
+  const p = await run({ action: "preview" });
+  assert.ok(p.rows.every((row) => row.status === "duplicate"));
+  assert.deepEqual(p.settings, [
+    {
+      provider,
+      accounts: 3,
+      matched: true,
+      local: { routes: 3, defaults: 3, paid: true },
+      remote: { routes: 3, defaults: 0, paid: false },
+    },
+  ]);
+  const report = await run(settings(p.stamp));
+  assert.deepEqual(report, { results: [], routes: 3, defaults: 3, skipped: 0 });
+  assert.deepEqual(server.routes(), [
+    { provider, purpose: "analysis", order: ["aa", "remote-key", "bb"] },
+    { provider, purpose: "chat", order: ["bb", "aa"] },
+    { provider, purpose: "image", order: [] },
+  ]);
+  assert.deepEqual(server.list(), before);
+  assert.deepEqual(
+    server.candidates(provider, "analysis").map((a) => a.id),
+    ["aa", "bb"],
+  );
+  assert.equal(resolveApiKey(server, server.get("remote-key")), key);
+  assert.deepEqual(readDefaults(server, provider), choices);
+  noSecrets([await (await plan()).packet(), report, p.settings]);
+});
+test("a disabled source login does not exclude the matching enabled destination login", async (t) => {
+  const { pc, server, run } = await pair(t);
+  pc.update("a", { enabled: false });
+  pc.update("b", { enabled: false });
+  const p = await run({ action: "preview" });
+  await run(settings(p.stamp, { defaults: false }));
+  assert.deepEqual(
+    server.candidates(provider, "analysis").map((a) => a.id),
+    ["bb", "aa"],
+  );
+  assert.equal(pc.get("a").enabled, false);
+  assert.equal(server.get("bb").enabled, true);
+});
+test("disabled key-only source preserves key order but never adds keys to automatic analysis", async (t) => {
+  const { pc, server, run } = await pair(t, false);
+  for (const hub of [pc, server])
+    await managePrivateKey(hub, "add", { provider, id: "api", mode: "key", key });
+  pc.update("api", { enabled: false });
+  const p = await run({ action: "preview" });
+  assert.equal(p.settings[0].local.paid, true);
+  await run(settings(p.stamp, { defaults: false }));
+  assert.deepEqual(server.routes(), []);
+  assert.equal(server.candidates(provider, "chat")[0].id, "api");
+  assert.throws(() => server.candidates(provider, "analysis"), /No enabled/);
+});
+test("a long automatic order never hides paid routes and only skips oversized manual conversions", async (t) => {
+  const { pc } = await pair(t, false);
+  for (let i = 0; i < 129; i++) pc.add({ id: "user" + i, provider });
+  pc.add({ id: "api", provider, mode: "key", keyRef: "HUB_KEY_TEST", priority: 999 });
+  pc.setRoute({ provider, purpose: "analysis", order: ["api"] });
+  const accounts = pc
+    .list()
+    .map((a, i) => ({ ...a, key: "identity-" + i, settingsId: String(i).padStart(64, "0") }));
+  const inv = { accounts };
+  const choice = { providers: [provider], routes: true, defaults: false };
+  const [summary] = summarizeSettings(pc);
+  assert.equal(summary.routes, 3);
+  assert.equal(summary.paid, true);
+  const data = exportSettings(pc, inv, choice);
+  data[0].routes.find((r) => r.purpose === "image").order.reverse();
+  const result = importSettings(pc, inv, choice, data);
+  assert.equal(result.routes, 2);
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(pc.routes(), [{ provider, purpose: "analysis", order: ["api"] }]);
+});
+test("empty automatic analysis order removes an existing paid route without enabling keys in either direction", async (t) => {
+  const { pc, server, run } = await pair(t, false);
+  for (const hub of [pc, server])
+    await managePrivateKey(hub, "add", { provider, id: "api", mode: "key", key });
+  for (const direction of ["push", "pull"]) {
+    const dest = direction === "push" ? server : pc;
+    dest.setRoute({ provider, purpose: "analysis", order: ["api"] });
+    const p = await run({ action: "preview" });
+    assert.equal((await run(settings(p.stamp, { direction }))).routes, 3);
+    assert.deepEqual(dest.routes(), []);
+    assert.throws(() => dest.candidates(provider, "analysis"), /No enabled/);
+  }
+});
+test("pull selects routes and defaults independently, merges saved purposes, and leaves source unchanged", async (t) => {
+  const { pc, server, run } = await pair(t);
+  server.setRoute({ provider, purpose: "image", order: ["remote-key", "bb"] });
+  saveDefaults(server, { provider, defaults: { analysis: choices.analysis }, expectedRevision: 0 });
+  saveDefaults(pc, { provider, defaults: { chat: choices.chat }, expectedRevision: 0 });
+  const before = server.routes();
+  const pull = async (options) =>
+    run(settings((await run({ action: "preview" })).stamp, { direction: "pull", ...options }));
+  assert.deepEqual(await pull({ routes: false }), { results: [], routes: 0, defaults: 1, skipped: 0 });
+  assert.deepEqual(pc.routes(), []);
+  assert.deepEqual(readDefaults(pc, provider), { chat: choices.chat, analysis: choices.analysis });
+  assert.equal((await pull({ defaults: false })).routes, 3);
+  assert.deepEqual(pc.routes().find((r) => r.purpose === "image").order, ["local-key", "a"]);
+  assert.deepEqual(server.routes(), before);
+  assert.equal(server.get("remote-key").enabled, false);
+  assert.equal(pc.get("local-key").enabled, true);
+});
+test("wrong subject despite matching email, extra accounts, repeated keys, and pending logins cannot authorize settings", async (t) => {
+  const { pc, server, plan } = await pair(t, false);
+  login(pc, "one", "one");
+  login(server, "one", "another", "one");
+  const p = await plan();
+  assert.equal(p.view.rows[0].status, "duplicate");
+  assert.equal(p.view.settings[0].matched, false);
+  await assert.rejects(p.packet, /changed/);
+  login(server, "extra", "one");
+  await assert.rejects((await plan()).packet, /changed/);
+  for (const hub of [pc, server]) {
+    for (const id of ["k1", "k2"])
+      await managePrivateKey(hub, "add", { id, provider: "grok", mode: "key", key });
+    hub.add({ provider: "muse", id: "pending" });
+  }
+  const g = await plan({ providers: ["grok"] });
+  assert.ok(g.view.settings.every((s) => !s.matched));
+  await assert.rejects(g.packet, /changed/);
+});
+test("providers without a stable subject require both verified active email and same call ID", async (t) => {
+  const { pc, server, plan } = await pair(t, false);
+  for (const hub of [pc, server]) {
+    hub.add({ id: "named", provider: "muse" });
+    const folder = path.join(hub.profiles, "named", ".config", "muse");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      path.join(folder, "auth.json"),
+      JSON.stringify({
+        providers: { meta: { access_token: "fake-login", user_email: "only@example.test" } },
+      }),
+    );
+  }
+  const p = await plan({ providers: ["muse"] });
+  assert.equal(p.view.settings[0].matched, true);
+  const packet = await p.packet();
+  const file = path.join(server.profiles, "named", ".config", "muse", "auth.json");
+  const old = readFileSync(file, "utf8");
+  writeFileSync(file, old.replace("only@example", "changed@example"));
+  await assert.rejects(receiveSettings(server, p.target, packet), /changed/);
+  writeFileSync(file, old);
+  server.setNames("named", { callId: "other" });
+  assert.equal((await plan()).view.settings[0].matched, false);
+});
+test("settings only accepts a non-empty explicit selection, old receivers still preview accounts", async (t) => {
+  const { run } = await pair(t);
+  const p = await run({ action: "preview" }, false);
+  assert.equal(p.settings, undefined);
+  assert.equal(p.rows.length, 3);
+  for (const patch of [
+    { routes: false, defaults: false },
+    { providers: [] },
+    { providers: [provider, provider] },
+    { credentials: true },
+    { ids: ["a"] },
+    { direction: "other" },
+  ])
+    assert.equal(requestSchema.safeParse(settings(p.stamp, patch)).success, false);
+  await assert.rejects(run(settings(p.stamp), false), /update/);
+});
+test("stale settings, changed credentials, disabled switches and active auth block writes", async (t) => {
+  const { pc, server, plan } = await pair(t);
+  let p = await plan();
+  const request = await p.packet();
+  server.setRoute({ provider, purpose: "chat", order: ["aa"] });
+  await assert.rejects(receiveSettings(server, p.target, request), /changed/);
+  p = await plan();
+  pc.update("a", { enabled: false });
+  await assert.rejects(p.packet, /changed/);
+  p = await plan();
+  const unlock = acquire(server, "auth:bb");
+  try {
+    await assert.rejects(receiveSettings(server, p.target, await p.packet()), /busy/);
+  } finally {
+    unlock();
+  }
+  const file = path.join(server.profiles, "bb", ".codex", "auth.json");
+  writeFileSync(file, readFileSync(file, "utf8").replace("identity-one", "changed"));
+  await assert.rejects(receiveSettings(server, p.target, await p.packet()), /changed/);
+  assert.deepEqual(server.routes(), [{ provider, purpose: "chat", order: ["aa"] }]);
+  assert.equal(server.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
+});
+test("unmapped identities, extra data and stale pull results roll back every write", async (t) => {
+  const { pc, server, plan } = await pair(t);
+  server.setRoute({ provider, purpose: "chat", order: [], excludeAll: true });
+  const p = await plan({ defaults: false });
+  const wire = await p.packet();
+  wire.data[0].routes.at(-1).order[0] = "0".repeat(64);
+  await assert.rejects(receiveSettings(server, p.target, wire), /changed/);
+  assert.deepEqual(server.routes(), [{ provider, purpose: "chat", order: [] }]);
+  const bad = await p.packet();
+  bad.data[0].defaults = choices;
+  await assert.rejects(receiveSettings(server, p.target, bad), /changed/);
+  const q = await plan({ direction: "pull" });
+  const data = await receiveSettings(server, q.target, await q.packet());
+  noSecrets(data);
+  saveDefaults(pc, { provider, defaults: choices, expectedRevision: 0 });
+  await assert.rejects(() => finishPull(pc, q.source, q.target, q.request, data), /changed/);
+  assert.deepEqual(pc.routes(), []);
+});

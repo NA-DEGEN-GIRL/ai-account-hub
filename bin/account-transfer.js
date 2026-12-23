@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
-import { Hub, defaultHome } from "../src/hub/store.js";
+import { Hub, defaultHome, providers } from "../src/hub/store.js";
 import {
   frames,
   send,
@@ -28,18 +28,24 @@ try {
   } else if (action === "receive" && process.platform === "linux" && /^[1-9][0-9]*$/.test(pid)) {
     // Honor custom hub storage and binaries without importing service keys.
     const env = readFileSync("/proc/" + pid + "/environ", "utf8").split("\0");
-    for (const name of ["AI_HUB_HOME", "PATH"]) {
+    // Validate partial model defaults against the running service's inherited
+    // choices, even when the SSH shell uses different environment settings.
+    const modelSettings = providers.flatMap((id) =>
+      ["MODEL", "EFFORT"].map((field) => `LLM_ROUTER_MCP_${id.toUpperCase()}_${field}`),
+    );
+    for (const name of ["AI_HUB_HOME", "PATH", "AI_HUB_CODEX_MODEL", ...modelSettings]) {
       const entry = env.find((s) => s.startsWith(name + "="));
       if (entry) process.env[name] = entry.slice(name.length + 1);
-      else if (name === "AI_HUB_HOME") delete process.env[name];
-      else throw Error("Missing service setting");
+      else if (name === "PATH") throw Error("Missing service setting");
+      else delete process.env[name];
     }
     if (!existsSync(path.join(defaultHome(), "hub.sqlite"))) throw Error("Unknown service");
     hub = new Hub();
     // Only compare the explicitly registered references from the running
     // service. Do not install its secrets in the SSH process environment.
     const keyEnvironment = serviceKeyEnvironment(hub, env);
-    await serveTransfer(hub, process.stdin, process.stdout, keyEnvironment);
+    // Older desktops use a strict schema and do not request settings metadata.
+    await serveTransfer(hub, process.stdin, process.stdout, keyEnvironment, process.argv[4] === "settings-v1");
   } else throw Error("Desktop or server required");
 } catch (e) {
   // Diagnostics from SSH, validation and providers may contain private data.

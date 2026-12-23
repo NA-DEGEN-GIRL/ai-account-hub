@@ -1,6 +1,6 @@
 # AI Account Hub
 
-Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI 계정을 관리하는 로컬 앱입니다. Node.js 22.13 이상과 사용할 공급자의 CLI가 필요합니다. 저장소에는 관리자 화면, 계정 CLI, stdio 및 Streamable HTTP MCP 서버가 함께 들어 있습니다. 이전 계정 관리 프로그램이나 별도 라우터 프로세스에 의존하지 않습니다.
+Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI 계정을 관리하는 로컬 앱입니다. Node.js 22.13 이상이 필요하고, 로그인 방식으로 사용할 공급자의 CLI를 설치합니다. OpenAI API 키로 영상 분석과 이미지 생성·편집만 사용한다면 Codex CLI 없이 실행할 수 있습니다. 저장소에는 관리자 화면, 계정 CLI, stdio 및 Streamable HTTP MCP 서버가 함께 들어 있습니다. 이전 계정 관리 프로그램이나 별도 라우터 프로세스에 의존하지 않습니다.
 
 | 바로가기 | 내용 |
 | --- | --- |
@@ -14,7 +14,8 @@ Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI �
 
 Windows 데스크톱 앱을 설치했다면 **AI Account Hub** 아이콘을 더블클릭하세요. **이 PC**는 로컬 허브를 자동으로 시작하고, **SSH 연결**은 원격 서버의 허브를 엽니다. 두 환경의 계정과 모델 설정은 각각 유지됩니다. [앱 설치와 연결 설정](docs/desktop.md)
 
-- **계정 전송**에서 Codex와 Claude의 파일 로그인 및 개별 선택한 API 키를 Windows에서 SSH 서버로 복사합니다. 키를 복사하려면 **인증 정보 복사**를 켜세요. 서버에서 복사된 키는 처음에 꺼져 있습니다. [전송 방법과 동시 사용 주의사항](docs/desktop.md#계정-전송)
+- **계정 전송 → 신규 계정**에서 Codex와 Claude의 파일 로그인 및 개별 선택한 API 키를 Windows에서 SSH 서버로 복사합니다. 키를 복사하려면 **인증 정보 복사**를 켜세요. 서버에서 복사된 키는 처음에 꺼져 있습니다. [전송 방법과 동시 사용 주의사항](docs/desktop.md#계정-전송)
+- **계정 전송 → 기존 계정 설정**에서 양쪽의 계정 구성이 같은 서비스를 골라 호출 순서와 저장한 모델·추론 강도를 어느 방향으로든 복사할 수 있습니다. 인증 정보와 계정의 켜짐·꺼짐 상태는 유지됩니다. [설정만 복사하는 방법](docs/desktop.md#기존-계정-설정)
 - **계정 추가 → API 키 → 직접 입력**에서 키를 저장합니다. **계정 관리**에서는 키 교체와 삭제, 계정 등록 삭제를 할 수 있습니다. [저장 위치와 삭제 범위](docs/operations.md#계정-삭제)
 
 아래는 터미널에서 직접 실행하는 방법입니다.
@@ -30,7 +31,7 @@ node bin/ai-account-hub.js serve
 
 **혼자 사용하는 신뢰할 수 있는 컴퓨터에서만 실행하세요.** 서버는 `127.0.0.1`에서만 연결을 받고 브라우저 요청의 출처를 검사합니다. 로컬 포트에 접근할 수 있는 다른 사용자나 프로그램도 설정을 바꿀 수 있습니다. 관리 화면을 LAN이나 인터넷에 공개하지 마세요. Ubuntu에는 [SSH 터널](docs/desktop.md#ssh-연결)로 연결합니다.
 
-`--adopt`는 현재 OS 사용자의 표준 CLI 로그인 경로를 공급자당 하나씩 등록합니다. 이미지 API 계정은 별도 등록합니다. 별도 프로필에서 실행 중인 셸의 CODEX_HOME 등은 상속하지 않습니다. 각 CLI가 자체 인증 파일을 관리합니다. 로그인 문제가 생기면 해당 ID로 로그인한 뒤 다시 검사합니다.
+`--adopt`는 현재 OS 사용자의 표준 CLI 로그인 경로를 공급자당 하나씩 등록합니다. API 키 계정은 별도 등록합니다. 별도 프로필에서 실행 중인 셸의 CODEX_HOME 등은 상속하지 않습니다. 각 CLI가 자체 인증 파일을 관리합니다. 로그인 문제가 생기면 해당 ID로 로그인한 뒤 다시 검사합니다.
 
 기본 저장소는 `~/.local/state/ai-account-hub`입니다. `AI_HUB_HOME` 또는 `--home`으로 전용 디렉터리를 정할 수 있습니다. 기존 문서 폴더나 저장소 루트를 지정하지 마세요. Windows는 전용 로컬 NTFS 폴더의 ACL을 제한하고 Ubuntu는 소유자 전용 디렉터리를 사용합니다. CLI와 서버는 같은 사용자, 같은 설정 경로에서 실행합니다.
 
@@ -82,7 +83,9 @@ node bin/ai-account-hub.js status
 
 ## 영상 분석과 이미지 생성
 
-`video_understand`는 계정별 Codex Video Understanding의 실제 `video_view` 호출과 프레임을 확인합니다. `summary`, `query`, `interval`, `compare`를 지원합니다. `analysis_status`는 분석을 반복하지 않고 저장한 결과를 조회합니다.
+`video_understand`는 기본적으로 Codex 로그인 계정의 `video_view`를 사용합니다. OpenAI API 키 계정을 `account`로 지정하거나 **호출 순서 → Codex → 영상 분석**에 직접 넣으면 [Responses API의 `video_read`](https://developers.openai.com/api/docs/guides/tools-video-understanding)도 사용할 수 있습니다. **API 분석은 유료이며 구간을 지정하거나 소리를 끈 경우에도 원본 영상 전체를 OpenAI에 업로드합니다.**
+
+두 방식 모두 `summary`, `query`, `interval`, `compare`를 지원하며 실제로 프레임을 읽었는지 확인합니다. 작업마다 `idempotencyKey`를 지정하고 연결이 끊기면 `analysis_status`로 조회하세요. [영상 분석 설정과 예시](docs/media.md#codex-video-understanding)
 
 `image_generate`, `image_edit`, `image_status`는 OpenAI Images API 및 Codex 로그인 기반 생성·편집, 파일 검증과 중복 방지를 제공합니다. API 계정과 로그인 계정 사이의 순서는 `route codex image`로 명시합니다. [하네스용 스킬 두 개](skills)와 [MCP 예시](docs/media.md)를 제공합니다.
 

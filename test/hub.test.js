@@ -68,7 +68,11 @@ test("routes survive reopening, override defaults, enforce pins, avoid automatic
   } finally {
     h2.close();
   }
-  assert.throws(() => h.setRoute({ provider: "codex", purpose: "analysis", order: ["api"] }));
+  h.setRoute({ provider: "codex", purpose: "analysis", order: ["api"] });
+  assert.deepEqual(
+    h.candidates("codex", "analysis").map((a) => a.id),
+    ["api"],
+  );
   assert.throws(() => h.setRoute({ provider: "muse", purpose: "video", order: ["two"] }));
   assert.throws(() => h.setRoute({ provider: "codex", purpose: "image", order: ["two", "two"] }));
   assert.deepEqual(ids(), ["two", "one", "api"]);
