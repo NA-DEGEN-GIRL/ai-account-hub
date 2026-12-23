@@ -150,7 +150,13 @@ test("the local dashboard opens directly and exposes neither service secret", as
   };
   const html = await read("/");
   assert.match(html, /계정 관리/);
-  assert.doesNotMatch(html, /type="password"|id="(?:gate|auth|logout)"|관리자 인증|token admin/);
+  assert.doesNotMatch(html, /id="(?:gate|auth|logout)"|관리자 인증|token admin/);
+  const masked = html.match(/<input\b[^>]*\btype="password"[^>]*>/gi) ?? [];
+  assert.deepEqual(masked.map((tag) => tag.match(/\bid="([^"]+)"/)?.[1]), ["newKey", "replacementKey"]);
+  for (const tag of masked) {
+    assert.match(tag, /\bautocomplete="off"/);
+    assert.doesNotMatch(tag, /\b(?:name|value)=/);
+  }
   const script = await read("/app.js");
   assert.doesNotMatch(script, /sessionStorage\.(?:getItem|setItem)|Bearer /);
   const summary = await read("/api/summary", { "X-AI-Hub": "local-ui" });

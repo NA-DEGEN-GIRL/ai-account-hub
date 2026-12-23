@@ -22,6 +22,7 @@ const per = {
   muse: ["chat", "video"],
 };
 const modes = { profile: "전용 프로필", key: "API 키", system: "기본 CLI" };
+const isPrivateKey = (a) => a.mode === "key" && a.keyStorage === "private";
 const states = {
   ready: "로그인 확인",
   "key-present": "키 설정됨",
@@ -92,19 +93,36 @@ async function api(url, data) {
     redirect: "error",
     headers: { "X-AI-Hub": "local-ui", "Content-Type": "application/json" },
     body: data ? JSON.stringify(data) : undefined,
-    signal: url.startsWith("/api/auth") || url === "/api/identity" ? AbortSignal.timeout(20000) : undefined,
+    signal: /^\/api\/(auth|identity|private-key|remove)\b/.test(url) ? AbortSignal.timeout(20000) : undefined,
   });
   const json = await r.json();
   if (!r.ok) throw Object.assign(Error(json.error), { status: r.status });
   return json;
 }
+let removalRevision = 0;
+// Login revisions are scoped to one registration. Older hubs omit the UUID.
+const sameRegistration = (a, b) =>
+  !!b && a.registration === b.registration && a.mode === b.mode && a.provider === b.provider;
+const sameAccount = (a, b) => sameRegistration(a, b) && a.keyStorage === b.keyStorage;
 async function request(url = "/api/summary", data, identityId) {
   const revision = authRevision;
+  const beforeRemoval = removalRevision;
   const snapshot = await api(url, data);
+  // A late response from a different operation must not recreate a deleted row.
+  if (beforeRemoval !== removalRevision) return request();
   const changed = new Set();
   for (const a of snapshot.accounts) {
     const prior = view && byId(a.id);
-    if (!prior || a.mode === "key") continue;
+    if (!sameAccount(a, prior)) {
+      changed.add(a.id);
+      continue;
+    }
+    if (a.mode === "key") {
+      if (isPrivateKey(prior) && a.loginRevision < prior.loginRevision)
+        for (const field of ["loginRevision", "hasPrivateKey", "status", "checkedAt"])
+          a[field] = prior[field];
+      continue;
+    }
     // A slower snapshot must not resurrect an already finished sign-in.
     if (lastAuthChange.get(a.id) > revision || a.loginRevision < prior.loginRevision) {
       for (const field of ["auth", "loginRevision", "authFallback", "status", "checkedAt", "limits"])
@@ -115,6 +133,37 @@ async function request(url = "/api/summary", data, identityId) {
       if (!a.authFallback && a.id !== identityId && url !== "/api/probe" && manualSteps.delete(a.id)) {
         if (managedId === a.id) showAuth({ state: "idle" });
       }
+    }
+  }
+  const remaining = new Map(snapshot.accounts.map((a) => [a.id, a]));
+  for (const a of view?.accounts ?? []) {
+    const next = remaining.get(a.id);
+    if (sameAccount(a, next)) continue;
+    removalRevision++;
+    // Changing storage in place keeps the account and unsaved route drafts.
+    // Only this dialog's own confirmed conversion may keep its form open.
+    const converted =
+      a.registration && sameRegistration(a, next) && a.keyStorage === "env" && isPrivateKey(next);
+    if (converted && url === "/api/private-key/convert" && data.id === a.id) continue;
+    clearIdentity(a.id);
+    clearTimeout(authJobs.get(a.id)?.timer);
+    authJobs.delete(a.id);
+    lastAuthChange.delete(a.id);
+    manualSteps.delete(a.id);
+    if (managedId === a.id) {
+      // Invalidate in-flight dialog work before the asynchronous close event.
+      dialogVersion++;
+      managedId = undefined;
+      $("replacementKey").value = "";
+      $("manager").close();
+    }
+    if (converted) continue;
+    for (const [key, draft] of routeDrafts) {
+      if (draft?.includes(a.id))
+        routeDrafts.set(
+          key,
+          draft.filter((id) => id !== a.id),
+        );
     }
   }
   view = snapshot;
@@ -181,11 +230,11 @@ document.addEventListener("visibilitychange", () => {
   flushNotices();
 });
 function showName(el, a) {
-  const name = a.mode === "key" ? a.keyRef : identities.get(a.id);
+  const name = a.mode === "key" ? (isPrivateKey(a) ? null : a.keyRef) : identities.get(a.id);
   el.replaceChildren();
   if (a.alias) el.append(node("b", a.alias, "alias"));
   if (name && name !== a.alias) el.append(node(a.alias ? "span" : "b", name, "loginName"));
-  if (!name && !a.alias && !pendingAction(a)) {
+  if (a.mode !== "key" && !name && !a.alias && !pendingAction(a)) {
     if (lookups.get(a.id)?.failed)
       el.append(node("span", "계정 정보를 불러오지 못했습니다. 새로고침하세요."));
     else if (!identities.has(a.id)) el.append(node("span", "계정 정보 확인 중…"));
@@ -199,7 +248,9 @@ function accountInfo(a, grouped = false) {
   name.dataset.id = a.id;
   showName(name, a);
   const meta = node("div", undefined, "accountMeta");
-  const mode = grouped ? modes[a.mode] : providers[a.provider] + " · " + modes[a.mode];
+  const connection =
+    a.mode === "key" ? (isPrivateKey(a) ? "API 키 · 직접 저장" : "API 키 · 환경 변수") : modes[a.mode];
+  const mode = grouped ? connection : providers[a.provider] + " · " + connection;
   const reference = node("span", "호출 ID ", "callRef");
   reference.append(node("strong", callId(a)));
   meta.append(reference, node("span", mode));
@@ -441,7 +492,13 @@ function flushNotices() {
   if (document.hidden || document.querySelector("dialog[open]") || !backgroundNotices.length) return;
   notice(backgroundNotices.splice(0).join(" · "));
 }
-$("dialog").addEventListener("close", flushNotices);
+$("dialog").addEventListener("close", () => {
+  $("newKey").value = "";
+  flushNotices();
+});
+window.addEventListener("pagehide", () => {
+  $("newKey").value = $("replacementKey").value = "";
+});
 function manageLabel(a) {
   if (authJobs.get(a.id)?.paused) return "인증 확인 필요";
   const action = pendingAction(a);
@@ -454,6 +511,7 @@ function manageLabel(a) {
 }
 function statusBadge(a) {
   if (pendingAction(a)) return node("b", authJobs.get(a.id)?.paused ? "확인 필요" : "인증 중", "badge");
+  if (isPrivateKey(a) && !a.hasPrivateKey) return node("b", "키 없음", "badge key-missing");
   return node("b", states[a.status] || a.status, "badge " + a.status);
 }
 function syncAccount(id) {
@@ -490,17 +548,30 @@ function openManager(id) {
   const a = byId(id);
   showManagedAccount(a);
   fillNames(a);
+  $("removeError").textContent = "";
+  $("replacementKey").value = "";
+  $("saveKey").disabled = $("deleteKey").disabled = false;
+  $("keyMessage").textContent = $("keyError").textContent = "";
   $("aliasMessage").textContent = "";
+  $("aliasHint").textContent =
+    a.mode === "key"
+      ? "관리 화면에만 표시됩니다. 이름에 API 키를 입력하지 마세요."
+      : "관리 화면에만 표시됩니다. 비우면 로그인 정보로 구분합니다.";
   $("signInTitle").textContent = a.mode === "key" ? "API 키 연결" : "로그인 관리";
+  $("convertKey").disabled = false;
+  $("convertKey").hidden = a.mode !== "key" || a.keyStorage !== "env";
+  showConversion(false);
+  $("privateKeyForm").hidden = $("replacementKey").disabled = !isPrivateKey(a);
   $("scope").textContent = {
     system:
       "허브가 실행되는 컴퓨터의 기본 CLI와 로그인을 공유합니다. 허브 호출만 중단하려면 목록에서 ‘사용 중’을 끄세요.",
     profile: "이 전용 프로필의 로그인만 변경합니다. 허브 호출만 중단하려면 목록에서 ‘사용 중’을 끄세요.",
-    key:
-      "서버의 환경 변수 " +
-      a.keyRef +
-      "에서 키를 읽습니다. 키를 변경한 뒤 서비스를 다시 시작하세요. 표시 이름에는 키 값을 입력하지 마세요.",
+    key: isPrivateKey(a)
+      ? ""
+      : "이 허브는 환경 변수 " + a.keyRef + "에서 키를 읽습니다. 변수 값을 바꾼 경우 허브를 다시 시작하세요.",
   }[a.mode];
+  shownKeyRevision = a.loginRevision;
+  if (isPrivateKey(a)) showPrivateKey(a);
   const action = pendingAction(a);
   const job = authJobs.get(id);
   showAuth(action ? { state: "pending", action } : manualSteps.get(id) || { state: "idle" });
@@ -522,6 +593,7 @@ async function restoreManual(id, version) {
 $("closeManager").onclick = () => $("manager").close();
 $("manager").onclose = () => {
   if ($("manager").open) return;
+  $("replacementKey").value = "";
   // Saving an alias can replace the original opener while the dialog is open.
   $("manage-" + managedId)?.focus();
   managedId = undefined;
@@ -557,6 +629,166 @@ $("aliasForm").onsubmit = async (event) => {
   }
 };
 $("alias").oninput = $("callId").oninput = () => ($("aliasMessage").textContent = "");
+// Secret inputs deliberately have no name. Only these write-only endpoints
+// receive their values, and only while fetch serializes the JSON request.
+function writeKey(action, data, input) {
+  try {
+    if (input) {
+      data.key = input.value.trim();
+      if (!/^[!-~]{1,8192}$/.test(data.key))
+        throw Object.assign(
+          Error("공백 없이 영문, 숫자, 기호로 된 API 키를 입력하세요. 최대 8,192자입니다."),
+          { status: 400 },
+        );
+    }
+    return request("/api/private-key/" + action, data);
+  } finally {
+    delete data.key;
+    if (input) input.value = "";
+  }
+}
+function writeError(error) {
+  return [400, 409].includes(error.status) && error.message
+    ? error.message
+    : "처리 결과를 확인하지 못했습니다. 다시 시도하기 전에 새로고침해 주세요.";
+}
+let shownKeyRevision;
+function showConversion(open) {
+  $("convertKey").setAttribute("aria-expanded", String(open));
+  $("convertKey").textContent = open ? "전환 취소" : "직접 저장으로 전환";
+  $("convertHint").hidden = !open;
+  $("replacementKey").setAttribute("aria-describedby", open ? "scope convertHint" : "scope");
+}
+$("convertKey").onclick = () => {
+  if (byId(managedId)?.keyStorage !== "env") return;
+  const open = $("privateKeyForm").hidden;
+  showConversion(open);
+  $("replacementKey").value = "";
+  $("keyError").textContent = $("keyMessage").textContent = "";
+  $("privateKeyForm").hidden = $("replacementKey").disabled = !open;
+  $("deleteKey").hidden = true;
+  $("saveKey").textContent = "저장하고 전환";
+  if (open) $("replacementKey").focus();
+};
+function showPrivateKey(a) {
+  $("convertKey").hidden = true;
+  showConversion(false);
+  shownKeyRevision = a.loginRevision;
+  $("scope").textContent = a.hasPrivateKey
+    ? "이 허브의 전용 폴더에 저장된 키입니다. 키를 교체하면 다음 호출부터 새 키를 사용합니다."
+    : "저장된 키가 없습니다. 이 계정으로 호출하려면 새 키를 저장하세요.";
+  $("saveKey").textContent = a.hasPrivateKey ? "키 교체" : "키 저장";
+  $("deleteKey").hidden = !a.hasPrivateKey;
+}
+const managerTarget = (a) =>
+  [providers[a.provider], a.alias, "호출 ID " + callId(a)].filter(Boolean).join(" · ");
+async function changeKey(remove) {
+  const a = byId(managedId);
+  const convert = a.mode === "key" && a.keyStorage === "env" && !remove;
+  if ((!convert && !isPrivateKey(a)) || $("saveKey").disabled || $("privateKeyForm").hidden) return;
+  const input = $("replacementKey");
+  const action = convert
+    ? "이 계정을 직접 저장 방식으로 전환"
+    : remove
+      ? "저장된 키를 삭제"
+      : a.hasPrivateKey
+        ? "새 키로 교체"
+        : "새 키를 저장";
+  const detail = convert
+    ? "새 키를 이 허브에 저장합니다. 호출 ID와 순서는 그대로 유지됩니다. 기존 환경 변수와 다른 계정에는 영향을 주지 않습니다."
+    : remove
+      ? "이 허브에서 키만 지웁니다. 계정과 호출 순서는 유지되며 공급자의 키는 폐기되지 않습니다."
+      : "이 허브에 저장합니다. 저장한 키는 화면에서 다시 볼 수 없습니다.";
+  $("keyMessage").textContent = $("keyError").textContent = "";
+  if (!window.confirm(managerTarget(a) + "\n" + action + "하시겠어요?\n\n" + detail)) {
+    input.value = "";
+    return;
+  }
+  const version = dialogVersion;
+  const data = {
+    id: a.id,
+    confirm: true,
+    expectedRevision: shownKeyRevision,
+    expectedRegistration: a.registration,
+  };
+  if (remove) input.value = "";
+  $("convertKey").disabled = true;
+  $("saveKey").disabled = $("deleteKey").disabled = input.disabled = $("removeAccount").disabled = true;
+  $("keyMessage").textContent = remove ? "키 삭제 중…" : "키 저장 중…";
+  try {
+    await writeKey(convert ? "convert" : remove ? "delete" : "replace", data, remove ? null : input);
+    if (version !== dialogVersion) return;
+    const updated = byId(a.id);
+    showManagedAccount(updated);
+    showPrivateKey(updated);
+    $("keyMessage").textContent = convert
+      ? "직접 저장으로 전환했습니다. 기존 환경 변수는 유지됩니다."
+      : remove
+        ? "저장된 키를 삭제했습니다."
+        : "새 키를 저장했습니다.";
+  } catch (error) {
+    if (version === dialogVersion) {
+      $("keyMessage").textContent = "";
+      $("keyError").textContent = writeError(error);
+    }
+  } finally {
+    if (version === dialogVersion)
+      $("convertKey").disabled =
+        $("saveKey").disabled =
+        $("deleteKey").disabled =
+        input.disabled =
+        $("removeAccount").disabled =
+          false;
+  }
+}
+$("privateKeyForm").onsubmit = (event) => {
+  event.preventDefault();
+  return changeKey(false);
+};
+$("deleteKey").onclick = () => changeKey(true);
+$("removeAccount").onclick = async () => {
+  const a = byId(managedId);
+  if (pendingAction(a)) return;
+  const scope = {
+    system: "허브 등록만 삭제합니다. 기본 CLI의 로그인은 유지됩니다.",
+    profile:
+      "이 허브의 전용 프로필 폴더와 로그인 정보를 영구 삭제합니다. 공급자 로그아웃은 실행하지 않습니다.",
+    key: isPrivateKey(a)
+      ? "이 허브에 저장한 API 키도 삭제합니다. 공급자의 키는 폐기되지 않습니다."
+      : "허브 등록만 삭제합니다. 환경 변수와 공급자의 키는 유지됩니다.",
+  }[a.mode];
+  if (
+    !window.confirm(
+      managerTarget(a) + "\n계정을 삭제하시겠어요?\n\n" + scope + "\n모든 호출 순서에서 이 계정이 빠집니다.",
+    )
+  )
+    return;
+  const version = dialogVersion;
+  $("replacementKey").value = "";
+  $("removeError").textContent = "";
+  $("removeAccount").disabled = $("saveKey").disabled = $("deleteKey").disabled = true;
+  try {
+    const { warning } = await api("/api/remove", {
+      id: a.id,
+      confirm: true,
+      expectedCallId: callId(a),
+      expectedRegistration: a.registration,
+    });
+    removalRevision++;
+    if (version === dialogVersion) $("manager").close();
+    try {
+      await request();
+      notice(warning || "계정을 삭제했습니다.");
+    } catch {
+      notice((warning || "계정은 삭제했습니다.") + " 목록을 새로고침해 주세요.");
+    }
+  } catch (error) {
+    if (version === dialogVersion) $("removeError").textContent = writeError(error);
+  } finally {
+    if (version === dialogVersion)
+      $("removeAccount").disabled = $("saveKey").disabled = $("deleteKey").disabled = false;
+  }
+};
 function clearSteps() {
   $("authSteps").hidden = $("authUrl").hidden = $("deviceStep").hidden = $("commandStep").hidden = true;
   $("authUrl").removeAttribute("href");
@@ -565,6 +797,7 @@ function clearSteps() {
 function showAuth({ state, action, message, url, code, command }) {
   const pending = state === "pending";
   const job = authJobs.get(managedId);
+  $("removeAccount").disabled = pending;
   $("authActions").hidden = byId(managedId).mode === "key" || pending;
   $("cancelAuth").hidden = !pending;
   $("cancelAuth").disabled = !!(pending && !job?.paused && (job?.waiting || job?.cancelling));
@@ -1014,13 +1247,20 @@ function mode() {
   $("mode").querySelector('[value="key"]').disabled = $("provider").value === "antigravity";
   if ($("provider").value === "antigravity" && $("mode").value === "key") $("mode").value = "profile";
   const m = $("mode").value;
-  $("ref").hidden = m !== "key";
-  $("create").elements.keyRef.required = m === "key";
-  $("create").elements.keyRef.disabled = m !== "key";
+  const direct = m === "key" && $("keyStorage").value === "private";
+  const env = m === "key" && !direct;
+  $("keyOptions").hidden = m !== "key";
+  $("ref").hidden = $("create").elements.keyRef.disabled = !env;
+  $("create").elements.keyRef.required = env;
+  $("privateEntry").hidden = $("newKey").disabled = !direct;
+  $("newKey").required = direct;
+  $("newKey").value = "";
+  $("formError").textContent = "";
+  $("register").textContent = direct ? "키 저장 및 계정 등록" : "계정 등록";
   $("hint").textContent = {
     profile: "등록 후 계정 목록에서 로그인하세요. 기존 기본 CLI 로그인과 별개로 관리합니다.",
     system: "이 운영체제 사용자의 기본 로그인 경로를 참조합니다. 서비스마다 하나만 등록할 수 있습니다.",
-    key: "키 값은 입력하지 마세요. 로그인 계정이 없거나 그보다 숫자가 작으면 API 키가 기본이 되어 별도 과금될 수 있습니다.",
+    key: "이 계정으로 호출하면 별도 API 요금이 발생할 수 있습니다. 등록 후 호출 순서를 확인하세요.",
   }[m];
 }
 function suggestId() {
@@ -1029,7 +1269,7 @@ function suggestId() {
     input.value = input.dataset.suggestion = view?.suggestedIds?.[$("provider").value] ?? "";
   }
 }
-$("mode").onchange = mode;
+$("mode").onchange = $("keyStorage").onchange = mode;
 $("provider").onchange = () => {
   mode();
   suggestId();
@@ -1045,10 +1285,15 @@ $("add").onclick = () => {
 $("cancel").onclick = () => $("dialog").close();
 $("create").onsubmit = async (e) => {
   e.preventDefault();
+  if ($("register").disabled) return;
   const data = Object.fromEntries(new FormData(e.target));
   data.priority = Number(data.priority);
+  const direct = data.mode === "key" && $("keyStorage").value === "private";
+  $("formError").textContent = "";
+  $("register").disabled = true;
   try {
-    await request("/api/accounts", data);
+    if (direct) await writeKey("add", data, $("newKey"));
+    else await request("/api/accounts", data);
     filter = "all";
     collapsed.delete(data.provider);
     renderGroups();
@@ -1060,7 +1305,9 @@ $("create").onsubmit = async (e) => {
         : "계정을 등록했습니다.",
     );
   } catch (err) {
-    $("formError").textContent = err.message;
+    $("formError").textContent = direct ? writeError(err) : err.message;
+  } finally {
+    $("register").disabled = false;
   }
 };
 const settings = createSettings({ providers, api, notice, node, providerIcon });

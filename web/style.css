@@ -587,6 +587,29 @@ code {
 #manager {
   max-width: 490px;
 }
+#dialog {
+  max-width: 526px;
+}
+#create {
+  gap: 15px;
+}
+.newAccountPair {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 8px 14px;
+}
+.newAccountPair.names {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.newAccountPair .tip {
+  grid-column: 1 / -1;
+}
+@media (max-width: 460px) {
+  .newAccountPair,
+  .newAccountPair.names {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 #managedAccount {
   margin-top: 10px;
   background: #f4f8f5;
@@ -616,6 +639,7 @@ code {
 }
 #alias,
 #callId,
+#replacementKey,
 #create input,
 #create select {
   min-width: 0;
@@ -623,6 +647,7 @@ code {
   font-weight: 400;
 }
 #aliasForm,
+#privateKeyForm,
 #create {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -630,6 +655,7 @@ code {
   margin-top: 8px;
 }
 #aliasForm input,
+#replacementKey,
 #create input,
 #create select {
   padding: 9px 12px;
@@ -646,6 +672,7 @@ code {
   color: #a74031;
 }
 #aliasForm button,
+#privateKeyForm button,
 #authActions button {
   padding: 11px 14px;
   font-size: 14px;
@@ -661,19 +688,71 @@ code {
   font-size: 16px;
   margin: 0;
 }
-.signIn .danger {
+.signIn .danger,
+.removeSection .danger {
   color: #a74031;
   margin-left: auto;
+}
+#keyOptions {
+  display: grid;
+  gap: 14px;
+  background: #f4f8f5;
+  border-radius: 12px;
+  padding: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#newKey,
+#replacementKey {
+  font-family: Consolas, monospace;
+  letter-spacing: 0.08em;
+}
+#newKey::placeholder,
+#replacementKey::placeholder {
+  font:
+    14px "Segoe UI",
+    "Malgun Gothic",
+    system-ui,
+    sans-serif;
+  letter-spacing: normal;
+}
+#privateKeyForm,
+.removeSection {
+  display: grid;
+  gap: 12px;
+}
+.removeSection {
+  margin-top: 22px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+#privateKeyForm .split,
+.removeSection .split {
+  flex-wrap: wrap;
+}
+#convertKey {
+  justify-self: start;
+}
+#convertHint {
+  background: #f4f8f5;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.removeSection .tip {
+  flex: 1 1 150px;
 }
 #authActions {
   flex-wrap: wrap;
   gap: 8px;
 }
+#keyMessage,
 #authMessage,
 #aliasMessage {
   color: var(--leaf);
 }
-#authError {
+#authError,
+#keyError,
+#removeError,
+#formError {
   padding: 10px 12px;
   border-radius: 8px;
 }

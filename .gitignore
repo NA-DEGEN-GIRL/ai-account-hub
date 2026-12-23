@@ -49,6 +49,12 @@ id_rsa
 id_ecdsa
 known_hosts
 service.env
+**/.private/
+**/auth.json
+**/.credentials.json
+**/.claude.json
+**/.codex/
+**/.claude/
 *.pem
 *.ppk
 *.key

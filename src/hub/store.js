@@ -1,6 +1,7 @@
 import { leaseAlive, ownerAlive } from "./locks.js";
 import { createJournal } from "./jobs.js";
 import { ensureHome } from "./private.js";
+import { isPrivateKeyRef } from "./private-keys.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, lstatSync, chmodSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -139,14 +140,18 @@ export class Hub {
       throw e;
     }
   }
-  add(data) {
+  add(data, { initialize, privateKey = false } = {}) {
     const a = accountInput.parse(data);
+    if (isPrivateKeyRef(a.keyRef) && !privateKey) throw Error("Reserved private key reference");
     try {
       return this.transaction(() => {
         this.db
           .prepare("INSERT INTO account(id,provider,mode,priority,enabled,keyRef) VALUES(?,?,?,?,?,?)")
           .run(a.id, a.provider, a.mode, a.priority, +a.enabled, a.keyRef ?? null);
         if (a.alias) this.#saveAlias(a.id, a.alias);
+        // A transfer initializes a brand-new directory exclusively, before the
+        // row becomes visible to another connection. Never reuse an orphan.
+        if (initialize) initialize(a);
         if (a.mode !== "system") privateDir(path.join(this.profiles, a.id));
         return this.get(a.id);
       });
@@ -157,20 +162,25 @@ export class Hub {
     }
   }
   get(id) {
-    const row = this.db.prepare("SELECT * FROM account WHERE id=?").get(accountId.parse(id));
+    const row = this.db
+      .prepare("SELECT * FROM account WHERE id=? AND mode!='archived'")
+      .get(accountId.parse(id));
     if (!row) throw Error("Unknown account");
     return { ...row, enabled: !!row.enabled };
   }
   list() {
     return this.db
-      .prepare("SELECT * FROM account ORDER BY priority,mode='key',id")
+      .prepare("SELECT * FROM account WHERE mode!='archived' ORDER BY priority,mode='key',id")
       .all()
       .map((row) => ({ ...row, enabled: !!row.enabled }));
   }
   update(id, patch) {
+    this.get(id);
     const p = accountPatch.parse(patch);
     this.db
-      .prepare("UPDATE account SET priority=coalesce(?,priority),enabled=coalesce(?,enabled) WHERE id=?")
+      .prepare(
+        "UPDATE account SET priority=coalesce(?,priority),enabled=coalesce(?,enabled) WHERE id=? AND mode!='archived'",
+      )
       .run(p.priority ?? null, p.enabled === undefined ? null : +p.enabled, accountId.parse(id));
     return this.get(id);
   }
@@ -365,6 +375,14 @@ CREATE TABLE IF NOT EXISTS account(
   enabled INTEGER NOT NULL, keyRef TEXT UNIQUE, status TEXT NOT NULL DEFAULT 'unchecked', checkedAt INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS system_login ON account(provider) WHERE mode='system';
+CREATE TABLE IF NOT EXISTS account_registration(
+  accountId TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE, registration TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS assign_registration AFTER INSERT ON account
+BEGIN INSERT INTO account_registration VALUES(NEW.id,lower(hex(randomblob(16)))); END;
+INSERT OR IGNORE INTO account_registration SELECT id,lower(hex(randomblob(16))) FROM account
+ WHERE NOT EXISTS (SELECT 1 FROM account_registration WHERE accountId=account.id);
+CREATE TABLE IF NOT EXISTS archived_video(nonce TEXT PRIMARY KEY, accountId TEXT NOT NULL REFERENCES account(id)) STRICT;
 CREATE TABLE IF NOT EXISTS login_revision(accountId TEXT PRIMARY KEY REFERENCES account(id), revision INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS account_alias(accountId TEXT PRIMARY KEY REFERENCES account(id), alias TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS account_call_id(

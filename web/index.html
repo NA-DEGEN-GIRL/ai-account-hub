@@ -95,48 +95,87 @@
       </div>
     </main>
     <dialog id="dialog">
-      <form id="create">
+      <form id="create" autocomplete="off">
         <div class="split">
           <h2>새 계정</h2>
           <button type="button" id="cancel" class="ghost" aria-label="닫기">✕</button>
         </div>
-        <label>서비스<select name="provider" id="provider"></select></label>
-        <label
-          >표시 이름 (선택)
-          <input
-            name="alias"
-            id="newAlias"
-            autocomplete="off"
-            maxlength="50"
-            placeholder="예) 개인용, 회사용"
-          />
-          <span class="tip">관리 화면에서 계정을 구분할 이름입니다.</span>
-        </label>
-        <label
-          >호출 ID<input
-            name="id"
-            required
-            autocomplete="off"
-            spellcheck="false"
-            title="영문 소문자로 시작하고 소문자, 숫자, - 또는 _만 사용할 수 있습니다."
-            pattern="[a-z][a-z0-9_\-]{0,47}"
-            placeholder="codex-02"
-            maxlength="48"
-          />
-          <span class="tip"
-            >MCP·CLI에서 계정을 지정할 때 씁니다. 추천값을 그대로 쓰거나 나중에 바꿀 수 있습니다.</span
+        <div class="newAccountPair">
+          <label>서비스<select name="provider" id="provider"></select></label>
+          <label
+            >연결 방식<select name="mode" id="mode">
+              <option value="profile">새 로그인 전용 프로필</option>
+              <option value="system">이 사용자의 기본 CLI</option>
+              <option value="key">API 키</option>
+            </select></label
           >
-        </label>
-        <label
-          >연결 방식<select name="mode" id="mode">
-            <option value="profile">새 로그인 전용 프로필</option>
-            <option value="system">이 사용자로 로그인된 기본 CLI</option>
-            <option value="key">API 키 환경 변수</option>
-          </select></label
-        >
-        <label id="ref" hidden
-          >환경 변수 이름<input name="keyRef" pattern="HUB_KEY_[A-Z0-9_]+" placeholder="HUB_KEY_OPENAI_02"
-        /></label>
+        </div>
+        <div class="newAccountPair names">
+          <label
+            >표시 이름 (선택)
+            <input
+              name="alias"
+              id="newAlias"
+              autocomplete="off"
+              maxlength="50"
+              placeholder="예) 개인용, 회사용"
+            />
+          </label>
+          <label
+            >호출 ID<input
+              name="id"
+              required
+              autocomplete="off"
+              spellcheck="false"
+              title="영문 소문자로 시작하고 소문자, 숫자, - 또는 _만 사용할 수 있습니다."
+              pattern="[a-z][a-z0-9_\-]{0,47}"
+              placeholder="codex-02"
+              maxlength="48"
+            />
+          </label>
+          <p class="tip">
+            표시 이름은 관리 화면에서, 호출 ID는 MCP·CLI에서 씁니다. 둘 다 나중에 바꿀 수 있습니다.
+          </p>
+        </div>
+        <div id="keyOptions" hidden>
+          <label
+            >키 관리 방식
+            <select id="keyStorage">
+              <option value="private">직접 입력 · 이 허브에 저장</option>
+              <option value="env">환경 변수 연결</option>
+            </select>
+          </label>
+          <label id="privateEntry"
+            >API 키
+            <input
+              id="newKey"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              autocapitalize="none"
+              disabled
+              placeholder="발급받은 키를 붙여넣으세요"
+              aria-describedby="keyHint"
+            />
+            <span class="tip" id="keyHint"
+              >이 허브의 .private 폴더에 평문 파일로 저장합니다. 저장한 키는 화면에서 다시 볼 수
+              없습니다.</span
+            >
+          </label>
+          <label id="ref" hidden
+            >환경 변수 이름<input
+              name="keyRef"
+              pattern="HUB_KEY_[A-Z0-9_]{1,72}"
+              placeholder="HUB_KEY_OPENAI_02"
+              autocomplete="off"
+              spellcheck="false"
+              disabled
+            />
+            <span class="tip"
+              >허브 서비스에 설정한 변수 이름만 입력하세요. 여기에 키 값을 붙여넣지 마세요.</span
+            >
+          </label>
+        </div>
         <label
           >우선순위 · 낮은 숫자 우선<input
             name="priority"
@@ -147,7 +186,7 @@
             required
         /></label>
         <p class="tip" id="hint"></p>
-        <button>계정 등록</button>
+        <button id="register">계정 등록</button>
         <p role="alert" id="formError"></p>
       </form>
     </dialog>
@@ -189,6 +228,42 @@
       <section class="signIn">
         <h3 id="signInTitle">로그인 관리</h3>
         <p class="tip" id="scope"></p>
+        <button
+          type="button"
+          id="convertKey"
+          class="small manage"
+          aria-expanded="false"
+          aria-controls="privateKeyForm"
+          hidden
+        >
+          직접 저장으로 전환
+        </button>
+        <form id="privateKeyForm" hidden autocomplete="off">
+          <p class="tip" id="convertHint" hidden>
+            기존 환경 변수 값은 가져오지 않습니다. 입력한 키는 이 허브의 .private 폴더에 평문 파일로
+            저장합니다.
+          </p>
+          <label
+            >새 API 키
+            <input
+              id="replacementKey"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              autocapitalize="none"
+              placeholder="새 키를 붙여넣으세요"
+              aria-describedby="scope"
+              required
+              disabled
+            />
+          </label>
+          <div class="split">
+            <button id="saveKey">키 교체</button>
+            <button type="button" id="deleteKey" class="small danger">저장된 키 삭제</button>
+          </div>
+          <p id="keyMessage" class="tip" role="status"></p>
+          <p id="keyError" class="tip error" role="alert"></p>
+        </form>
         <div id="authActions">
           <button id="login">로그인</button>
           <button id="relogin" class="small">재로그인</button>
@@ -219,6 +294,13 @@
           <p id="copyMessage" class="tip" role="status"></p>
         </div>
         <button class="small" id="cancelAuth" hidden>인증 취소</button>
+      </section>
+      <section class="removeSection">
+        <div class="split">
+          <p class="tip">계정을 삭제하면 호출 순서에서도 빠집니다.</p>
+          <button type="button" id="removeAccount" class="small danger">계정 삭제</button>
+        </div>
+        <p id="removeError" class="tip error" role="alert"></p>
       </section>
     </dialog>
     <div role="status" id="toast" hidden></div>

@@ -188,7 +188,7 @@ async function signOut(hub, a, signal) {
 
 // The auth lease blocks new submissions for this account. Match dispatch's
 // session lease as well, so another process cannot rebind a name during lookup.
-async function checkPins(hub, a, signal, sessionExists) {
+export async function checkPins(hub, a, signal, sessionExists = hasSession) {
   const pins = hub.db.prepare("SELECT provider,session FROM pin WHERE accountId=?");
   for (const { provider, session } of pins.all(a.id)) {
     signal.throwIfAborted();
@@ -241,7 +241,7 @@ export async function changeLogin(
     sessionExists = hasSession,
   } = {},
 ) {
-  if (a.mode === "key") throw new AuthError("API 키 계정은 서비스 환경 변수로 관리합니다.");
+  if (a.mode === "key") throw new AuthError("API 키 계정은 계정 관리에서 설정하세요.");
   if (!["login", "logout", "relogin"].includes(action)) throw new AuthError("지원하지 않는 작업입니다.");
   const release = acquire(hub, "auth:" + a.id, { excludes: "use:" + a.id + ":*" });
   if (!release) throw new AuthError("이 계정으로 진행 중인 작업이 있습니다. 완료 후 다시 시도하세요.");
@@ -302,7 +302,7 @@ export function authManager(hub, perform = changeLogin) {
   function begin(data) {
     const { id, action } = request.parse(data);
     const a = hub.get(id);
-    if (a.mode === "key") throw new AuthError("API 키 계정은 서비스 환경 변수로 관리합니다.");
+    if (a.mode === "key") throw new AuthError("API 키 계정은 계정 관리에서 설정하세요.");
     if (hub.draining) throw new AuthError("서버가 종료 중입니다.");
     if (status(id).state === "pending") throw new AuthError("이미 인증 작업이 진행 중입니다.");
     if (action !== "logout" && requiresTerminal(a) && process.platform !== "win32")
@@ -370,5 +370,5 @@ export function authManager(hub, perform = changeLogin) {
   function checked(id, loginState) {
     if (signedIn(loginState) && status(id).command) jobs.delete(id);
   }
-  return { status, begin, cancel, checked };
+  return { status, begin, cancel, checked, forget: (id) => jobs.delete(id) };
 }

@@ -22,7 +22,7 @@
                   ToolTip="SSH로 연결한 서버의 계정과 호출 순서">
             <StackPanel Orientation="Horizontal">
               <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE968;" FontSize="16" VerticalAlignment="Center"/>
-              <TextBlock x:Name="RemoteName" Text="SSH 연결" Margin="8,0,0,0" MaxWidth="180" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="RemoteName" Text="SSH 연결" Margin="8,0,0,0" MaxWidth="144" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
           </Button>
         </StackPanel>
@@ -31,6 +31,13 @@
           <TextBlock x:Name="ConnectionStatus" AutomationProperties.AutomationId="ConnectionStatus"
                      VerticalAlignment="Center" Foreground="#DCFFF2" FontSize="13"/>
           <Border Width="1" Height="16" Background="#498074" Margin="16,0,8,0"/>
+          <Button x:Name="Transfer" AutomationProperties.AutomationId="Transfer" Click="TransferClick"
+                  Foreground="#F0FFFA" Padding="9,7" ToolTip="이 PC의 계정을 SSH 서버로 복사합니다">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE724;" FontSize="16" VerticalAlignment="Center"/>
+              <TextBlock Text="계정 전송" Margin="8,0,0,0" FontSize="13"/>
+            </StackPanel>
+          </Button>
           <Button x:Name="Configure" AutomationProperties.AutomationId="Configure" Click="ConfigureClick"
                   Foreground="#F0FFFA" Padding="9,7" ToolTip="연결할 SSH 서버를 설정합니다">
             <StackPanel Orientation="Horizontal">

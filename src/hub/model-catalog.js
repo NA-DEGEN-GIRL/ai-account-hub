@@ -7,6 +7,7 @@ import { promisify, stripVTControlCharacters } from "node:util";
 import { childEnv, findExecutable, resolveSpawn } from "../process.js";
 import { withAccount } from "./context.js";
 import { withStableLogin } from "./locks.js";
+import { resolveApiKey } from "./private-keys.js";
 
 export const imageModels = Object.freeze([
   "gpt-image-2.6-flare",
@@ -194,6 +195,7 @@ async function readCli(hub, account, signal) {
 }
 
 async function readImages(key, signal) {
+  if (!key) throw Error("Missing image catalog key");
   // https://developers.openai.com/api/reference/resources/models/methods/list
   const res = await fetch("https://api.openai.com/v1/models", {
     method: "GET",
@@ -270,11 +272,11 @@ async function discover(hub, provider) {
   const signal = AbortSignal.any([hub.stopping.signal, AbortSignal.timeout(12000)]);
   const accounts = hub.list().filter((a) => a.enabled && a.provider === provider);
   const cli = accounts.filter((a) => a.mode !== "key");
-  const keys = accounts.filter((a) => a.mode === "key" && process.env[a.keyRef]?.trim());
+  const keys = accounts.filter((a) => a.mode === "key" && resolveApiKey(hub, a));
   const [models, images] = await Promise.all([
     firstAvailable(hub, cli, signal, (a) => readCli(hub, a, signal)),
     provider === "codex" &&
-      firstAvailable(hub, keys, signal, (a) => readImages(process.env[a.keyRef].trim(), signal)),
+      firstAvailable(hub, keys, signal, (a) => readImages(resolveApiKey(hub, a), signal)),
   ]);
   // A failed channel must not overwrite a good result from another handle.
   // Do not hold the SQLite writer lock while waiting for a CLI or the API.

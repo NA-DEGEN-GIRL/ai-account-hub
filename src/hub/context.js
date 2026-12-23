@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { readFileSync, lstatSync, writeFileSync } from "node:fs";
 import { privateDir } from "./store.js";
+import { resolveApiKey } from "./private-keys.js";
 
 const active = new AsyncLocalStorage();
 export const current = () => active.getStore();
@@ -83,9 +84,9 @@ export function environment(hub, a, source = process.env, { localOnly = false } 
       break;
   }
   if (a.mode === "key" && !localOnly) {
-    const value = source[a.keyRef];
-    if (!value?.trim()) throw Error("Missing API key reference");
-    env[keyNames[a.provider]] = value.trim();
+    const value = resolveApiKey(hub, a, source);
+    if (!value) throw Error("Missing API key reference");
+    env[keyNames[a.provider]] = value;
   }
   return env;
 }

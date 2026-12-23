@@ -54,6 +54,26 @@ public partial class MainWindow : Window
     }
     private void RetryClick(object sender, RoutedEventArgs e) => ShowTarget(selected);
 
+    private void TransferClick(object sender, RoutedEventArgs e)
+    {
+        if (profile == null) ConfigureClick(sender, e);
+        if (profile == null || closing) return;
+        var dialog = new TransferDialog(profile) { Owner = this };
+        if (dialog.ShowDialog() != true || closing) return;
+        // Keep the existing tunnel. Only reload on request, because the server tab can have unsaved edits.
+        if (dashboards[1] is { Ready: true, Connected: true } server)
+        {
+            if (MessageBox.Show(this, "서버 화면을 새로 고칠까요? 저장하지 않은 서버 설정은 사라집니다.",
+                "서버 화면 열기", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+                == MessageBoxResult.Yes && dashboards[1] == server && server.Connected)
+            {
+                try { server.Browser.Reload(); }
+                catch (InvalidOperationException) { RemovePage(1); }
+            }
+        }
+        ShowTarget(1);
+    }
+
     private void ConfigureClick(object sender, RoutedEventArgs e)
     {
         var editor = new ProfileDialog(profile) { Owner = this };

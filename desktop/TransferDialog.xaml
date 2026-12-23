@@ -1,0 +1,131 @@
+<Window x:Class="AccountHub.Desktop.TransferDialog"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  Title="계정 전송" Width="790" Height="750" MinWidth="590" MinHeight="540"
+  WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Style="{StaticResource HubWindow}">
+  <Window.Resources>
+    <Style TargetType="CheckBox">
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Foreground" Value="#183B34"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Padding" Value="6,0,0,0"/>
+    </Style>
+    <Style x:Key="Muted" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#53706B"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+  </Window.Resources>
+  <Grid Margin="24,19,24,17">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <StackPanel Margin="0,0,0,14">
+      <TextBlock Text="계정 전송" FontWeight="SemiBold" FontSize="22"/>
+      <TextBlock Margin="0,7,0,0" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#08735B"
+                 x:Name="Destination" AutomationProperties.AutomationId="Destination"/>
+      <TextBlock Text="선택한 계정을 서버의 새 전용 프로필로 복사합니다. 이 PC의 계정은 그대로 유지됩니다."
+                 Style="{StaticResource Muted}" Margin="0,4,0,0"/>
+    </StackPanel>
+    <Grid x:Name="ContentPane" Grid.Row="1" Visibility="Collapsed">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <DockPanel Margin="0,0,0,7">
+        <Button x:Name="SelectAll" DockPanel.Dock="Right" Click="SelectAllClick" Padding="8,4"
+                Content="신규 전체 선택" FontSize="13" Foreground="#08735B"/>
+        <TextBlock x:Name="Summary" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+      </DockPanel>
+      <Border Grid.Row="1" Background="White" BorderBrush="#D5E2DE" BorderThickness="1" CornerRadius="9">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Border Background="#E9F1EF" CornerRadius="8,8,0,0">
+            <Border.Style>
+              <Style TargetType="Border">
+                <Setter Property="Padding" Value="14,8"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, ElementName=ListScroll}" Value="Visible">
+                    <Setter Property="Padding" Value="14,8,31,8"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Border.Style>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/><ColumnDefinition Width="0.55*"/><ColumnDefinition Width="152"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Style="{StaticResource Muted}" Text="이 PC의 계정"/>
+              <TextBlock Style="{StaticResource Muted}" Grid.Column="1" Text="서버 호출 ID"/>
+              <TextBlock Style="{StaticResource Muted}" Grid.Column="2" Text="상태"/>
+            </Grid>
+          </Border>
+          <ScrollViewer x:Name="ListScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl x:Name="Accounts" AutomationProperties.AutomationId="TransferAccounts">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border BorderBrush="#E8EEEC" BorderThickness="0,0,0,1" Padding="14,10,14,10">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/><ColumnDefinition Width="0.55*"/><ColumnDefinition Width="152"/>
+                      </Grid.ColumnDefinitions>
+                      <DockPanel Margin="0,0,12,0">
+                        <CheckBox IsEnabled="{Binding Available}" IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                  Visibility="{Binding Selector}" Click="SelectClick" VerticalAlignment="Center"
+                                  AutomationProperties.Name="{Binding Heading}" Margin="0,0,4,0"/>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Heading}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Heading}" FontWeight="SemiBold"/>
+                          <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}" Margin="0,3,0,0"
+                                     Foreground="#53706B" FontSize="12"/>
+                        </StackPanel>
+                      </DockPanel>
+                      <TextBlock Grid.Column="1" Text="{Binding Target}" Margin="0,0,10,0"
+                                 TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13"/>
+                      <TextBlock Grid.Column="2" Text="{Binding State}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                 FontSize="13" Foreground="{Binding Color}"/>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+      <StackPanel Grid.Row="2">
+        <StackPanel x:Name="Options" Margin="0,14,0,0">
+          <UniformGrid Columns="2" Rows="2">
+            <CheckBox x:Name="Credentials" Content="인증 정보 복사" IsChecked="False" Margin="0,0,0,10"
+                      AutomationProperties.AutomationId="CopyCredentials" Click="OptionClick" ToolTipService.ShowOnDisabled="True"
+                      ToolTip="‘인증 복사 가능’으로 표시된 Codex 또는 Claude 계정을 먼저 선택하세요."/>
+            <CheckBox x:Name="Names" Content="별칭과 호출 ID 복사" IsChecked="True" Margin="0,0,0,10" Click="OptionClick"
+                      ToolTip="이미 사용 중인 호출 ID는 표에 표시된 새 ID로 바뀝니다. 체크를 해제하면 서버에서 ID를 만듭니다."/>
+            <CheckBox x:Name="Routes" Content="호출 순서 복사" Click="OptionClick" ToolTipService.ShowOnDisabled="True"
+                      ToolTip="선택한 계정의 인증을 모두 복사한 서비스에만 적용합니다. 기존 서버의 호출 순서가 바뀔 수 있습니다."/>
+            <CheckBox x:Name="Defaults" Content="모델과 Effort 기본값 복사" Click="OptionClick" ToolTipService.ShowOnDisabled="True"
+                      ToolTip="선택한 계정의 인증을 모두 복사한 서비스에만 적용합니다. 기존 서버의 기본값이 바뀔 수 있습니다."/>
+          </UniformGrid>
+        </StackPanel>
+        <Border x:Name="NoticeBox" Background="#E8F1EF" CornerRadius="7" Margin="0,13,0,0" Padding="12,9">
+          <TextBlock x:Name="Notice" TextWrapping="Wrap" FontSize="13" LineHeight="20"/>
+        </Border>
+      </StackPanel>
+    </Grid>
+    <StackPanel x:Name="MessagePane" Grid.Row="1" VerticalAlignment="Center" MaxWidth="490">
+      <TextBlock x:Name="Headline" TextAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="18"/>
+      <TextBlock x:Name="Details" TextAlignment="Center" Style="{StaticResource Muted}" LineHeight="22" Margin="0,8,0,0"/>
+      <ProgressBar x:Name="Progress" IsIndeterminate="True" Background="#DCE9E5" Foreground="#08735B"
+                   Width="190" Height="3" Margin="0,22,0,0" BorderThickness="0"/>
+    </StackPanel>
+    <DockPanel Grid.Row="2" Margin="0,16,0,0" LastChildFill="False">
+      <Button x:Name="Refresh" Click="PreviewClick" Content="다시 확인" Padding="8,7" Visibility="Collapsed"/>
+      <Button x:Name="Submit" DockPanel.Dock="Right" Click="SubmitClick" Content="선택한 계정 전송"
+              AutomationProperties.AutomationId="TransferSubmit" Style="{StaticResource Primary}" Visibility="Collapsed"/>
+      <Button x:Name="OpenServer" DockPanel.Dock="Right" Click="OpenServerClick" Content="서버 화면 열기"
+              Style="{StaticResource Primary}" Visibility="Collapsed"/>
+      <Button x:Name="Dismiss" DockPanel.Dock="Right" Click="DismissClick" Content="닫기" Margin="0,0,5,0"/>
+    </DockPanel>
+  </Grid>
+</Window>

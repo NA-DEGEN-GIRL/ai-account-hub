@@ -1,4 +1,5 @@
 import { current, withAccount } from "./hub/context.js";
+import { withStableLogin } from "./hub/locks.js";
 import { captureMuseSubmission } from "./muse-receipt.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -347,6 +348,21 @@ export async function videoStatus(options = {}, recoverSubmission = captureMuseS
   ) {
     throw new LlmRouterError("No video job record in this stateDir", { code: "VIDEO_NOT_FOUND", nonce });
   }
+  const hub = current()?.hub;
+  if (hub?.db && record.accountId) {
+    // Never recover an old receipt using credentials from a reused account ID.
+    // Take the same read lease as interactive login checks before looking up
+    // the archive, so deletion cannot race recovery after this lookup.
+    return withStableLogin(hub, { id: record.accountId }, () => {
+      const archived = hub.db.prepare("SELECT accountId FROM archived_video WHERE nonce=?").get(nonce);
+      if (archived) record.accountId = archived.accountId;
+      return resolveVideoStatus(record, filename, options, recoverSubmission);
+    });
+  }
+  return resolveVideoStatus(record, filename, options, recoverSubmission);
+}
+
+async function resolveVideoStatus(record, filename, options, recoverSubmission) {
   if (options.account && options.account !== record.accountId)
     throw new LlmRouterError("Existing video job belongs to a different account", {
       code: "ACCOUNT_MISMATCH",

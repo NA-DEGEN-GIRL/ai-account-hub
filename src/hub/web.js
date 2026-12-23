@@ -5,8 +5,10 @@ import path from "node:path";
 import { z } from "zod";
 import { refreshLimits } from "./limits.js";
 import { probe } from "./accounts.js";
-import { authManager, AuthError, cliPath } from "./auth.js";
+import { authManager, AuthError, checkPins, cliPath } from "./auth.js";
+import { hasPrivateKey, isPrivateKeyRef, managePrivateKey } from "./private-keys.js";
 import { readIdentity } from "./identity.js";
+import { removeAccount } from "./remove-account.js";
 import { BusyError, serialized } from "./locks.js";
 import { providers } from "./store.js";
 import { maintenance } from "./maintenance.js";
@@ -74,7 +76,12 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
   function snapshot() {
     const data = hub.snapshot();
     const callIds = hub.callIds();
-    const existing = new Set(data.accounts.map((a) => a.id));
+    const existing = new Map(
+      hub.db
+        .prepare("SELECT * FROM account_registration")
+        .all()
+        .map((row) => [row.accountId, row.registration]),
+    );
     const suggestedIds = {};
     for (const provider of providers) {
       let id,
@@ -97,6 +104,13 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
         .map((r) => [r.accountId, r.revision]),
     );
     for (const a of data.accounts) {
+      a.registration = existing.get(a.id);
+      if (a.mode === "key") {
+        const local = isPrivateKeyRef(a.keyRef);
+        a.keyStorage = local ? "private" : "env";
+        a.hasPrivateKey = local && hasPrivateKey(hub, a);
+        if (local) delete a.keyRef;
+      }
       a.callId = callIds.get(a.id) ?? a.id;
       a.loginRevision = revisions.get(a.id) ?? 0;
       a.alias = labels.get(a.id) ?? "";
@@ -189,9 +203,20 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
           return reply(res, 200, auth.status(hub.get(data.id).id));
         case "/api/auth/cancel":
           return reply(res, 200, auth.cancel(hub.get(data.id).id));
+        case "/api/private-key/add":
+        case "/api/private-key/convert":
+        case "/api/private-key/replace":
+        case "/api/private-key/delete":
+          await managePrivateKey(hub, route.split("/").at(-1), data, checkPins);
+          break;
         case "/api/accounts":
           hub.add(data);
           break;
+        case "/api/remove": {
+          const result = await removeAccount(hub, data, hub.stopping.signal);
+          auth.forget(data.id);
+          return reply(res, 200, result);
+        }
         case "/api/update":
           hub.update(data.id, data.patch);
           break;
@@ -220,6 +245,15 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
       if (res.headersSent) {
         res.end();
         return;
+      }
+      if (route.startsWith("/api/private-key/")) {
+        // Never echo parser errors, request fields, filesystem paths or provider output.
+        if (e instanceof BusyError || e instanceof AuthError)
+          return reply(res, 409, {
+            error:
+              "계정이 사용 중이거나 변경되었습니다. 실행 중인 세션을 종료하고 새로고침한 후 다시 시도하세요.",
+          });
+        return reply(res, 400, { error: "계정 정보와 API 키 형식, 저장 폴더 권한을 확인하세요." });
       }
       if (e instanceof SettingsError) return reply(res, e.status, { error: e.message });
       if (e instanceof BusyError)
