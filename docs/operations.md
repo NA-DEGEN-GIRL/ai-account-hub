@@ -40,10 +40,10 @@ v0.5.1부터 Windows와 Ubuntu 모두 관리 화면을 열면 별도의 로그�
 
 ## Windows
 
-프로젝트 루트의 PowerShell 7(`pwsh`)에서 실행합니다. 스크립트 실행이 제한된 환경에서는 아래의 Node.js 명령을 직접 사용해도 됩니다. 새 설치에만 `Install`이 필요합니다. 이 명령은 잠금 파일의 의존성을 설치하고 기본 CLI 로그인 경로 5개를 등록합니다.
+PowerShell 7(`pwsh`)에서 다음 명령을 실행하세요. 예시의 `C:\src\ai-account-hub`는 실제 설치 경로로 바꾸세요. 스크립트 실행이 제한된 환경에서는 아래의 Node.js 명령을 직접 사용해도 됩니다. 새 설치에만 `Install`이 필요합니다. 이 명령은 잠금 파일의 의존성을 설치하고 기본 CLI 로그인 경로 5개를 등록합니다.
 
 ```powershell
-Set-Location D:\projects\ai-account-hub
+Set-Location -LiteralPath 'C:\src\ai-account-hub'
 .\scripts\windows.ps1 Install
 .\scripts\windows.ps1 Start
 .\scripts\windows.ps1 Status
@@ -56,7 +56,7 @@ Node.js로 직접 실행할 때는 프로젝트 디렉터리에서 `node bin/ai-
 - `.\scripts\windows.ps1 Probe`는 각 CLI의 인증 상태를 검사합니다.
 - `node scripts/check-service.js --probe`는 계정 상태, 관리 화면의 API 접근, HTTP MCP 인증, 도구 23개 및 실제 MCP 조회를 확인합니다. 유료 생성을 실행하지 않습니다.
 - `.\scripts\windows.ps1 Stop`은 해당 설치 경로, 프로세스 ID와 생성 시각이 일치하는 인스턴스에 종료를 요청합니다. 실행 중인 미디어 작업이 있으면 완료 후 다시 실행합니다.
-- 기본 포트를 바꾸려면 `Start -Port 4770`처럼 지정합니다. 데이터 폴더 변경은 `-DataDir D:\AIHubData` 또는 `AI_HUB_HOME`으로 합니다. CLI와 MCP 양쪽에 같은 경로를 지정합니다.
+- 기본 포트를 바꾸려면 `Start -Port 4770`처럼 지정합니다. 데이터 폴더 변경은 `-DataDir C:\AIHubData` 또는 `AI_HUB_HOME`으로 합니다. CLI와 MCP 양쪽에 같은 경로를 지정합니다.
 - 강제 종료나 로그인 시 자동 시작 등록을 수행하지 않습니다. Windows를 다시 시작한 뒤에는 `Start`로 실행합니다.
 
 ## Ubuntu Server
@@ -73,10 +73,10 @@ node scripts/check-service.js --probe
 
 기본 서비스 포트는 4766입니다. 변경할 때는 `AI_HUB_PORT=4770 bash scripts/install-ubuntu.sh --start`처럼 지정합니다. 직접 실행하는 `node bin/ai-account-hub.js serve`의 기본 포트는 두 OS 모두 4765입니다. 스크립트의 서비스는 4766을 명시적으로 사용합니다.
 
-Windows에서 SSH 터널을 열어 두면 [Ubuntu 관리 화면](http://127.0.0.1:4766/)과 `http://127.0.0.1:4766/mcp`로 연결할 수 있습니다. 호스트 헤더 검사를 위해 터널 양쪽 포트가 같아야 합니다. SSH 창을 닫으면 해당 터널만 닫힙니다.
+Windows에서 SSH 터널을 열어 두면 [Ubuntu 관리 화면](http://127.0.0.1:4766/)과 `http://127.0.0.1:4766/mcp`로 연결할 수 있습니다. 아래의 `hub-host`는 SSH 설정에 등록한 서버 별칭이나 `사용자명@서버주소`로 바꾸세요. 호스트 헤더 검사를 위해 터널 양쪽 포트가 같아야 합니다. SSH 창을 닫으면 해당 터널만 닫힙니다.
 
 ```powershell
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4766:127.0.0.1:4766 ubuntu-server
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4766:127.0.0.1:4766 hub-host
 ```
 
 ```bash
@@ -116,7 +116,7 @@ systemctl --user start ai-account-hub.service
 | 공급자 | Windows | Ubuntu Server |
 | --- | --- | --- |
 | Codex, Grok, Muse Code | **인증 페이지 열기**를 누르고 코드가 표시되면 입력합니다. | SSH 터널로 연 관리 화면에서 같은 절차를 진행합니다. |
-| Claude, Antigravity | 허브가 실행 중인 PC에 열린 별도 로그인 창에서 인증합니다. | **명령 복사**를 누르고 별도 터미널에서 `ssh ubuntu-server`로 접속합니다. 허브와 같은 사용자로 복사한 명령을 실행한 뒤 관리 화면에서 **로그인 완료 확인**을 누릅니다. |
+| Claude, Antigravity | 허브가 실행 중인 PC에 열린 별도 로그인 창에서 인증합니다. | **명령 복사**를 누르고 별도 터미널에서 `ssh hub-host`로 접속합니다. 허브와 같은 사용자로 복사한 명령을 실행한 뒤 관리 화면에서 **로그인 완료 확인**을 누릅니다. |
 
 Ubuntu의 Claude와 Antigravity는 복사한 명령을 실행해야 로그인이나 재로그인이 시작됩니다. 로그아웃은 두 OS 모두 관리 화면에서 바로 처리합니다. 허브가 직접 시작한 인증은 최대 15분간 기다립니다. 관리 창을 닫아도 진행되며, 다시 열어 **인증 취소**를 누를 수 있습니다. 직접 실행한 터미널 명령은 해당 터미널에서 중단하세요. 계정을 사용하는 허브 작업이 있으면 완료 후 다시 시도하고, 해당 계정에 연결된 tmux 세션이 살아 있으면 화면에 표시된 세션 이름을 확인하고 필요할 때만 종료하세요. 종료가 확인된 세션의 연결 기록은 자동 정리하고, 상태를 확인할 수 없으면 인증 변경을 중단합니다.
 

@@ -1,0 +1,58 @@
+<Window x:Class="AccountHub.Desktop.MainWindow"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  Title="AI Account Hub" Width="1230" Height="870" MinWidth="680" MinHeight="480"
+  WindowStartupLocation="CenterScreen">
+  <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="54"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Border Background="#123C34">
+      <Grid Margin="16,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="Local" AutomationProperties.AutomationId="Local" Click="LocalClick"
+                  ToolTip="이 컴퓨터의 계정과 호출 순서" Margin="0,0,5,0">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7F4;" FontSize="16" VerticalAlignment="Center"/>
+              <TextBlock Text="이 PC" Margin="8,0,0,0"/>
+            </StackPanel>
+          </Button>
+          <Button x:Name="Remote" AutomationProperties.AutomationId="Remote" Click="RemoteClick"
+                  ToolTip="SSH로 연결한 서버의 계정과 호출 순서">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE968;" FontSize="16" VerticalAlignment="Center"/>
+              <TextBlock x:Name="RemoteName" Text="SSH 연결" Margin="8,0,0,0" MaxWidth="180" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+          </Button>
+        </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+          <Ellipse x:Name="Indicator" Width="7" Height="7" Fill="#80E0BC" Margin="0,0,8,0"/>
+          <TextBlock x:Name="ConnectionStatus" AutomationProperties.AutomationId="ConnectionStatus"
+                     VerticalAlignment="Center" Foreground="#DCFFF2" FontSize="13"/>
+          <Border Width="1" Height="16" Background="#498074" Margin="16,0,8,0"/>
+          <Button x:Name="Configure" AutomationProperties.AutomationId="Configure" Click="ConfigureClick"
+                  Foreground="#F0FFFA" Padding="9,7" ToolTip="연결할 SSH 서버를 설정합니다">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE713;" FontSize="16" VerticalAlignment="Center"/>
+              <TextBlock Text="연결 설정" Margin="8,0,0,0" FontSize="13"/>
+            </StackPanel>
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+    <Grid x:Name="Pages" Grid.Row="1"/>
+    <StackPanel x:Name="Message" Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center"
+                MaxWidth="490" Margin="36,20">
+      <Image Source="Hub.ico" Width="52" Height="52" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="Headline" Text="Account Hub" FontSize="22" FontWeight="SemiBold"
+                 TextAlignment="Center" Margin="0,17,0,9" TextWrapping="Wrap"/>
+      <TextBlock x:Name="Details" AutomationProperties.AutomationId="Details"
+                 Foreground="#53706B" TextAlignment="Center" TextWrapping="Wrap" LineHeight="23"/>
+      <ProgressBar x:Name="Progress" IsIndeterminate="True" Background="#DCE9E5" Foreground="#08735B"
+                   Width="190" Height="3" Margin="0,26,0,0" BorderThickness="0"/>
+      <Button x:Name="Retry" AutomationProperties.AutomationId="Retry" Click="RetryClick" Content="다시 연결"
+              Style="{StaticResource Primary}" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,22,0,0"/>
+    </StackPanel>
+  </Grid>
+</Window>

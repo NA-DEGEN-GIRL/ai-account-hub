@@ -1,0 +1,59 @@
+# Windows 데스크톱 앱
+
+바탕화면 또는 시작 메뉴에서 **AI Account Hub**를 엽니다. **이 PC**는 이 컴퓨터의 계정과 호출 순서를, **SSH 연결**은 원격 서버의 계정과 호출 순서를 표시합니다. SSH 연결을 저장한 뒤에는 직접 지정한 이름이 버튼에 표시됩니다.
+
+- 앱을 다시 실행하면 기존 창을 앞으로 가져옵니다. 허브가 꺼져 있으면 숨겨진 창에서 시작합니다. 처음에는 이 PC의 관리 화면을 엽니다.
+- 상단 버튼으로 두 화면을 오가도 선택한 탭과 작성 중인 설정은 각 창에 유지됩니다. 앱을 닫기 전에 변경사항을 저장하세요.
+- 앱을 닫으면 앱이 만든 SSH 터널이 닫힙니다. 로컬 허브와 원격 허브는 중지하지 않습니다. 별도 MCP 클라이언트가 원격 HTTP 연결을 계속 사용해야 한다면 앱의 터널 수명에 유의하세요.
+- 연결이 끊어지면 **다시 연결**을 누릅니다. 연결 대상을 바꾸거나 삭제하려면 **연결 설정**을 엽니다. 연결 삭제는 서버 계정, SSH 키, 서버 데이터에 영향을 주지 않습니다.
+
+## 최초 설치
+
+64비트 Windows에서 .NET 10 SDK, WebView2 Runtime, PowerShell 7, Node.js 22.13 이상이 필요합니다. 일반 사용자 권한으로 프로젝트 루트에서 실행합니다.
+
+```powershell
+# 새 허브를 처음 설치할 때만 실행
+.\scripts\windows.ps1 Install
+# 이미 허브를 설치했다면 아래 명령만 실행
+.\scripts\install-desktop.ps1
+```
+
+설치 스크립트는 사용자 전용 앱 폴더에 .NET 런타임을 포함한 실행 파일을 만들고 바탕화면과 시작 메뉴에 바로가기를 추가합니다. 로컬 허브는 원래 프로젝트의 Node.js 코드와 계정 저장소를 사용합니다. 프로젝트를 옮겼거나 앱을 업데이트할 때는 앱 창을 닫고 `install-desktop.ps1`을 다시 실행합니다. SSH 설정을 덮어쓰지 않습니다.
+
+기존에 스크립트로 시작한 서비스는 등록된 프로세스와 포트가 일치하는 경우 재사용됩니다. 터미널에서 직접 실행한 서버나 다른 앱이 포트를 점유하면 자동으로 종료하거나 연결하지 않습니다. 명령 프롬프트에서만 설정한 환경 변수는 바탕화면에서 실행한 앱에 전달되지 않을 수 있습니다.
+
+## SSH 연결
+
+1. Ubuntu에 [사용자 서비스](operations.md)를 설치합니다. 서비스 이름은 `ai-account-hub.service`입니다. 서버에는 `bash`, `systemctl --user`, `ss`, `awk`가 필요합니다.
+2. Windows OpenSSH에서 사용하는 `%USERPROFILE%\.ssh\config`에 서버를 등록합니다. 아래 값은 예시입니다. 실제 SSH 키는 OpenSSH 또는 SSH 에이전트가 관리합니다.
+
+   ```sshconfig
+   Host hub-host
+       HostName server.example.org
+       User your-user
+   ```
+
+3. 처음 연결하는 서버라면 터미널에서 호스트 키를 확인하고 `ssh -o BatchMode=yes hub-host true`가 비밀번호 입력 없이 성공하는지 확인합니다.
+4. 앱의 **연결 설정**에서 표시 이름, SSH 별칭(예시 `hub-host`), 원격 허브의 포트(기본 `4766`)를 입력한 뒤 **저장 후 연결**을 누릅니다. SSH 포트와 사용자 이름은 OpenSSH 설정을 따릅니다.
+
+앱은 원격 서비스가 중지돼 있으면 시작하고, 해당 서비스의 프로세스가 `127.0.0.1` 포트를 소유하는지 확인합니다. 원격 허브와 같은 포트를 이 PC의 루프백에만 연결합니다. 기존 SSH 터널이 그 포트를 사용 중이면 해당 터널을 닫은 후 다시 연결하세요. 기존 프로세스나 SSH 호스트 키는 자동 교체하지 않습니다. 앱을 닫을 때까지 이 PC의 다른 로컬 프로그램도 해당 포트에 접근할 수 있으므로 신뢰하는 개인 장치에서 사용하세요.
+
+## 개인 설정과 배포
+
+| 저장 위치 | 내용 |
+| --- | --- |
+| `%LOCALAPPDATA%\Programs\AI Account Hub` | 설치한 Windows 프로그램과 런타임 |
+| `%LOCALAPPDATA%\AI Account Hub\installation.json` | 이 PC의 프로젝트 및 Node 실행 경로 |
+| `%LOCALAPPDATA%\AI Account Hub\desktop.json` | 개인 표시 이름, SSH 별칭, 원격 허브 포트 |
+| `%LOCALAPPDATA%\AI Account Hub\WebView2` | 로컬·SSH별 WebView2 데이터 디렉터리 |
+| `%USERPROFILE%\.ssh` | OpenSSH가 관리하는 SSH 환경 |
+| 각 호스트의 `~/.local/state/ai-account-hub` | 기본 허브 데이터. `AI_HUB_HOME`으로 변경 가능 |
+
+배포용 소스에는 사용자별 설정, 인증 파일, 실제 계정 화면 캡처를 넣지 마세요. Git 이력이 있는 저장소를 공개할 때는 과거 커밋과 태그의 작성자 정보까지 별도로 확인합니다. 이력이 필요 없는 소스 패키지는 `git archive --format=zip --output=hub-source.zip "HEAD^{tree}"`로 만들 수 있습니다.
+
+## 확인 방법
+
+- `node test/desktop/startup.js`는 임시 저장소와 별도 포트로 두 번 동시에 시작해 하나의 서버만 사용하는지 확인합니다.
+- `dotnet run --file test/desktop/ssh.cs`는 네트워크 연결 없이 별칭 입력과 포트 충돌 처리를 확인합니다.
+- `dotnet run --file test/desktop/ssh.cs -- hub-host 4766`는 지정한 호스트에 실제로 연결해 터널을 닫고 다시 여는 과정을 검사합니다. 먼저 앱이 사용하는 SSH 터널을 닫아 주세요.
+- Windows PowerShell 7에서 `./test/desktop/window.ps1`을 실행하면 설치한 앱의 실행과 종료를 확인합니다. 저장한 원격 서버까지 검사하려면 `-WithSsh`를 추가합니다. 검사 중에는 앱 창을 조작하지 마세요.

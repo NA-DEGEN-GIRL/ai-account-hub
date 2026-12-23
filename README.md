@@ -4,12 +4,17 @@ Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI �
 
 | 바로가기 | 내용 |
 | --- | --- |
+| [Windows 데스크톱 앱](docs/desktop.md) | 아이콘으로 실행, 로컬 허브 자동 시작, SSH 서버 연결과 개인 설정 |
 | [설치와 운영](docs/operations.md) | Windows 실행, Ubuntu 사용자 서비스, SSH, 프로필과 API 키 |
 | [영상 분석과 이미지 도구](docs/media.md) | MCP 연결 예시, 영상 4가지 분석 방식, 이미지 생성·편집과 복구 |
 | [기존 라우터](docs/router.md) | 호환 도구 17개, tmux, headless, Grok·Muse·X 검색 |
 | [검증 기록](docs/verification.md) | 두 OS의 테스트, 실제 과금 요청, 독립 코드 검토와 제한 |
 
 ## 빠른 시작
+
+Windows 데스크톱 앱을 설치했다면 **AI Account Hub** 아이콘을 더블클릭하세요. **이 PC**는 로컬 허브를 자동으로 시작하고, **SSH 연결**은 원격 서버의 허브를 엽니다. 두 환경의 계정과 모델 설정은 각각 유지됩니다. [앱 설치와 연결 설정](docs/desktop.md)
+
+아래는 터미널에서 직접 실행하는 방법입니다.
 
 ```shell
 npm ci --ignore-scripts
@@ -20,7 +25,7 @@ node bin/ai-account-hub.js serve
 
 [로컬 관리 화면](http://127.0.0.1:4765/)을 열면 바로 계정과 호출 순서를 관리할 수 있습니다. v0.5.1부터 Windows와 Ubuntu 모두 브라우저에서 관리 키를 입력할 필요가 없습니다. HTTP MCP에는 별도의 MCP 키가 필요합니다.
 
-**혼자 사용하는 신뢰할 수 있는 컴퓨터에서만 실행하세요.** 서버는 `127.0.0.1`에서만 연결을 받고 브라우저 요청의 출처를 검사합니다. 로컬 포트에 접근할 수 있는 다른 사용자나 프로그램도 설정을 바꿀 수 있습니다. 관리 화면을 LAN이나 인터넷에 공개하지 마세요. Ubuntu에는 [SSH 터널](docs/operations.md#ubuntu-server)로 연결합니다.
+**혼자 사용하는 신뢰할 수 있는 컴퓨터에서만 실행하세요.** 서버는 `127.0.0.1`에서만 연결을 받고 브라우저 요청의 출처를 검사합니다. 로컬 포트에 접근할 수 있는 다른 사용자나 프로그램도 설정을 바꿀 수 있습니다. 관리 화면을 LAN이나 인터넷에 공개하지 마세요. Ubuntu에는 [SSH 터널](docs/desktop.md#ssh-연결)로 연결합니다.
 
 `--adopt`는 현재 OS 사용자의 표준 CLI 로그인 경로를 공급자당 하나씩 등록합니다. 이미지 API 계정은 별도 등록합니다. 별도 프로필에서 실행 중인 셸의 CODEX_HOME 등은 상속하지 않습니다. 각 CLI가 자체 인증 파일을 관리합니다. 로그인 문제가 생기면 해당 ID로 로그인한 뒤 다시 검사합니다.
 
@@ -66,7 +71,7 @@ node bin/ai-account-hub.js status
 
 ## MCP
 
-`node bin/ai-account-hub.js mcp`를 stdio 서버로 지정합니다. `node bin/ai-account-hub.js serve`는 관리 웹과 `http://127.0.0.1:4765/mcp`를 함께 제공합니다. HTTP MCP는 `token mcp`에서 얻은 별도 Bearer 키를 씁니다. Ubuntu에서 외부로 공개하지 않고 `ssh -N -L 127.0.0.1:4766:127.0.0.1:4766 ubuntu-server`로 연결할 수 있습니다. Ubuntu용 설치 스크립트는 기본 4766 포트를 사용합니다.
+`node bin/ai-account-hub.js mcp`를 stdio 서버로 지정합니다. `node bin/ai-account-hub.js serve`는 관리 웹과 `http://127.0.0.1:4765/mcp`를 함께 제공합니다. HTTP MCP는 `token mcp`에서 얻은 별도 Bearer 키를 씁니다. 외부에 포트를 공개하지 않고 `ssh -N -L 127.0.0.1:4766:127.0.0.1:4766 hub-host`로 연결할 수 있습니다. `hub-host`는 자신의 SSH 별칭으로 바꾸세요. Ubuntu용 설치 스크립트는 기본 4766 포트를 사용합니다.
 
 로컬 파일은 계정 저장소의 `exchange` 폴더나 운영자가 `AI_HUB_WORKSPACES`에 설정한 경로에서 읽습니다. Windows는 세미콜론, Linux는 콜론으로 여러 루트를 구분합니다. stdio는 현재 작업 디렉터리도 포함합니다. HTTP에서 임의 명령과 작업 폴더 신뢰 승인은 허용되지 않습니다. 관리형 서버는 하나의 상태 경로를 사용합니다. 신뢰된 stdio에서만 `AI_HUB_ALLOW_COMMANDS=1`로 사용자 지정 tmux 실행 명령을 허용할 수 있습니다.
 

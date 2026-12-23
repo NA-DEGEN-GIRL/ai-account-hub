@@ -4,14 +4,14 @@
 
 ## MCP 연결
 
-stdio를 지원하는 클라이언트에서는 아래처럼 설정합니다. 각 클라이언트의 설정 형식에 맞추고 실제 설치 경로를 씁니다. Ubuntu에서는 `args`의 첫 경로를 서버의 절대 경로로 바꾸세요. `~`가 자동 확장된다고 가정하지 마세요.
+stdio를 지원하는 클라이언트에서는 아래처럼 설정합니다. 예시의 `C:/src/ai-account-hub`를 실제 설치 경로로 바꾸고 클라이언트의 설정 형식에 맞추세요. Ubuntu에서는 `args`의 첫 경로를 서버의 절대 경로로 바꾸세요. `~`가 자동 확장된다고 가정하지 마세요.
 
 ```json
 {
   "mcpServers": {
     "account-hub": {
       "command": "node",
-      "args": ["D:/projects/ai-account-hub/bin/ai-account-hub.js", "mcp"]
+      "args": ["C:/src/ai-account-hub/bin/ai-account-hub.js", "mcp"]
     }
   }
 }
@@ -50,7 +50,7 @@ ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 계�
 }
 ```
 
-입력은 절대 경로의 MP4 또는 WebM입니다. `/srv/approved`는 관리자가 `AI_HUB_WORKSPACES`에 허용했다는 예시입니다. Windows에서는 `D:/approved/shot-a.mp4`처럼 표기할 수 있습니다. URL을 자동 다운로드하지 않습니다. 기본 제한은 10분, 최대 60분입니다.
+입력은 절대 경로의 MP4 또는 WebM입니다. `/srv/approved`는 관리자가 `AI_HUB_WORKSPACES`에 허용했다는 예시입니다. Windows에서는 `C:/approved/shot-a.mp4`처럼 표기할 수 있습니다. URL을 자동 다운로드하지 않습니다. 기본 제한은 10분, 최대 60분입니다.
 
 `answer`가 모델의 답변입니다. `clips`에는 파일별로 관찰한 프레임 수, 페이지 수, 방문 시각, 오디오 유무가 들어갑니다. 네이티브 도구 호출에서 파일 식별자, 페이지 및 실제 이미지가 연결되는지 검사합니다. 구간 분석은 지정한 범위 안의 프레임이 확인되어야 하고, 비교는 양쪽 파일에 모두 프레임이 있어야 합니다. `audio:true`를 요청해도 `audioObserved:false`이면 소리 관련 근거가 부족합니다. `timestamps`는 앞쪽 최대 40개를 보여 줍니다. 관찰하지 않은 프레임까지 정확한 시각을 보장하지 않습니다.
 
