@@ -196,10 +196,13 @@ export function importSettings(hub, inv, selection, data, expected) {
     const current = own(hub.list(), name);
     for (const { purpose, mode, order } of row.routes) {
       if (!supports({ provider: name, mode: "profile" }, purpose)) throw Error("Wrong purpose");
-      const mapped = order.map((id) => {
+      const mapped = order.flatMap((id) => {
         const a = byIdentity.get(id);
+        // Validate the sender's original billing summary above. Then apply the
+        // same migration as a local upgrade to older explicit analysis orders.
+        if (purpose === "analysis" && mode === "manual" && a?.mode === "key") return [];
         if (!a || !supports(a, purpose)) throw Error("Unmatched account");
-        return a.id;
+        return [a.id];
       });
       // Reset to automatic only if it reproduces the source order. Otherwise
       // record the exact sequence without copying priorities or enabled flags.

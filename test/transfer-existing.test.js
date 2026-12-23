@@ -224,7 +224,34 @@ test("a legacy key-only analysis order transfers as an exclusion even with other
   assert.deepEqual(server.routes().find((r) => r.purpose === "analysis").order, []);
   assert.throws(() => server.candidates(provider, "analysis"), /excluded/);
 });
-test("a sender still allowing paid analysis cannot write an unsafe route or partially change settings", async (t) => {
+for (const direction of ["push", "pull"])
+  test(
+    "an older sender's manual analysis order migrates alongside other settings on " + direction,
+    async (t) => {
+      const { pc, server, run } = await pair(t);
+      const [from, to, keyId, first, last, expected] =
+        direction === "push"
+          ? [pc, server, "local-key", "b", "a", ["aa", "bb"]]
+          : [server, pc, "remote-key", "bb", "aa", ["a", "b"]];
+      from.setRoute({ provider, purpose: "chat", order: [last, first] });
+      saveDefaults(from, { provider, defaults: choices, expectedRevision: 0 });
+      for (const order of [[first, keyId, last], [keyId]]) {
+        // Emulate an already running 0.9.3 peer, before its local DB upgrade.
+        from.db
+          .prepare("INSERT OR REPLACE INTO route VALUES(?,?,?)")
+          .run(provider, "analysis", JSON.stringify(order));
+        const preview = await run({ action: "preview" });
+        const report = await run(settings(preview.stamp, { direction }));
+        assert.equal(report.skipped, 0);
+        const route = (purpose) => to.routes().find((r) => r.purpose === purpose).order;
+        assert.deepEqual(route("analysis"), order.length === 1 ? [] : expected);
+        assert.deepEqual(route("chat"), [...expected].reverse());
+        assert.deepEqual(readDefaults(to, provider), choices);
+      }
+    },
+  );
+
+test("an invalid automatic key route cannot partially change settings", async (t) => {
   const { server, plan } = await pair(t);
   server.setRoute({ provider, purpose: "chat", order: ["aa"] });
   const p = await plan();
