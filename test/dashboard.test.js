@@ -61,6 +61,7 @@ if (executablePath) {
     await page.click("#saveAlias");
     await page.locator("#managedAccount").getByText(alias, { exact: true }).waitFor();
     await page.click("#closeManager");
+    await page.locator(".manage:focus").waitFor();
     await page.click("[data-tab=routes]");
     await page.locator(".orderRow").getByText("추가").click();
     await page.click("#save");
@@ -72,6 +73,71 @@ if (executablePath) {
     await page.locator(".orderRow").getByText(identity).waitFor();
     assert.equal(await page.locator(".orderRow .alias").textContent(), alias);
     assert.equal(existsSync(path.join(dir, "admin.secret")), false);
+    assert.deepEqual(errors, []);
+  });
+
+  test("accounts group by full provider name and keep priority order across filters on mobile", async (t) => {
+    const { page, hub, errors, url } = await dashboard(t);
+    // Interleave providers and make insertion and alphabetical order differ from priority order.
+    hub.add({ id: "backup", provider: "codex", mode: "profile", priority: 30 });
+    hub.add({ id: "studio", provider: "claude", mode: "profile", priority: 20 });
+    hub.add({ id: "primary", provider: "codex", mode: "profile", priority: 10 });
+    const longIdentity = "personal".repeat(8) + "@example.test";
+    await page.route("**/api/identity", (route) => {
+      const { id } = route.request().postDataJSON();
+      return route.fulfill({ json: { identity: id === "primary" ? longIdentity : id + "@example.test" } });
+    });
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto(url);
+    const groups = page.locator("#rows > section.providerGroup");
+    const codex = page.locator('#rows > section.providerGroup[data-provider="codex"]');
+    const claude = page.locator('#rows > section.providerGroup[data-provider="claude"]');
+    const codexIds = () =>
+      codex.locator(".account .manage").evaluateAll((buttons) => buttons.map((b) => b.dataset.id));
+    const filter = (name) => page.locator("#filters").getByRole("button", { name, exact: true }).click();
+    await codex.getByText(longIdentity, { exact: true }).waitFor();
+    await claude.getByText("studio@example.test", { exact: true }).waitFor();
+    assert.equal(await groups.count(), 2);
+    assert.equal(await codex.locator("h2").innerText(), "Codex");
+    assert.equal(await claude.locator("h2").innerText(), "Claude");
+    assert.equal(await codex.locator(".count").innerText(), "2");
+    assert.deepEqual(await codexIds(), ["primary", "backup"]);
+    assert.equal(await page.locator("#rows .account .mark").count(), 0);
+    assert.ok(
+      await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+    );
+
+    const heading = codex.getByRole("button", { name: "Codex", exact: true });
+    await heading.press("Enter");
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    assert.equal(await codex.locator(".account:visible").count(), 0);
+    assert.equal(await claude.locator(".account:visible").count(), 1);
+    await page.getByRole("button", { name: "모두 접기" }).click();
+    assert.equal(await groups.locator(".account:visible").count(), 0);
+    await page.getByRole("button", { name: "모두 펼치기" }).click();
+    assert.equal(await groups.locator(".account:visible").count(), 3);
+    await heading.click();
+    await filter("Claude");
+    assert.deepEqual(await groups.locator("h2").allInnerTexts(), ["Claude"]);
+    await filter("Codex");
+    assert.deepEqual(await groups.locator("h2").allInnerTexts(), ["Codex"]);
+    assert.equal(await codex.locator(".account:visible").count(), 2);
+    await filter("전체");
+    assert.equal(await groups.count(), 2);
+    assert.deepEqual(await codexIds(), ["primary", "backup"]);
+    await page.setViewportSize({ width: 889, height: 1011 });
+    assert.ok(
+      await groups
+        .locator(".account")
+        .evaluateAll((rows) => rows.every((row) => row.scrollWidth <= row.clientWidth)),
+    );
+    // The blank part of the header is also a target, including while hovered.
+    await codex.locator(".groupHead").click({ position: { x: 400, y: 24 } });
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    const toggle = claude.getByRole("button", { name: "studio 활성화" });
+    await toggle.press("Enter");
+    await claude.locator('.switch[aria-pressed="false"]:focus').waitFor();
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
     assert.deepEqual(errors, []);
   });
 

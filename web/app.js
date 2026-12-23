@@ -53,10 +53,16 @@ function node(tag, text, cl) {
   if (cl) el.className = cl;
   return el;
 }
+// A request may replace the row or temporarily disable its active button.
+// Leave focus alone if the user has already moved to another control.
+function restoreFocus(id) {
+  if (id && document.activeElement === document.body) $(id)?.focus({ preventScroll: true });
+}
 function button(label, action, cl = "small") {
   const b = node("button", label, cl);
   b.type = "button";
   b.onclick = async () => {
+    const focused = document.activeElement === b;
     b.disabled = true;
     try {
       await action();
@@ -64,6 +70,7 @@ function button(label, action, cl = "small") {
       notice(e.message);
     } finally {
       b.disabled = false;
+      if (focused) restoreFocus(b.id);
     }
   };
   return b;
@@ -117,6 +124,7 @@ async function request(url = "/api/summary", data, identityId) {
   }
   render();
   $("main").hidden = false;
+  $("navigation").hidden = $("reload").hidden = false;
   $("startup").hidden = true;
   for (const a of view.accounts) {
     if (a.mode === "key" || pendingAction(a)) continue;
@@ -181,13 +189,14 @@ function showName(el, a) {
       el.append(node("span", "사용자 정보 없음 · 별칭 설정 가능"));
   }
 }
-function accountInfo(a) {
+function accountInfo(a, grouped = false) {
   const info = node("div", undefined, "identity accountInfo");
   const name = node("div", undefined, "accountName");
   name.dataset.id = a.id;
   showName(name, a);
   const meta = node("div", undefined, "accountMeta");
-  meta.append(node("strong", a.id), node("span", providers[a.provider] + " · " + modes[a.mode]));
+  const mode = grouped ? modes[a.mode] : providers[a.provider] + " · " + modes[a.mode];
+  meta.append(node("strong", a.id), node("span", mode));
   info.append(name, meta);
   return info;
 }
@@ -199,34 +208,16 @@ function render() {
     (t, a) => [t[0] + a.calls - a.skipped, t[1] + a.succeeded, t[2] + a.skipped],
     [0, 0, 0],
   );
-  $("stats").replaceChildren(
-    ...[
-      ["활성 계정", view.accounts.filter((a) => a.enabled).length + " / " + view.accounts.length],
-      ["실행", totals[0]],
-      ["성공", totals[1]],
-      ["건너뜀", totals[2]],
-    ].map(([name, n]) => {
-      const c = node("article");
-      c.append(node("span", name), node("strong", n));
-      return c;
-    }),
-  );
-  $("filters").replaceChildren(
-    ...Object.entries({ all: "전체", ...providers }).map(([k, v]) =>
-      button(
-        v,
-        () => {
-          filter = k;
-          render();
-        },
-        filter === k ? "chip chosen" : "chip",
-      ),
-    ),
-  );
-  const rows = view.accounts.filter((a) => filter === "all" || a.provider === filter);
-  $("rows").replaceChildren(...rows.map(account));
-  if (!rows.length)
-    $("rows").append(node("p", "등록된 계정이 없습니다. 계정 추가를 눌러 연결해 보세요.", "empty"));
+  const active = node("span", "활성 계정 ");
+  active.append(node("strong", view.accounts.filter((a) => a.enabled).length + " / " + view.accounts.length));
+  const stats = node("span", "최근 24시간", "usage");
+  ["실행", "성공", "건너뜀"].forEach((label, i) => {
+    const item = node("span", label + " ");
+    item.append(node("strong", totals[i]));
+    stats.append(item);
+  });
+  $("stats").replaceChildren(active, stats);
+  renderGroups();
   $("recent").replaceChildren(
     ...view.recent.map((e) => {
       const row = node("div", undefined, "row activity");
@@ -243,15 +234,111 @@ function render() {
   if (!view.recent.length) $("recent").append(node("p", "첫 호출이 완료되면 여기에 기록됩니다.", "empty"));
   loadOrder();
 }
+const collapsed = new Set();
+const providerSymbols = {
+  codex: "M5 6l6 6-6 6m8 0h6",
+  claude: "M12 2v20M2 12h20M7 3.34l10 17.32M3.34 7l17.32 10M3.34 17L20.66 7M7 20.66L17 3.34",
+  antigravity: "M2 18c5 0 5-13 10-13s5 13 10 13M9 16l3-4 3 4",
+  grok: "M20.5 3.5l-10 10M15 4a8.5 8.5 0 1 0 5 5M3 21l4-4",
+  muse: "M4 6v12M9 4l12 8-12 8z",
+};
+function providerIcon(provider) {
+  const ns = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(ns, "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", providerSymbols[provider]);
+  icon.append(path);
+  return icon;
+}
+function updateFolds() {
+  const groups = $("rows").querySelectorAll(".providerGroup");
+  let anyOpen = false;
+  for (const group of groups) {
+    const open = !collapsed.has(group.dataset.provider);
+    group.querySelector(".groupAccounts").hidden = !open;
+    group.querySelector(".groupTitle").setAttribute("aria-expanded", String(open));
+    if (open) anyOpen = true;
+  }
+  $("foldAll").hidden = groups.length < 2;
+  $("foldAll").textContent = anyOpen ? "모두 접기" : "모두 펼치기";
+  $("foldAll").onclick = () => {
+    for (const group of groups) {
+      if (anyOpen) collapsed.add(group.dataset.provider);
+      else collapsed.delete(group.dataset.provider);
+    }
+    updateFolds();
+  };
+}
+function renderGroups() {
+  for (const chip of $("filters").children) {
+    chip.setAttribute("aria-pressed", String(chip.dataset.filter === filter));
+  }
+  const groups = [];
+  for (const [provider, name] of Object.entries(providers)) {
+    if (filter !== "all" && filter !== provider) continue;
+    const accounts = view.accounts.filter((a) => a.provider === provider);
+    if (!accounts.length) continue;
+    const group = node("section", undefined, "providerGroup");
+    group.dataset.provider = provider;
+    const head = node("div", undefined, "groupHead");
+    const heading = node("h2");
+    const title = node("button", name, "groupTitle");
+    title.type = "button";
+    title.id = "group-" + provider;
+    group.setAttribute("aria-labelledby", title.id);
+    title.onclick = () => {
+      if (!collapsed.delete(provider)) collapsed.add(provider);
+      updateFolds();
+    };
+    heading.append(title);
+    head.append(providerIcon(provider), heading, node("span", accounts.length, "count"));
+    const list = node("div", undefined, "groupAccounts");
+    list.id = "accounts-" + provider;
+    title.setAttribute("aria-controls", list.id);
+    list.append(...accounts.map(account));
+    group.append(head, list);
+    groups.push(group);
+  }
+  const focused = document.activeElement?.id;
+  $("rows").replaceChildren(...groups);
+  if (!groups.length)
+    $("rows").append(node("p", "등록된 계정이 없습니다. 계정 추가를 눌러 연결해 보세요.", "empty"));
+  updateFolds();
+  restoreFocus(focused);
+}
+for (const [key, name] of Object.entries({ all: "전체", ...providers })) {
+  const chip = node("button", name, "chip");
+  chip.dataset.filter = key;
+  chip.onclick = () => {
+    filter = key;
+    collapsed.delete(key);
+    renderGroups();
+  };
+  $("filters").append(chip);
+}
 function account(a) {
   const row = node("div", undefined, "row account" + (a.enabled ? "" : " off"));
-  const mark = node("b", providers[a.provider][0], "mark " + a.provider);
-  const id = accountInfo(a);
-  const status = node("div", undefined, "identity");
+  const id = accountInfo(a, true);
+  const status = node("div", undefined, "identity accountStatus");
   const pending = pendingAction(a);
   status.append(statusBadge(a));
-  if (!pending)
-    status.append(node("span", a.checkedAt ? new Date(a.checkedAt).toLocaleString("ko-KR") : "검사 전"));
+  if (!pending) {
+    const time = node("span", "검사 전");
+    if (a.checkedAt) {
+      const at = new Date(a.checkedAt);
+      time.textContent = at.toLocaleString("ko-KR", {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      });
+      time.title = at.toLocaleString("ko-KR");
+    }
+    status.append(time);
+  }
   if (a.provider === "codex" && a.mode !== "key") {
     const text = pending
       ? ""
@@ -272,15 +359,17 @@ function account(a) {
       "limit",
     );
     limits.disabled = !!pending;
+    limits.id = "limits-" + a.id;
     limits.title = pending
       ? "인증이 끝나면 조회할 수 있습니다."
       : a.limits
         ? "조회 시각 " + new Date(a.limits.checkedAt).toLocaleString("ko-KR")
         : "Codex에서 최신 한도를 읽습니다.";
-    status.append(limits);
+    id.querySelector(".accountMeta").append(limits);
   }
   if (a.cooling) status.append(node("span", "재시도 대기 중"));
   const num = node("input");
+  num.id = "priority-" + a.id;
   num.type = "number";
   num.min = "0";
   num.max = "9999";
@@ -306,8 +395,10 @@ function account(a) {
     }
   });
   check.disabled = !!pending;
+  check.id = "probe-" + a.id;
   const actions = node("div", undefined, "actions");
   const manage = button(manageLabel(a), () => openManager(a.id), "small manage");
+  manage.id = "manage-" + a.id;
   manage.dataset.id = a.id;
   manage.setAttribute("aria-haspopup", "dialog");
   actions.append(check, manage);
@@ -316,10 +407,13 @@ function account(a) {
     () => request("/api/update", { id: a.id, patch: { enabled: !a.enabled } }),
     "switch",
   );
+  toggle.id = "enabled-" + a.id;
   toggle.setAttribute("aria-pressed", String(a.enabled));
   toggle.setAttribute("aria-label", a.id + " 활성화");
   toggle.title = "허브 호출만 켜거나 끕니다. 로그인 상태는 유지됩니다.";
-  row.append(mark, id, status, rank, actions, toggle);
+  const controls = node("div", undefined, "accountControls");
+  controls.append(rank, actions);
+  row.append(id, status, controls, toggle);
   return row;
 }
 const authLabels = { login: "로그인", relogin: "재로그인", logout: "로그아웃" };
@@ -352,8 +446,12 @@ function statusBadge(a) {
 }
 function syncAccount(id) {
   const a = byId(id);
-  const row = document.querySelector('.manage[data-id="' + id + '"]')?.closest(".account");
-  if (row) row.replaceWith(account(a));
+  const row = $("manage-" + id)?.closest(".account");
+  if (row) {
+    const focused = document.activeElement?.id;
+    row.replaceWith(account(a));
+    restoreFocus(focused);
+  }
   if (managedId === id) showManagedAccount(a);
   updateNames(id);
 }
@@ -406,6 +504,7 @@ async function restoreManual(id, version) {
 $("closeManager").onclick = () => $("manager").close();
 $("manager").onclose = () => {
   if ($("manager").open) return;
+  restoreFocus("manage-" + managedId);
   managedId = undefined;
   dialogVersion++;
   clearSteps();
@@ -789,8 +888,10 @@ $("create").onsubmit = async (e) => {
   const data = Object.fromEntries(new FormData(e.target));
   data.priority = Number(data.priority);
   try {
-    filter = "all";
     await request("/api/accounts", data);
+    filter = "all";
+    collapsed.delete(data.provider);
+    renderGroups();
     $("dialog").close();
     document.querySelector('[data-tab="accounts"]').click();
     notice(
@@ -807,6 +908,7 @@ document.querySelectorAll("[data-tab]").forEach(
     (b.onclick = () => {
       document.querySelectorAll("[data-tab]").forEach((x) => {
         x.classList.toggle("active", x === b);
+        x.setAttribute("aria-pressed", String(x === b));
         $(x.dataset.tab).hidden = x !== b;
       });
     }),
