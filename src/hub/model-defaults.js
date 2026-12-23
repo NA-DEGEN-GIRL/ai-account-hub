@@ -1,0 +1,125 @@
+import { z } from "zod";
+import { EFFORT_LEVELS, resolveModel, resolveEffort } from "../providers.js";
+import { providers, purposes, supports } from "./store.js";
+import { imageModelPattern, imageModels, modelEfforts } from "./model-catalog.js";
+import { codexModel } from "./codex.js";
+
+const choice = z
+  .object({
+    model: z.string().trim().min(1).max(128).optional(),
+    effort: z.string().min(1).max(16).optional(),
+  })
+  .strict();
+const update = z
+  .object({
+    provider: z.enum(providers),
+    defaults: z.partialRecord(z.enum([...purposes, "imageApi"]), choice),
+    expectedRevision: z.number().int().nonnegative().safe(),
+  })
+  .strict();
+
+export class SettingsError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function features(provider) {
+  const result = purposes.filter((purpose) => supports({ provider, mode: "profile" }, purpose));
+  if (provider === "codex") result.splice(result.indexOf("image") + 1, 0, "imageApi");
+  return result;
+}
+
+function validate(provider, defaults) {
+  const result = {};
+  for (const [purpose, entry] of Object.entries(defaults)) {
+    if (!features(provider).includes(purpose))
+      throw new SettingsError("이 서비스에서 지원하지 않는 기능입니다.");
+    const { model, effort } = entry;
+    if (!model && !effort) continue;
+    if (purpose === "imageApi") {
+      if (effort || !imageModelPattern.test(model || ""))
+        throw new SettingsError("Images API에서는 버전이 지정된 GPT Image 모델만 선택하세요.");
+    } else {
+      if (purpose === "analysis" && model && model !== "gpt-6.3-astra")
+        throw new SettingsError("영상 분석에서 확인된 모델은 GPT-6.3 Astra입니다.");
+      if (model) {
+        try {
+          resolveModel(provider, model);
+        } catch {
+          throw new SettingsError("모델 ID 형식을 확인하세요.");
+        }
+        if (provider === "codex" && /^(gpt-image-|chatgpt-image-)/i.test(model))
+          throw new SettingsError("GPT Image 모델은 Images API 항목에서 지정하세요.");
+      }
+      if (effort) {
+        try {
+          resolveEffort(provider, effort, model);
+        } catch {
+          throw new SettingsError("선택한 모델과 추론 강도가 맞지 않습니다.");
+        }
+        const supported = modelEfforts(provider, model || inherited(provider, purpose).model);
+        if ((supported && !supported.includes(effort)) || (purpose === "analysis" && effort === "minimal"))
+          throw new SettingsError("선택한 모델에서 지원하는 추론 강도를 선택하세요.");
+      }
+    }
+    result[purpose] = entry;
+  }
+  return result;
+}
+
+function stored(hub, provider) {
+  return hub.db.prepare("SELECT settings, revision FROM model_defaults WHERE provider=?").get(provider);
+}
+
+export function readDefaults(hub, provider) {
+  const row = stored(hub, provider);
+  return row ? JSON.parse(row.settings) : {};
+}
+
+// Display the same inherited options as the runtime. Support hosts with an
+// invalid legacy environment setting by keeping the editor accessible.
+function inherited(provider, purpose) {
+  if (purpose === "imageApi") return { model: imageModels[0] };
+  if (purpose === "analysis" || purpose === "image") return { model: codexModel() };
+  try {
+    const model = resolveModel(provider);
+    return { model: model || undefined, effort: resolveEffort(provider, undefined, model) || undefined };
+  } catch {
+    return {};
+  }
+}
+export function readSettings(hub, provider) {
+  z.enum(providers).parse(provider);
+  const row = stored(hub, provider);
+  return {
+    provider,
+    revision: row?.revision ?? 0,
+    defaults: row ? JSON.parse(row.settings) : {},
+    features: features(provider).map((purpose) => ({
+      purpose,
+      inherited: inherited(provider, purpose),
+      efforts:
+        purpose === "imageApi"
+          ? []
+          : EFFORT_LEVELS[provider].filter((e) => purpose !== "analysis" || e !== "minimal"),
+    })),
+  };
+}
+
+export function saveDefaults(hub, input) {
+  const { provider, defaults, expectedRevision } = update.parse(input);
+  const normalized = validate(provider, defaults);
+  return hub.transaction(() => {
+    if ((stored(hub, provider)?.revision ?? 0) !== expectedRevision)
+      throw new SettingsError("다른 창에서 설정을 변경했습니다. 최신 설정을 다시 불러오세요.", 409);
+    hub.db
+      .prepare(
+        "INSERT INTO model_defaults(provider,revision,settings) VALUES(?,?,?) " +
+          "ON CONFLICT(provider) DO UPDATE SET revision=excluded.revision, settings=excluded.settings",
+      )
+      .run(provider, expectedRevision + 1, JSON.stringify(normalized));
+    return readSettings(hub, provider);
+  });
+}

@@ -1,3 +1,4 @@
+import { createSettings } from "./settings.js";
 const $ = (id) => document.getElementById(id);
 const providers = {
   codex: "Codex",
@@ -302,7 +303,9 @@ function renderGroups() {
       updateFolds();
     };
     heading.append(title);
-    head.append(providerIcon(provider), heading, node("span", accounts.length, "count"));
+    const configure = button("모델 · CLI", () => openTab("settings", provider), "ghost configure");
+    configure.setAttribute("aria-label", name + " 모델 및 CLI 설정");
+    head.append(providerIcon(provider), heading, node("span", accounts.length, "count"), configure);
     const list = node("div", undefined, "groupAccounts");
     list.id = "accounts-" + provider;
     title.setAttribute("aria-controls", list.id);
@@ -1060,16 +1063,20 @@ $("create").onsubmit = async (e) => {
     $("formError").textContent = err.message;
   }
 };
-document.querySelectorAll("[data-tab]").forEach(
-  (b) =>
-    (b.onclick = () => {
-      document.querySelectorAll("[data-tab]").forEach((x) => {
-        x.classList.toggle("active", x === b);
-        x.setAttribute("aria-pressed", String(x === b));
-        $(x.dataset.tab).hidden = x !== b;
-      });
-    }),
-);
+const settings = createSettings({ providers, api, notice, node, providerIcon });
+function openTab(tab, provider) {
+  document.querySelectorAll("[data-tab]").forEach((x) => {
+    const active = x.dataset.tab === tab;
+    x.classList.toggle("active", active);
+    x.setAttribute("aria-pressed", String(active));
+    $(x.dataset.tab).hidden = !active;
+  });
+  if (tab === "settings") {
+    settings.show(provider);
+    if (provider) $("settings").scrollIntoView({ block: "nearest" });
+  }
+}
+document.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => openTab(b.dataset.tab)));
 async function connect() {
   $("retry").hidden = true;
   $("connection").textContent = "계정 목록을 불러오는 중입니다.";
@@ -1081,7 +1088,10 @@ async function connect() {
   }
 }
 $("retry").onclick = connect;
-$("reload").onclick = () => request().catch((e) => notice(e.message));
+$("reload").onclick = () => {
+  if (!$("settings").hidden) settings.reload();
+  request().catch((e) => notice(e.message));
+};
 for (const id of ["provider", "service"]) options($(id), Object.entries(providers));
 setPurpose();
 connect();

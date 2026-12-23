@@ -9,10 +9,14 @@ import { authManager, AuthError, cliPath } from "./auth.js";
 import { readIdentity } from "./identity.js";
 import { BusyError, serialized } from "./locks.js";
 import { providers } from "./store.js";
+import { maintenance } from "./maintenance.js";
+import { SettingsError } from "./model-defaults.js";
 
 const assets = new Map([
   ["/", "index.html"],
   ["/app.js", "app.js"],
+  ["/settings.js", "settings.js"],
+  ["/settings.css", "settings.css"],
   ["/style.css", "style.css"],
 ]);
 const mime = { html: "text/html", js: "text/javascript", css: "text/css" };
@@ -61,7 +65,8 @@ async function body(req) {
   }
   return JSON.parse(Buffer.concat(chunks).toString());
 }
-export function createWeb(hub, { mcp } = {}) {
+export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
+  const manage = maintenance(hub, { cliManager, loadCatalog });
   const client = mcp ? serviceToken(hub, "mcp") : null;
   const checking = new Map();
   const identities = new Map();
@@ -146,6 +151,8 @@ export function createWeb(hub, { mcp } = {}) {
       if (req.method === "GET" && route === "/api/summary") return reply(res, 200, snapshot());
       if (req.method !== "POST") return reply(res, 405, { error: "Method not allowed" });
       const data = await body(req);
+      if (route.startsWith("/api/cli/") || route === "/api/settings" || route.startsWith("/api/settings/"))
+        return reply(res, 200, await manage(route, data));
       switch (route) {
         case "/api/identity": {
           const a = hub.get(data.id);
@@ -214,6 +221,7 @@ export function createWeb(hub, { mcp } = {}) {
         res.end();
         return;
       }
+      if (e instanceof SettingsError) return reply(res, e.status, { error: e.message });
       if (e instanceof BusyError)
         return reply(res, 409, { error: "계정 작업이 진행 중입니다. 완료 후 다시 시도하세요." });
       if (e.message.startsWith("Account names changed"))

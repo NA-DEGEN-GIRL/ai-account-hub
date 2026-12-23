@@ -42,11 +42,31 @@ export function leaseAlive({ pid, expires }) {
     return true;
   }
 }
+// A CLI installation is shared by the provider's accounts. Relate existing
+// account-scoped leases to an updater only while maintenance is requested.
+function leaseProvider(db, name) {
+  const [kind, key] = name.split(":");
+  if (kind === "cli-use" || kind === "cli-update" || kind === "session") return key;
+  if (["auth", "use", "probe", "media"].includes(kind))
+    return db.prepare("SELECT provider FROM account WHERE id=?").get(key)?.provider;
+}
 export function acquire(hub, name, { excludes } = {}) {
   const db = hub.db,
     owner = randomUUID();
   return hub.transaction(() => {
     // Check conflicting readers/writers in the same transaction as the new lease.
+    if (name.startsWith("cli-update:")) {
+      const provider = leaseProvider(db, name);
+      for (const row of db.prepare("SELECT name,pid,expires FROM lease").all()) {
+        if (leaseProvider(db, row.name) === provider && leaseAlive(row)) return null;
+      }
+    } else {
+      for (const row of db
+        .prepare("SELECT name,pid,expires FROM lease WHERE name GLOB 'cli-update:*'")
+        .all()) {
+        if (leaseProvider(db, name) === leaseProvider(db, row.name) && leaseAlive(row)) return null;
+      }
+    }
     const rows = db
       .prepare("SELECT name,pid,expires FROM lease WHERE name=? OR name GLOB ?")
       .all(name, excludes ?? null);
@@ -78,6 +98,18 @@ export function acquire(hub, name, { excludes } = {}) {
   });
 }
 export class BusyError extends Error {}
+
+// Take this lease before choosing a route. Maintenance must never turn a
+// temporarily busy login CLI into a reason to fall back to a billable key.
+export async function withCliUse(hub, provider, fn) {
+  const release = acquire(hub, "cli-use:" + provider + ":" + randomUUID());
+  if (!release) throw new BusyError("CLI 업데이트 중입니다. 완료된 후 다시 시도하세요.");
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
 
 // Short maintenance operations must not race a sign-in from the CLI or dashboard.
 export async function withStableLogin(hub, account, fn) {

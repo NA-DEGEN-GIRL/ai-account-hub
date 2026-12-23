@@ -65,12 +65,18 @@ export async function videoReservation(stateDir, key) {
 function automaticPath(stateDir, fingerprint) {
   return path.join(stateDir, "video-jobs", fingerprint + ".auto.key");
 }
+function videoFingerprint(provider, settings, hashes, options) {
+  // A saved default affects this launch only. Changing the dashboard must
+  // never turn a retry into another render or hide an existing paid job.
+  if (options.videoIdentity) settings = { ...settings, ...options.videoIdentity };
+  return digest(JSON.stringify({ provider, settings, hashes }));
+}
 export async function automaticVideo(stateDir, provider, { settings, references }, options) {
   const { hashes } = await stageReferences(references, null, options.signal, {
     hashOnly: true,
     ...(provider === "grok" ? { minSide: 1 } : {}),
   });
-  const fingerprint = digest(JSON.stringify({ provider, settings, hashes }));
+  const fingerprint = videoFingerprint(provider, settings, hashes, options);
   const { pointer } = await latestSlot(automaticPath(stateDir, fingerprint));
   if (!pointer) return { fingerprint };
   if (pointer.fingerprint !== fingerprint) throw new LlmRouterError("Invalid automatic video reservation");
@@ -129,7 +135,7 @@ export async function beginVideo(options, provider, settings, references, sessio
     });
     const previous =
       typeof options.replayOnly === "object" ? options.replayOnly : key && (await latestSlot(key)).pointer;
-    if (!previous || previous.fingerprint !== digest(JSON.stringify({ provider, settings, hashes })))
+    if (!previous || previous.fingerprint !== videoFingerprint(provider, settings, hashes, options))
       throw new LlmRouterError("Video replay key changed or is bound to a different video request.", {
         code: "IDEMPOTENCY_CONFLICT",
       });
@@ -161,7 +167,7 @@ export async function beginVideo(options, provider, settings, references, sessio
       throw error;
     }
   }
-  const fingerprint = digest(JSON.stringify({ provider, settings, hashes }));
+  const fingerprint = videoFingerprint(provider, settings, hashes, options);
   const record = {
     mode: "video",
     provider,

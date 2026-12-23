@@ -25,7 +25,9 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 
 `video_understand`는 선택한 계정에서 [Codex CLI](https://developers.openai.com/codex/cli/)의 `codex exec --json`을 실행합니다. 모델이 Codex의 Video Understanding 플러그인을 통해 `video_understanding.video_view`를 사용합니다. 외부 하네스는 `video_understand`가 반환한 답변과 프레임 증거를 읽습니다. 별도 영상 분석 모델을 선택할 필요가 없습니다.
 
-ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 계정에 플러그인이 없다면 해당 컴퓨터의 터미널에서 `node bin/ai-account-hub.js enable-video codex-local`로 설치를 시도합니다. 마켓플레이스나 조직 정책에 따라 설치가 제한될 수 있습니다. 모델 기본값은 `gpt-6.3-astra`이며 서비스의 `AI_HUB_CODEX_MODEL`로 바꿀 수 있습니다. 일반 OpenAI API 키는 분석 계정으로 선택되지 않습니다.
+ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 계정에 플러그인이 없다면 해당 컴퓨터의 터미널에서 `node bin/ai-account-hub.js enable-video codex-local`로 설치를 시도합니다. 마켓플레이스나 조직 정책에 따라 설치가 제한될 수 있습니다. 일반 OpenAI API 키는 분석 계정으로 선택되지 않습니다.
+
+**모델 · CLI → Codex → 영상 분석**에서 [영상 분석을 지원하는 GPT-6.3 Astra](https://developers.openai.com/api/docs/guides/tools-video-understanding)와 추론 강도를 지정합니다. 단건 호출의 `model`과 `effort`가 우선합니다. 예를 들어 `"model":"gpt-6.3-astra","effort":"high"`를 쓸 수 있습니다. 허브는 Codex의 `video_view`를 사용합니다. 설정을 비워 두면 기존 `AI_HUB_CODEX_MODEL` 또는 `gpt-6.3-astra`를 사용합니다.
 
 허브는 계정마다 Codex app-server의 `plugin/installed`로 영상 플러그인이 설치되고 활성화된 상태인지 확인합니다. 플러그인이 없거나 사용 중지된 것으로 확인되면 분석 경로의 다음 계정을 검사합니다. 이 조회를 지원하지 않는 구형 CLI는 로컬 스킬 캐시와 `codex plugin list --json`을 보조 수단으로 사용합니다. 설치 상태를 확인할 수 없으면 분석을 시도할 수 있지만, 실제 영상 프레임을 읽은 기록이 있어야 성공으로 판정합니다.
 
@@ -80,7 +82,7 @@ ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 계�
 
 - PNG, JPEG, WebP를 1~16개 입력할 수 있습니다. 파일당 최대 32 MiB, 전체 80 MiB입니다. 기본 제한은 15분이고 최대 60분입니다.
 - `size`는 `auto`, `1024x1024`, `1536x1024`, `1024x1536`입니다. `quality`는 `auto`, `low`, `medium`, `high`입니다.
-- API 기본 모델은 `gpt-image-2.6-flare`입니다. 모델을 명시하거나 출력 형식을 JPEG 또는 WebP로 정하면 API 계정이 필요합니다. 로그인 계정과의 폴백을 허용하려면 `model`을 생략하고 PNG를 사용합니다.
+- API 기본 모델은 `gpt-image-2.6-flare`입니다. **이미지 · API 키**에 저장한 버전은 API 계정이 선택된 경우에만 적용됩니다. **이미지 · 로그인**은 Codex의 도구 호출 모델과 추론 강도를 지정합니다. 단건 요청에 `model`을 명시하거나 출력 형식을 JPEG 또는 WebP로 정하면 API 계정이 필요합니다. 로그인 계정과의 폴백을 허용하려면 `model`을 생략하고 PNG를 사용합니다.
 - Codex 로그인 방식의 크기와 품질은 생성 지시입니다. `width`, `height`, `format`, `bytes`와 `sha256`은 실제 결과 기준입니다. `requestedSize`, `warning`도 확인하세요. 원본의 크기를 강제로 변환하지 않습니다.
 - 기본 응답은 호스트의 `imagePath`와 메타데이터입니다. `includeImage:true`는 읽기 검증을 통과한 이미지를 MCP 이미지 콘텐츠로 함께 반환합니다. 클라이언트의 첨부 크기 제한에 유의하세요.
 

@@ -1,0 +1,350 @@
+.configure {
+  margin-right: 32px;
+  padding: 4px 9px;
+  position: relative;
+  color: var(--leaf);
+  font-weight: 600;
+}
+.configure:hover {
+  background: #e2f1ec;
+}
+#settings {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+#settings .panel {
+  box-shadow: 0 2px 4px #152f2508;
+}
+#settings .services {
+  padding: 10px;
+}
+#serviceList,
+.settingsDetail {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.settingsDetail {
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.serviceChoice {
+  padding: 13px 11px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  background: white;
+  color: var(--ink);
+  min-width: 0;
+  position: relative;
+}
+.serviceChoice[aria-pressed="true"] {
+  background: #edf8f4;
+  border-color: #b8e2d5;
+}
+.serviceChoice svg {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  padding: 6px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.4;
+  fill: none;
+}
+.serviceChoice[data-provider="codex"] svg {
+  color: var(--leaf);
+  background: #d9f3e9;
+}
+.serviceChoice span,
+.versionLine div > span,
+.columns,
+.noEffort,
+.draftStatus {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.serviceChoice span,
+.versionLine strong {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.serviceChoice i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #09916e;
+  position: absolute;
+  right: 11px;
+  top: 20px;
+}
+#allVersions {
+  width: 100%;
+  margin-top: 10px;
+}
+#settings h2 {
+  font-size: 19px;
+  margin: 0;
+}
+#settings .split {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#settings .panel:not(.services) {
+  padding: 20px 24px;
+}
+#settings p {
+  margin-top: 6px;
+  word-break: keep-all;
+}
+.versionLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 30px;
+  margin: 16px 0 12px;
+}
+.versionLine div {
+  min-width: 21%;
+}
+.versionLine strong {
+  font-size: 20px;
+  letter-spacing: -0.4px;
+}
+.versionLine .badge,
+.install {
+  margin-left: auto;
+}
+#settings .install,
+#settings .saveDefaults {
+  font-size: 14px;
+  padding: 9px 18px;
+}
+#settings .result {
+  color: var(--leaf);
+}
+.modelTable {
+  margin: 22px 0 12px;
+}
+.featureRow {
+  display: grid;
+  grid-template-columns: minmax(124px, 0.82fr) minmax(0, 2fr) minmax(126px, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid #e7edef;
+  font-size: 14px;
+}
+.featureRow.columns {
+  border: none;
+  font-size: 12px;
+  padding: 0 0 8px;
+}
+.modelSelect {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.featureRow select,
+.featureRow input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  font-size: 14px;
+}
+.noEffort {
+  padding-left: 12px;
+  font-size: 13px;
+}
+#settings .note {
+  padding: 11px 14px;
+  border-radius: 9px;
+  background: #f1f7f5;
+  color: #395c53;
+}
+#settings .listSource {
+  margin-top: 14px;
+  font-size: 12px;
+}
+#settings .error:empty {
+  display: none;
+}
+.modelFooter {
+  border-top: 1px solid #e7edef;
+  margin-top: 16px;
+  padding-top: 16px;
+}
+.modelFooter .ghost {
+  margin: 0 auto 0 0;
+}
+.draftStatus {
+  color: #8d5a18;
+}
+@media (max-width: 955px) {
+  #settings {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  #serviceList {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .serviceChoice {
+    gap: 7px;
+    padding: 10px 6px;
+  }
+  .serviceChoice svg {
+    width: 25px;
+    height: 25px;
+    padding: 4px;
+  }
+  .serviceChoice strong {
+    font-size: 14px;
+  }
+  .serviceChoice span {
+    font-size: 11px;
+  }
+  .serviceChoice i {
+    top: 6px;
+    right: 6px;
+  }
+  #allVersions {
+    margin: 6px 4px 0 auto;
+    display: block;
+    width: auto;
+    border: none;
+    color: var(--leaf);
+    padding: 6px 8px;
+  }
+}
+@media (max-width: 800px) {
+  nav {
+    gap: 14px;
+  }
+  #serviceList {
+    overflow: auto;
+    grid-template-columns: repeat(5, minmax(130px, 1fr));
+  }
+  .serviceChoice {
+    white-space: normal;
+  }
+  .serviceChoice svg {
+    display: none;
+  }
+  .serviceChoice div {
+    margin: auto;
+    text-align: center;
+  }
+}
+@media (max-width: 680px) {
+  nav {
+    gap: 9px;
+    justify-content: space-between;
+  }
+  nav button {
+    font-size: 13px;
+  }
+  .configure {
+    font-size: 12px;
+    margin-right: 19px;
+    padding: 5px 2px;
+  }
+  #settings .panel:not(.services) {
+    padding: 16px;
+  }
+  #serviceList {
+    overflow: visible;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  #settings .services {
+    position: relative;
+    padding: 6px;
+  }
+  .serviceChoice {
+    padding: 8px 2px;
+  }
+  .serviceChoice strong {
+    font-size: 13px;
+  }
+  .serviceChoice span {
+    font-size: 11px;
+  }
+  #allVersions {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    width: calc(33% - 6px);
+    height: 44%;
+    white-space: normal;
+    word-break: keep-all;
+    font-size: 12px;
+    margin: 0;
+  }
+  #settings h2 {
+    font-size: 17px;
+  }
+  #settings .small {
+    padding: 7px 8px;
+    font-size: 12px;
+  }
+  .versionLine {
+    gap: 8px 16px;
+  }
+  .versionLine strong {
+    font-size: 17px;
+  }
+  .featureRow {
+    grid-template-columns: minmax(0, 1fr) 92px;
+    gap: 8px;
+  }
+  .featureRow strong {
+    grid-column: 1 / -1;
+  }
+  .featureRow.columns span:first-child {
+    display: none;
+  }
+  .featureRow.columns {
+    font-size: 11px;
+  }
+  .featureRow select,
+  .featureRow input {
+    font-size: 13px;
+    padding: 10px 4px;
+  }
+  .noEffort {
+    text-align: center;
+    padding: 0;
+  }
+  .draftStatus {
+    display: none;
+  }
+  #settings .saveDefaults {
+    padding: 9px 13px;
+  }
+  .modelTable {
+    margin-top: 16px;
+  }
+}
+@media (max-width: 360px) {
+  #serviceList {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #allVersions {
+    width: calc(50% - 8px);
+    height: 29%;
+  }
+  nav {
+    gap: 4px;
+  }
+  .featureRow {
+    grid-template-columns: minmax(0, 1fr) 84px;
+  }
+}

@@ -248,8 +248,6 @@ async function openSession(options) {
   const stateDir = path.resolve(options.stateDir || defaultStateDir());
   const timeoutMs = normalizeTimeout(options.timeoutMs, DEFAULT_READY_TIMEOUT_MS);
   const requested = options.model === undefined ? null : resolveModel(provider, options.model);
-  const selected = resolveModel(provider, options.model);
-  const effort = resolveEffort(provider, options.effort, selected);
   const columns = normalizeDimension(options.columns, DEFAULT_COLUMNS);
   const rows = normalizeDimension(options.rows, DEFAULT_ROWS);
 
@@ -270,6 +268,11 @@ async function openSession(options) {
   let created = false;
   let launch = null;
   let modelMismatch = null;
+  const customCommand = options.command ?? process.env[`LLM_ROUTER_MCP_${config.envName}_CMD`];
+  const launchOptions = !info && !customCommand && options.launchDefaults
+    ? { ...options, ...options.launchDefaults() } : options;
+  const selected = resolveModel(provider, launchOptions.model);
+  const effort = resolveEffort(provider, launchOptions.effort, selected);
   if (info === null) {
     const envCwd = process.env[`LLM_ROUTER_MCP_${config.envName}_CWD`];
     const cwd = path.resolve(
@@ -282,7 +285,7 @@ async function openSession(options) {
       !envCwd &&
       (provider !== "codex" || (await pathExists(path.join(cwd, ".git"))));
     const trust = options.trustCwd ?? managed;
-    launch = resolveLaunch(provider, { ...options, stateDir });
+    launch = resolveLaunch(provider, { ...launchOptions, stateDir });
     if (launch.custom && options.effort !== undefined) {
       throw new LlmRouterError("Set effort directly in the custom tmux command");
     }
@@ -547,6 +550,7 @@ export async function sendInput(options = {}) {
       rows: options.rows,
       model: options.model,
       effort: options.effort,
+      launchDefaults: options.launchDefaults,
       onModelMismatch: options.onModelMismatch,
       trustCwd: options.trustCwd,
       signal: options.signal

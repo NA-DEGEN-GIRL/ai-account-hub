@@ -256,10 +256,10 @@ export const PROVIDER_ALIASES = {
 
 export const INPUT_MODES = ["paste", "file"];
 
-export function listProviders() {
+export function listProviders(defaultsFor) {
   return Object.values(PROVIDERS).map((provider) => {
     try {
-      return describeProvider(provider);
+      return describeProvider(provider, defaultsFor?.(provider.id));
     } catch (error) {
       // A bad LLM_ROUTER_MCP_<P>_MODEL must not hide the other providers.
       return { id: provider.id, displayName: provider.displayName, error: error.message };
@@ -267,22 +267,26 @@ export function listProviders() {
   });
 }
 
-function describeProvider(provider) {
+function describeProvider(provider, defaults) {
+  const model = resolveModel(provider.id, defaults?.chat?.model);
+  const effort = defaults?.chat?.effort ?? (provider.id === "antigravity"
+    ? agyEffortSuffix(defaults?.chat?.model)?.[1]?.toLowerCase() : undefined);
   return {
     id: provider.id,
     displayName: provider.displayName,
     aliases: Object.keys(PROVIDER_ALIASES).filter((alias) => PROVIDER_ALIASES[alias] === provider.id),
     executable: provider.executable,
     defaultSessionName: provider.defaultSessionName,
-    defaultModel: resolveModel(provider.id) || "CLI default/latest",
+    defaultModel: model || "CLI default/latest",
     supportsModelFlag: provider.supportsModelFlag,
     effortLevels: EFFORT_LEVELS[provider.id],
-    defaultEffort: resolveEffort(provider.id, undefined, resolveModel(provider.id)),
+    defaultEffort: resolveEffort(provider.id, effort, model),
+    ...(defaults ? { purposeDefaults: defaults } : {}),
     ...(provider.id === "antigravity" ? { headlessInputModes: AGY_INPUT_MODES, inlineLimitBytes: AGY_INLINE_LIMIT } : {}),
     permissions: resolvePermissions(provider.id),
     defaultInputMode: resolveInputMode(provider.id),
     defaultOutputMode: resolveOutputMode(provider.id),
-    defaultTmuxCommand: buildTmuxCommand(provider.id),
+    defaultTmuxCommand: resolveLaunch(provider.id, { model, effort }).display,
     headlessAvailable: true
   };
 }
@@ -434,12 +438,16 @@ function durationForAgy(timeoutMs) {
 // The CLI can expose more levels than a particular model accepts. Pass only
 // explicit settings, leaving the CLI's own model defaults intact.
 export const EFFORT_LEVELS = {
-  codex: ["minimal", "low", "medium", "high", "xhigh"],
+  codex: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
   claude: ["low", "medium", "high", "xhigh", "max"],
-  grok: ["low", "medium", "high"],
+  grok: ["low", "medium", "high", "xhigh"],
   antigravity: ["none", "low", "medium", "high", "xhigh", "max"],
   muse: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 };
+
+export function agyEffortSuffix(model) {
+  return /-(none|low|medium|high|xhigh|max)$/i.exec(model?.trim());
+}
 
 export function resolveEffort(provider, requested, model = "") {
   const { id, envName } = providerConfig(provider);
@@ -448,7 +456,7 @@ export function resolveEffort(provider, requested, model = "") {
   if (!EFFORT_LEVELS[id].includes(value)) {
     throw new LlmRouterError(`Unsupported effort for ${id}. Choose ${EFFORT_LEVELS[id].join(", ")}`);
   }
-  const suffix = id === "antigravity" && /-(none|low|medium|high|xhigh|max)$/i.exec(model)?.[1];
+  const suffix = id === "antigravity" && agyEffortSuffix(model)?.[1];
   if (suffix && suffix.toLowerCase() !== value) {
     throw new LlmRouterError("effort conflicts with the agy model suffix", { model, effort: value });
   }

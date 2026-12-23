@@ -2,6 +2,7 @@ import { imageSchema, editSchema, generateImage, imageStatus, inlineImage } from
 import { analysisSchema, analyze } from "./hub/analysis.js";
 import { jobQuery, lookupJob } from "./hub/jobs.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
+import { readDefaults } from "./hub/model-defaults.js";
 import { callIdView } from "./hub/call-id-view.js";
 import { readFileSync } from "node:fs";
 
@@ -200,14 +201,14 @@ export function createServer(hub, { http = false } = {}) {
     {
       title: "List LLM providers",
       description:
-        "Show the running router version, providers, supported effort levels, default sessions, models and input modes. With check=true, also report whether tmux and each CLI can be found.",
+        "Show the running router version, providers, supported effort levels, default sessions, chat models, configured purposeDefaults and input modes. With check=true, also report whether tmux and each CLI can be found.",
       inputSchema: {
         check: z.boolean().optional().describe("Also look up tmux and each provider CLI on PATH."),
       },
     },
     async ({ check }) => ({
       routerVersion: version,
-      providers: listProviders(),
+      providers: listProviders(hub ? (id) => readDefaults(hub, id) : undefined),
       ...(check ? { check: await checkProviders() } : {}),
     }),
   );

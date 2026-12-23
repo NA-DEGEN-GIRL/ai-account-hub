@@ -8,6 +8,7 @@ import { z } from "zod";
 import { imageSize } from "image-size";
 import { current } from "./context.js";
 import { codexModel, codexNative } from "./codex.js";
+import { imageModels, imageModelPattern } from "./model-catalog.js";
 import {
   digest,
   fingerprint,
@@ -25,13 +26,6 @@ const apiDispatcher = new Agent({ headersTimeout: 3600000, bodyTimeout: 3600000 
 const MiB = 1024 * 1024;
 const MAX_IMAGE = 32 * MiB;
 const API = "https://api.openai.com/v1/images/";
-const models = [
-  "gpt-image-2.6-flare",
-  "gpt-image-2.6-sunburst",
-  "gpt-image-2.5-flare",
-  "gpt-image-2.5-sunburst",
-  "gpt-image-2",
-];
 const imagePath = z.string().min(1).describe("Local PNG, JPEG or WebP on the MCP host.");
 export const imageSchema = {
   prompt: z.string().trim().min(1).max(32000),
@@ -41,7 +35,15 @@ export const imageSchema = {
     .enum(["png", "jpeg", "webp"])
     .default("png")
     .describe("JPEG and WebP require an Images API account."),
-  model: z.enum(models).optional().describe("Pin a specific Images API model. Omit for Codex compatibility."),
+  model: z
+    .string()
+    .regex(imageModelPattern)
+    .optional()
+    .describe(
+      "Pin a versioned Images API model, e.g. " +
+        imageModels[0] +
+        ". Omit to allow Codex login fallback and use the separate dashboard defaults.",
+    ),
   idempotencyKey: requestKey.describe("Unique key for this intended output. Reuse after interruption."),
   timeoutMs: z.number().int().min(1000).max(3600000).default(900000),
 };
@@ -132,7 +134,7 @@ async function readResponse(response) {
 }
 export async function apiImage(prepared, signal, send = fetch) {
   const { o, images, edit } = prepared;
-  const model = o.model || "gpt-image-2.6-flare";
+  const model = o.model ?? prepared.model ?? imageModels[0];
   const fields = {
     model,
     prompt: o.prompt,
@@ -263,6 +265,8 @@ async function oauthImage(prepared, nonce, dir, signal, run) {
     try {
       await codexNative({
         kind: "image",
+        model: prepared.model,
+        effort: prepared.effort,
         nonce,
         instructions,
         images: inputs,
@@ -276,7 +280,12 @@ async function oauthImage(prepared, nonce, dir, signal, run) {
     }
     if (!threadId || invalid) throw new MediaError("Unable to verify the native image generation thread");
     const file = await nativeFile(current().env, threadId, started);
-    return { ...(await fileImage(file)), source: "codex.image_generation", model: codexModel() };
+    return {
+      ...(await fileImage(file)),
+      source: "codex.image_generation",
+      model: prepared.model,
+      ...(prepared.effort ? { effort: prepared.effort } : {}),
+    };
   } finally {
     for (const f of inputs) await fs.unlink(f).catch(() => {});
   }
@@ -305,6 +314,11 @@ export async function generateImage(input, edit = false, transport = {}) {
   const { o, hash } = prepared;
   if (account.mode !== "key" && (o.format !== "png" || o.model))
     throw new NotSubmitted("Request requires an OpenAI Images API key");
+  if (account.mode === "key") prepared.model = o.model ?? input.imageApiModel ?? imageModels[0];
+  else {
+    prepared.model = input.modelDefaults?.model ?? codexModel();
+    prepared.effort = input.modelDefaults?.effort;
+  }
   const timeout = AbortSignal.timeout(o.timeoutMs);
   input.signal?.throwIfAborted();
   const signal = timeout;
@@ -318,7 +332,8 @@ export async function generateImage(input, edit = false, transport = {}) {
         size: o.size,
         quality: o.quality,
         format: o.format,
-        model: account.mode === "key" ? o.model || "gpt-image-2.6-flare" : codexModel(),
+        model: prepared.model,
+        effort: prepared.effort,
         referenceHashes: prepared.images.map((i) => digest(i.data)),
       });
       const root = privateDir(path.join(hub.state, "images"));
@@ -409,6 +424,7 @@ export async function imageStatus(hub, query) {
         ...outputSummary(target, data, info, proof),
         source: proof.threadId ? "codex.image_generation" : "openai.images",
         model: proof.model,
+        ...(proof.effort ? { effort: proof.effort } : {}),
         recovered: true,
       };
       hub.db

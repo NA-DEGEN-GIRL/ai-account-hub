@@ -1,11 +1,20 @@
 import path from "node:path";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
+import { EFFORT_LEVELS } from "../providers.js";
 import { current } from "./context.js";
 import { codexModel, codexNative } from "./codex.js";
 import { requestKey, performJob, fingerprint, MediaError, replayJob } from "./jobs.js";
 
 export const analysisSchema = {
+  model: z
+    .literal("gpt-6.3-astra")
+    .optional()
+    .describe("Codex model with verified Video Understanding support."),
+  effort: z
+    .enum(EFFORT_LEVELS.codex.filter((e) => e !== "minimal"))
+    .optional()
+    .describe("Override the saved video analysis reasoning effort."),
   videoPath: z
     .string()
     .min(1)
@@ -195,17 +204,29 @@ async function prepare(input) {
       return [file, s.size, s.mtimeMs, s.ino];
     }),
   );
-  const { mode, question, startSeconds, endSeconds, audio, idempotencyKey, timeoutMs } = options;
-  const model = codexModel();
-  const hash = fingerprint({ metadata, mode, question, startSeconds, endSeconds, audio, model });
-  return { options, files, metadata, model, hash };
+  const { mode, question, startSeconds, endSeconds, audio } = options;
+  // An updated dashboard default must not invalidate a prior request.
+  const requested = options.model ?? codexModel();
+  const hash = fingerprint({
+    metadata,
+    mode,
+    question,
+    startSeconds,
+    endSeconds,
+    audio,
+    model: requested,
+    effort: options.effort,
+  });
+  const model = options.model ?? input.modelDefaults?.model ?? requested;
+  const effort = options.effort ?? input.modelDefaults?.effort;
+  return { options, files, metadata, model, effort, hash };
 }
 export async function analysisReplay(hub, input) {
   const { hash } = await prepare(input);
   return replayJob(hub, "analysis", input.idempotencyKey, hash, input);
 }
 export async function analyze(input, run) {
-  const { options, files, model, metadata, hash } = await prepare(input);
+  const { options, files, model, effort, metadata, hash } = await prepare(input);
   const { mode, question, startSeconds, endSeconds, audio, idempotencyKey, timeoutMs } = options;
   const instructions = [
     "Analyze the exact local video files below using only the Codex Video Understanding plugin, codex_apps video_understanding.video_view.",
@@ -232,6 +253,8 @@ export async function analyze(input, run) {
       const evidence = videoEvidence(files);
       const answer = await codexNative({
         kind: "analysis",
+        model,
+        effort,
         nonce,
         instructions,
         timeoutMs,
@@ -245,6 +268,7 @@ export async function analyze(input, run) {
       return {
         provider: "codex",
         model,
+        ...(effort ? { effort } : {}),
         mode,
         answer,
         source: "codex_apps.video_understanding.video_view",

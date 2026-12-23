@@ -4,13 +4,16 @@ import { prepareImage, imageReplay, imageStatus } from "./images.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
 import { callIdView } from "./call-id-view.js";
+import { readDefaults } from "./model-defaults.js";
+import { modelEfforts } from "./model-catalog.js";
+import { agyEffortSuffix, resolveModel, resolveEffort } from "../providers.js";
 import { automaticVideo, videoReservation } from "../video-jobs.js";
 import { museVideoPlan } from "../muse-video.js";
 import { grokVideoPlan } from "../grok-video.js";
 import { hasSession, normalizeProvider, resolveSessionName, validateSessionName } from "../core.js";
 import { withAccount, withHub } from "./context.js";
 import { route } from "./accounts.js";
-import { acquire, pin, pinned, serialized, unpin } from "./locks.js";
+import { acquire, pin, pinned, serialized, unpin, withCliUse } from "./locks.js";
 import { scopedInput } from "./paths.js";
 
 const direct = new Set([
@@ -30,6 +33,56 @@ const media = {
   image_generate: ["codex", "image"],
   image_edit: ["codex", "image"],
 };
+
+// A suffixed agy ID is also an explicit effort selection. Only rewrite a
+// saved ID, and only if the catalog actually contains that variant.
+function launchOptions(provider, input, saved) {
+  let model = input.model ?? saved?.model;
+  let effort = input.effort;
+  const suffix = provider === "antigravity" && agyEffortSuffix(model);
+  if (suffix) {
+    const implied = suffix[1].toLowerCase();
+    if (effort && implied !== effort) {
+      const family = model.slice(0, suffix.index);
+      if (input.model !== undefined || !modelEfforts(provider, family)?.includes(effort))
+        throw Error("effort conflicts with the agy model suffix. Specify a compatible model and effort.");
+      model = family + "-" + effort;
+    }
+    effort ??= implied;
+  }
+  if (effort === undefined && saved?.effort) {
+    // An explicit model may support a different subset of reasoning levels.
+    if (
+      input.model === undefined ||
+      model.trim() === saved.model ||
+      modelEfforts(provider, model.trim())?.includes(saved.effort)
+    )
+      effort = saved.effort;
+  }
+  return { model, effort };
+}
+
+function applyDefaults(hub, name, provider, purpose, args) {
+  const defaults = readDefaults(hub, provider);
+  const saved = defaults[purpose];
+  if (purpose === "image" || purpose === "analysis") {
+    // Keep implicit choices separate from caller input for replay and for
+    // mixed Images API / login routes. An explicit image model is API-only.
+    args.modelDefaults = saved;
+    if (purpose === "image") args.imageApiModel = defaults.imageApi?.model;
+  } else if (name.startsWith("llm_tmux_")) {
+    // Resolve only after checking the live pane, under the session lock.
+    args.launchDefaults = () => launchOptions(provider, args, saved);
+  } else {
+    if (purpose === "video" && saved) {
+      // Preserve pre-upgrade fingerprints for both keyed and keyless jobs.
+      const model = resolveModel(provider, args.model);
+      args.videoIdentity = { model, effort: resolveEffort(provider, args.effort, model) };
+    }
+    Object.assign(args, launchOptions(provider, args, saved));
+  }
+}
+
 export function managedSchema(name, spec) {
   if (direct.has(name)) return spec;
   return {
@@ -59,7 +112,10 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   // Controllers run outside this process. Make headless work, searches
   // and slow preflight checks visible to their stop/restart guard.
   const release = http && !direct.has(name) ? acquire(hub, "request:" + randomUUID()) : null;
-  const request = dispatchRequest(hub, name, input, extra, handler, http, paid).then((result) => {
+  const run = () => dispatchRequest(hub, name, input, extra, handler, http, paid);
+  const guarded = async () =>
+    direct.has(name) ? run() : withCliUse(hub, media[name]?.[0] || normalizeProvider(input.provider), run);
+  const request = guarded().then((result) => {
     if (name === "llm_requests") return { ...result, requests: result.requests.map(callIdView(hub).record) };
     return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
   });
@@ -98,6 +154,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     );
   if (direct.has(name)) return withHub(hub, call);
   const [provider, purpose] = media[name] || [normalizeProvider(args.provider), "chat"];
+  applyDefaults(hub, name, provider, purpose, args);
   if (purpose === "image") {
     const prior = imageReplay(hub, await prepareImage(args, name === "image_edit"), args);
     if (prior) return { ...(await imageStatus(hub, { nonce: prior.nonce })), reused: true };
@@ -109,7 +166,11 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   if (purpose === "video" && !args.idempotencyKey) {
     const plan = provider === "muse" ? await museVideoPlan(args) : grokVideoPlan(args);
     const { fingerprint, prior } = await withHub(hub, () =>
-      automaticVideo(hub.state, provider, plan, { account: args.account, signal: extra?.signal }),
+      automaticVideo(hub.state, provider, plan, {
+        account: args.account,
+        signal: extra?.signal,
+        videoIdentity: args.videoIdentity,
+      }),
     );
     if (prior && prior.status !== "failed_not_submitted") return { ...prior, reused: true };
     args.autoFingerprint = fingerprint;

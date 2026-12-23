@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runCommand } from "../process.js";
+import { effortArgs } from "../providers.js";
 import { current } from "./context.js";
 import { privateDir } from "./store.js";
 import { MediaError } from "./jobs.js";
@@ -11,6 +12,8 @@ export function codexModel() {
 }
 export async function codexNative({
   kind,
+  model = codexModel(),
+  effort,
   nonce,
   instructions,
   images = [],
@@ -41,7 +44,8 @@ export async function codexNative({
     "-s",
     "read-only",
     "-m",
-    codexModel(),
+    model,
+    ...effortArgs("codex", effort),
     "--output-last-message",
     output,
     ...(kind === "analysis"

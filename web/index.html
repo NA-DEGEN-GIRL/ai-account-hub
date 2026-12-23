@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>AI Account Hub</title>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/settings.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
@@ -21,6 +22,7 @@
         <nav aria-label="메인 메뉴" id="navigation" hidden>
           <button data-tab="accounts" class="active" aria-pressed="true">계정</button>
           <button data-tab="routes" aria-pressed="false">호출 순서</button>
+          <button data-tab="settings" aria-pressed="false">모델 · CLI</button>
           <button data-tab="recent" aria-pressed="false">최근 활동</button>
         </nav>
         <button class="ghost" id="reload" hidden>
@@ -74,6 +76,16 @@
               <p class="tip">제외해도 계정과 로그인은 유지됩니다.</p>
               <button id="save">순서 저장</button>
             </div>
+          </div>
+        </section>
+        <section id="settings" hidden aria-label="모델 및 CLI 설정">
+          <aside class="panel services">
+            <div id="serviceList" role="group" aria-label="서비스별 CLI 버전"></div>
+            <button class="small" id="allVersions">전체 업데이트 확인</button>
+          </aside>
+          <div class="settingsDetail">
+            <section class="panel" id="cliPanel" aria-live="polite" aria-label="CLI 관리"></section>
+            <section class="panel" id="modelPanel" aria-label="기능별 기본값"></section>
           </div>
         </section>
         <section id="recent" hidden></section>

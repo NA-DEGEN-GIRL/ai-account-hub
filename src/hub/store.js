@@ -324,7 +324,7 @@ export class Hub {
       .all(since);
     const leases = this.db
       .prepare(
-        "SELECT pid,expires FROM lease WHERE name LIKE 'media:%' OR name LIKE 'session:%' OR name LIKE 'request:%' OR name LIKE 'auth:%'",
+        "SELECT pid,expires FROM lease WHERE name LIKE 'media:%' OR name LIKE 'session:%' OR name LIKE 'request:%' OR name LIKE 'auth:%' OR name LIKE 'cli-update:%'",
       )
       .all()
       .filter(leaseAlive).length;
@@ -384,6 +384,7 @@ CREATE TABLE IF NOT EXISTS pin(provider TEXT,session TEXT,accountId TEXT REFEREN
 CREATE TABLE IF NOT EXISTS lease(name TEXT PRIMARY KEY,owner TEXT NOT NULL,pid INTEGER NOT NULL,expires INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS cooldown(accountId TEXT PRIMARY KEY REFERENCES account(id),untilTime INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS route(provider TEXT,purpose TEXT,ids TEXT NOT NULL,PRIMARY KEY(provider,purpose)) STRICT;
+CREATE TABLE IF NOT EXISTS model_defaults(provider TEXT PRIMARY KEY, revision INTEGER NOT NULL, settings TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS activity(sequence INTEGER PRIMARY KEY,accountId TEXT REFERENCES account(id),
   purpose TEXT NOT NULL,status TEXT NOT NULL,elapsed INTEGER NOT NULL,at INTEGER NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS recent_activity ON activity(at);
