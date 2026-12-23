@@ -24,6 +24,7 @@ Use `extractPart` (up to 500 characters) to identify one element to keep. Supply
 {
   "provider": "gemini",
   "images": ["/exchange/avatar.png"],
+  "background": "transparent",
   "extractPart": "Only the eye on the viewer's left, including its upper lashes",
   "prompt": "Keep the visible eye in its original position and scale. Preserve its ink lines and iris highlight. Exclude the fringe, eyebrow, skin and all other parts. Leave all other pixels transparent.",
   "idempotencyKey": "RUN_ID-avatar-eye-left-v1",
@@ -32,6 +33,8 @@ Use `extractPart` (up to 500 characters) to identify one element to keep. Supply
 ```
 
 For a VTuber avatar with separate fringe, eye and chest ornament, submit three jobs with distinct keys and part descriptions. Start each job from the **same original**, never the isolated result of the previous job. Ask which pieces are needed if the requested split is unclear. Distinguish visible details from details the user wants reconstructed behind occluding hair or clothing.
+
+Inspect the part before naming it. State left and right from the viewer's perspective. Name any small details that belong to it and exclude nearby objects explicitly. For example, “the full red bow with the turquoise brooch and small gold gear embroidered on the lower tail at the viewer's right, excluding the chain behind it”. Zoom in and check those details after extraction.
 
 Check `transparency: "verified"` and `canvasAlphaVerified: true` before reporting a successful technical check. These verify alpha and original dimensions only. Overlay the output on the original to inspect drift, missing edges, holes and unwanted overlap. Flag hidden or reconstructed areas. Deliver the individual images with their checks and limitations. Avoid promising a layered PSD, exact pixel alignment or recovery of hidden source pixels. Disclose failed or unknown checks without automatically retrying.
 
