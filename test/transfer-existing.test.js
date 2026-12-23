@@ -116,9 +116,16 @@ function noSecrets(value) {
     /fake-|@example|Private label|HUB_KEY_|identity-|local-display|server-display|remote-key|local-key|credentials|apiKeys|access_token/,
   );
 }
-test("matched settings push remaps login and key IDs, mixed video routes, exclusions and explicit defaults without copying accounts", async (t) => {
+function upgradeAnalysisRoute(hub, order) {
+  hub.db
+    .prepare("INSERT OR REPLACE INTO route VALUES(?,?,?)")
+    .run(provider, "analysis", JSON.stringify(order));
+  new Hub(hub.home).close();
+}
+test("matched settings remap login and key IDs, upgraded analysis routes, exclusions and defaults without copying accounts", async (t) => {
   const { pc, server, plan, run } = await pair(t);
-  pc.setRoute({ provider, purpose: "analysis", order: ["b", "local-key", "a"] });
+  upgradeAnalysisRoute(pc, ["b", "local-key", "a"]);
+  pc.setRoute({ provider, purpose: "chat", order: ["a", "local-key", "b"] });
   pc.setRoute({ provider, purpose: "image", order: [], excludeAll: true });
   saveDefaults(pc, { provider, defaults: choices, expectedRevision: 0 });
   const before = server.list();
@@ -136,8 +143,8 @@ test("matched settings push remaps login and key IDs, mixed video routes, exclus
   const report = await run(settings(p.stamp));
   assert.deepEqual(report, { results: [], routes: 3, defaults: 3, skipped: 0 });
   assert.deepEqual(server.routes(), [
-    { provider, purpose: "analysis", order: ["aa", "remote-key", "bb"] },
-    { provider, purpose: "chat", order: ["bb", "aa"] },
+    { provider, purpose: "analysis", order: ["aa", "bb"] },
+    { provider, purpose: "chat", order: ["bb", "remote-key", "aa"] },
     { provider, purpose: "image", order: [] },
   ]);
   assert.deepEqual(server.list(), before);
@@ -172,13 +179,13 @@ test("disabled key-only source preserves key order but never adds keys to automa
   await run(settings(p.stamp, { defaults: false }));
   assert.deepEqual(server.routes(), []);
   assert.equal(server.candidates(provider, "chat")[0].id, "api");
-  assert.throws(() => server.candidates(provider, "analysis"), /No enabled/);
+  assert.throws(() => server.candidates(provider, "analysis"), /requires a Codex login/);
 });
 test("a long automatic order never hides paid routes and only skips oversized manual conversions", async (t) => {
   const { pc } = await pair(t, false);
   for (let i = 0; i < 129; i++) pc.add({ id: "user" + i, provider });
   pc.add({ id: "api", provider, mode: "key", keyRef: "HUB_KEY_TEST", priority: 999 });
-  pc.setRoute({ provider, purpose: "analysis", order: ["api"] });
+  pc.setRoute({ provider, purpose: "chat", order: ["api"] });
   const accounts = pc
     .list()
     .map((a, i) => ({ ...a, key: "identity-" + i, settingsId: String(i).padStart(64, "0") }));
@@ -192,7 +199,7 @@ test("a long automatic order never hides paid routes and only skips oversized ma
   const result = importSettings(pc, inv, choice, data);
   assert.equal(result.routes, 2);
   assert.equal(result.skipped, 1);
-  assert.deepEqual(pc.routes(), [{ provider, purpose: "analysis", order: ["api"] }]);
+  assert.deepEqual(pc.routes(), [{ provider, purpose: "chat", order: ["api"] }]);
 });
 test("empty automatic analysis order removes an existing paid route without enabling keys in either direction", async (t) => {
   const { pc, server, run } = await pair(t, false);
@@ -200,12 +207,32 @@ test("empty automatic analysis order removes an existing paid route without enab
     await managePrivateKey(hub, "add", { provider, id: "api", mode: "key", key });
   for (const direction of ["push", "pull"]) {
     const dest = direction === "push" ? server : pc;
-    dest.setRoute({ provider, purpose: "analysis", order: ["api"] });
+    upgradeAnalysisRoute(dest, ["api"]);
+    assert.deepEqual(dest.routes(), [{ provider, purpose: "analysis", order: [] }]);
     const p = await run({ action: "preview" });
     assert.equal((await run(settings(p.stamp, { direction }))).routes, 3);
     assert.deepEqual(dest.routes(), []);
-    assert.throws(() => dest.candidates(provider, "analysis"), /No enabled/);
+    assert.throws(() => dest.candidates(provider, "analysis"), /requires a Codex login/);
   }
+});
+test("a legacy key-only analysis order transfers as an exclusion even with other logins available", async (t) => {
+  const { pc, server, run } = await pair(t);
+  upgradeAnalysisRoute(pc, ["local-key"]);
+  const p = await run({ action: "preview" });
+  assert.equal(p.settings[0].local.paid, false);
+  await run(settings(p.stamp, { defaults: false }));
+  assert.deepEqual(server.routes().find((r) => r.purpose === "analysis").order, []);
+  assert.throws(() => server.candidates(provider, "analysis"), /excluded/);
+});
+test("a sender still allowing paid analysis cannot write an unsafe route or partially change settings", async (t) => {
+  const { server, plan } = await pair(t);
+  server.setRoute({ provider, purpose: "chat", order: ["aa"] });
+  const p = await plan();
+  const wire = await p.packet();
+  const keyId = p.source.accounts.find((a) => a.mode === "key").settingsId;
+  wire.data[0].routes.find((r) => r.purpose === "analysis").order.push(keyId);
+  await assert.rejects(receiveSettings(server, p.target, wire), /changed/);
+  assert.deepEqual(server.routes(), [{ provider, purpose: "chat", order: ["aa"] }]);
 });
 test("pull selects routes and defaults independently, merges saved purposes, and leaves source unchanged", async (t) => {
   const { pc, server, run } = await pair(t);

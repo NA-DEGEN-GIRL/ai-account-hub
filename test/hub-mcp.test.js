@@ -48,8 +48,10 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   assert.match(muse.description, /State at about 5 seconds/);
   assert.match(muse.description, /keyless/);
   const analysis = tools.find((x) => x.name === "video_understand");
-  assert.match(analysis.description, /video_view.*paid.*video_read.*uploads entire clips/);
-  assert.match(analysis.inputSchema.properties.effort.description, /API keys.*xhigh.*max/);
+  assert.match(analysis.description, /Requires a Codex login.*get_metadata.*video_view.*audio:true/);
+  assert.match(analysis.inputSchema.properties.account.description, /Codex login/);
+  assert.match(analysis.inputSchema.properties.videoPath.description, /upload the original/);
+  assert.doesNotMatch(JSON.stringify(analysis), /video_read|paid OpenAI|API key|Responses API/i);
   assert.ok(analysis.inputSchema.properties.mode.enum.includes("metadata"));
   const generate = tools.find((x) => x.name === "image_generate").inputSchema.properties;
   const edit = tools.find((x) => x.name === "image_edit").inputSchema.properties;
@@ -281,6 +283,31 @@ test("managed paid video replay requires no enabled account and does not submit 
     ),
     /different video/,
   );
+});
+
+test("MCP rejects a pinned key even for metadata without resolving credentials or submitting a job", async (t) => {
+  const h = await setup(t);
+  h.add({ id: "api", provider: "codex", mode: "key", keyRef: "HUB_KEY_UNUSED" });
+  h.add({ id: "login", provider: "codex" });
+  const videoPath = path.join(h.exchange, "test.mp4");
+  await fs.writeFile(videoPath, "fixture");
+  const server = createServer(h);
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "login-only", version: "1" });
+  await server.connect(right);
+  await client.connect(left);
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  const reply = await client.callTool({
+    name: "video_understand",
+    arguments: { videoPath, mode: "metadata", account: "api", idempotencyKey: "metadata-no-key" },
+  });
+  assert.equal(reply.isError, true);
+  assert.match(reply.content[0].text, /requires a Codex login/);
+  assert.equal(h.db.prepare("SELECT count(*) AS total FROM job").get().total, 0);
+  assert.equal(h.get("api").status, "unchecked");
 });
 
 test("managed stdio binary exposes all 23 tools and serves account routing in a new process", async (t) => {

@@ -1046,7 +1046,9 @@ function loadOrder() {
   cancelOrderDrag?.();
   const p = $("service").value,
     t = $("purpose").value;
-  const list = (view?.accounts || []).filter((a) => a.provider === p);
+  const list = (view?.accounts || []).filter(
+    (a) => a.provider === p && (t !== "analysis" || ["profile", "system"].includes(a.mode)),
+  );
   const group = view?.defaultBilling?.[p]?.[t];
   const manual = selectedRoute();
   const defaults = list.filter((a) => a.enabled && group === (a.mode === "key" ? "api" : "login"));
@@ -1078,6 +1080,7 @@ function loadOrder() {
   const billing = $("billing");
   billing.classList.toggle("paid", groups.has(true));
   if (manual && order.length > 128) billing.textContent = "직접 지정할 수 있는 계정은 최대 128개입니다.";
+  else if (t === "analysis") billing.textContent = "영상 분석은 Codex 로그인 계정만 사용합니다.";
   else if (groups.size > 1)
     billing.textContent =
       "로그인 계정과 API 키를 함께 사용합니다. API 키로 전환하면 별도 요금이 발생할 수 있습니다.";
@@ -1089,12 +1092,6 @@ function loadOrder() {
       ? "목록에 있는 로그인 계정만 사용합니다."
       : "우선순위 숫자가 낮은 로그인 계정부터 사용합니다.";
   else billing.textContent = "";
-  if (t === "analysis" && list.some((a) => a.mode === "key")) {
-    const detail = groups.has(true)
-      ? "API로 분석할 때는 구간을 지정해도 전체 영상을 OpenAI에 업로드합니다. 소리 분석은 목록에 있는 로그인 계정만 사용합니다."
-      : "영상 분석은 기본적으로 로그인 계정만 사용합니다. 화면과 메타데이터에 API 키를 쓰려면 이 순서에 추가하거나 호출 ID로 지정하세요. 소리 분석에는 로그인 계정이 필요합니다.";
-    billing.textContent = [billing.textContent, detail].filter(Boolean).join(" ");
-  }
 }
 function editOrder(next, message, focusId) {
   routeDrafts.set(currentRoute(), next);

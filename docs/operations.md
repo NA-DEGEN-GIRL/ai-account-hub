@@ -5,7 +5,7 @@ Windows와 Ubuntu Server는 각자의 계정 목록, 폴백 순서, 키, 파일�
 ## 준비
 
 - Node.js 22.13 이상과 npm이 필요합니다. Node 22에서는 내장 SQLite의 실험 기능 안내가 표준 오류로 출력될 수 있습니다. MCP의 표준 출력은 프로토콜용입니다.
-- 필요한 공급자 CLI를 같은 OS 사용자로 설치합니다. 명령 이름은 `codex`, `claude`, `agy`, `grok`, `muse`입니다. tmux 세션 기능은 `tmux`가 필요합니다. Windows에서는 tmux-windows로 시험했습니다. OpenAI API를 통한 영상 분석과 이미지 생성·편집에는 Codex CLI가 필요 없습니다.
+- 필요한 공급자 CLI를 같은 OS 사용자로 설치합니다. 명령 이름은 `codex`, `claude`, `agy`, `grok`, `muse`입니다. tmux 세션 기능은 `tmux`가 필요합니다. Windows에서는 tmux-windows로 시험했습니다. 영상 분석에는 ChatGPT로 로그인한 Codex CLI와 Video Understanding 플러그인이 필요합니다. Images API만 사용할 때는 Codex CLI를 설치할 필요가 없습니다.
 - 한 관리 폴더에는 한 OS 사용자의 계정만 둡니다. 공유 드라이브, 동기화 폴더, 홈 디렉터리 전체를 관리 폴더로 사용하지 마세요.
 
 ## 모델과 CLI 관리
@@ -167,15 +167,9 @@ Windows 앱의 [계정 전송](desktop.md#api-키-복사)에서 사용할 키를
 
 ### 영상 분석 계정 선택
 
-영상 분석의 기본 순서는 로그인 계정만 사용합니다. 키 계정을 먼저 등록하거나 우선순위를 높여도 유료 API 분석은 자동으로 시작되지 않습니다. 한 번만 유료 분석을 실행하려면 `video_understand`에 `"account":"api-01"`처럼 활성화된 키 계정의 실제 호출 ID를 지정합니다.
+[영상 분석](media.md#codex-video-understanding)은 화면, 소리, 메타데이터 모두 Codex 로그인 계정만 사용합니다. **호출 순서 → Codex → 영상 분석**에서 로그인 계정을 원하는 순서로 저장하세요. 위 [Codex 계정 추가와 폴백](#codex-계정-추가와-폴백) 예시는 `codex-02`를 먼저 확인하고 사용할 수 없으면 `codex-local`을 확인합니다. 한 계정에 고정하려면 `video_understand`에 `"account":"codex-02"`처럼 로그인 계정의 호출 ID를 지정하세요.
 
-로그인을 우선 사용하고 제출 전에 실패하면 API도 시도하려는 경우 **호출 순서 → Codex → 영상 분석**에서 직접 순서를 저장합니다. 아래 명령은 이미 등록한 두 계정에 적용하는 예시입니다.
-
-```bash
-node bin/ai-account-hub.js route codex analysis codex-02 api-01
-```
-
-로그인 전용 기본 순서로 돌아가려면 `node bin/ai-account-hub.js route codex analysis`를 실행합니다. [API 영상 분석](media.md#codex-video-understanding)은 요청한 구간과 소리 사용 여부에 관계없이 원본 전체를 OpenAI에 업로드합니다. 유료 요청의 접수 여부가 불확실하면 `analysis_status`로 확인하세요.
+v0.9.4로 업데이트하면 기존 영상 분석 순서에서 API 키가 빠지고 로그인 계정의 상대 순서는 유지됩니다. 키만 등록한 순서는 **모두 제외** 상태가 됩니다. 자동 선택을 다시 사용하려면 로그인 계정을 순서에 추가하거나 **기본 순서로 복원**을 선택하고 저장하세요. 대화와 이미지 작업의 API 키 설정은 유지됩니다. 과거 분석 결과는 같은 허브에서 `analysis_status`에 작업의 `nonce` 또는 `idempotencyKey`를 보내 조회합니다.
 
 ### Images API와 Codex 로그인 순서
 

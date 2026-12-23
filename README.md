@@ -1,6 +1,6 @@
 # AI Account Hub
 
-Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI 계정을 관리하는 로컬 앱입니다. Node.js 22.13 이상이 필요하고, 로그인 방식으로 사용할 공급자의 CLI를 설치합니다. OpenAI API 키로 영상 분석과 이미지 생성·편집만 사용한다면 Codex CLI 없이 실행할 수 있습니다. 저장소에는 관리자 화면, 계정 CLI, stdio 및 Streamable HTTP MCP 서버가 함께 들어 있습니다. 이전 계정 관리 프로그램이나 별도 라우터 프로세스에 의존하지 않습니다.
+Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI 계정을 관리하는 로컬 앱입니다. Node.js 22.13 이상이 필요하고, 로그인 방식으로 사용할 공급자의 CLI를 설치합니다. 영상 분석에는 Codex CLI와 ChatGPT 로그인이 필요합니다. OpenAI API 키로 이미지 생성·편집만 사용한다면 Codex CLI 없이 실행할 수 있습니다. 저장소에는 관리자 화면, 계정 CLI, stdio 및 Streamable HTTP MCP 서버가 함께 들어 있습니다. 이전 계정 관리 프로그램이나 별도 라우터 프로세스에 의존하지 않습니다.
 
 | 바로가기 | 내용 |
 | --- | --- |
@@ -59,7 +59,7 @@ node bin/ai-account-hub.js status
 ```
 
 - `codex`, `claude`, `antigravity`, `grok`, `muse`마다 여러 프로필을 등록할 수 있습니다. CLI에서도 `login ID [--device]`, `relogin ID [--device]`, `logout ID`를 지원합니다. 재로그인은 먼저 로그아웃하며, 중간에 취소해도 기존 로그인이 복구되지 않습니다.
-- `chat`, `analysis`, `image`, `video`, `search`별 순서는 화면 또는 `route`로 지정합니다. 명시적 순서는 지정된 계정만 사용합니다. 기본 순서는 우선순위 숫자가 작은 계정부터입니다. 동률이면 로그인을 우선하고 같은 과금 방식 안에서는 최초 등록 ID 순으로 정렬합니다. 로그인과 API 키를 섞어 폴백하려면 순서를 직접 지정하세요.
+- `chat`, `analysis`, `image`, `video`, `search`별 순서는 화면 또는 `route`로 지정합니다. 명시적 순서는 지정된 계정만 사용합니다. 기본 순서는 우선순위 숫자가 작은 계정부터입니다. 동률이면 로그인을 우선하고 같은 과금 방식 안에서는 최초 등록 ID 순으로 정렬합니다. 두 방식을 지원하는 기능에서 로그인과 API 키를 섞어 폴백하려면 순서를 직접 지정하세요. 영상 분석에는 Codex 로그인 계정만 등록할 수 있습니다.
 - `enable ID`, `disable ID`, `priority ID N`으로 관리합니다. 도구 인수 `account`는 한 계정에 고정합니다. 실행 중인 tmux 세션도 시작 계정에 고정됩니다. 프로필 폴더를 재사용해 다른 사람의 로그인으로 바꾸지 마세요.
 - 직접 입력한 API 키는 각 허브 데이터 폴더의 `.private`에 사용자 권한으로 보호된 평문 파일로 저장합니다. 기존 `HUB_KEY_*` 환경 변수 이름으로도 등록할 수 있습니다. 키나 인증 파일의 존재만 확인된 상태는 원격 인증 성공을 의미하지 않습니다. 사용량은 허브의 실행 기록이며 실제 제공사 요금이나 잔여량은 아닙니다.
 - 별도 프로필은 사용자의 로그인 구성을 분리합니다. 같은 OS 사용자가 실행하는 CLI에서 적대적인 코드를 격리하는 보안 경계는 아닙니다. 신뢰할 수 있는 로컬 사용자와 MCP 클라이언트 전용입니다.
@@ -83,11 +83,9 @@ node bin/ai-account-hub.js status
 
 ## 영상 분석과 이미지 생성
 
-**소리·대사·음악 분석은 Codex 로그인 전용입니다.** `audio:true`를 요청하면 허브는 API 키를 업로드 전에 건너뜁니다. 화면 분석과 메타데이터 조회에는 API 키를 사용할 수 있습니다.
+**v0.9.4부터 모든 영상 분석은 Codex 로그인 전용입니다.** `video_understand`는 화면과 소리를 살필 때 Video Understanding 플러그인의 `video_view`를 사용하고, `metadata` 모드에서는 `get_metadata`로 길이·해상도·프레임률·오디오 트랙 유무만 확인합니다. **호출 순서 → Codex → 영상 분석**에서 로그인 계정 간 [폴백 순서](docs/operations.md#영상-분석-계정-선택)를 정할 수 있습니다.
 
-`video_understand`는 기본적으로 Codex 로그인 계정의 `video_view`를 사용합니다. OpenAI API 키 계정을 `account`로 지정하거나 **호출 순서 → Codex → 영상 분석**에 직접 넣으면 [Responses API의 `video_read`](https://developers.openai.com/api/docs/guides/tools-video-understanding)도 사용할 수 있습니다. **API 분석은 유료이며 구간을 지정하거나 소리를 끈 경우에도 원본 영상 전체를 OpenAI에 업로드합니다.**
-
-두 방식 모두 `summary`, `query`, `interval`, `compare`에서 프레임을 확인합니다. `metadata`로 길이·해상도·프레임률·음성 트랙 유무만 요청할 수 있습니다. [Hub 영상 스킬](skills/hub-video-understanding/SKILL.md)은 질문에 맞춰 분석 범위를 정하고, 허브 안에서 영상을 보는 모델에 세부 관찰 지침을 전달합니다. 소리가 시작되는 시각은 오차가 있어 정밀 동기화에 주의하세요. 작업마다 `idempotencyKey`를 지정하고 연결이 끊기면 `analysis_status`로 조회하세요. [분석 경로와 사용 예시](docs/media.md#codex-video-understanding)
+[Hub 영상 스킬](skills/hub-video-understanding/SKILL.md)은 질문에 맞춰 개요, 특정 장면, 시간 구간 또는 두 영상 비교를 요청합니다. 대사·음악·효과음이 중요하면 `audio:true`를 지정하세요. 소리의 시작·종료 시각은 추정치입니다. 작업마다 `idempotencyKey`를 지정하고 연결이 끊기면 `analysis_status`로 조회하세요. 이전 버전의 분석 기록도 같은 도구로 확인할 수 있습니다. [분석 예시와 결과 해석](docs/media.md#codex-video-understanding)
 
 이미지 생성은 `image_generate`의 `referenceImages`로 참고 이미지를 지정할 수 있습니다. 편집은 `image_edit`의 첫 번째 이미지를 원본으로 사용하고, Images API에서는 마스크를 적용할 수 있습니다. [Hub 이미지 스킬](skills/hub-imagegen/SKILL.md)은 용도별 프롬프트 작성, 투명 배경 검수, 수정과 결과 전달을 안내합니다. 계정 순서는 `route codex image`로 지정합니다. [MCP 연결 및 작업 복구](docs/media.md)
 

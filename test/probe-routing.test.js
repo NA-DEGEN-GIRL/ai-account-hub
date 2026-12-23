@@ -86,6 +86,24 @@ test("logout requires the provider's signed-out response, even when a failed sta
   assert.equal(await probe(hub, claude), "probe-error");
 });
 
+test("analysis skips a CLI profile using an API key or an unknown authentication method", async (t) => {
+  const hub = await fixture(t);
+  const reply = await mockProbes(t, hub);
+  const a = hub.add({ id: "outside-login", provider: "codex" });
+  for (const [label, reason] of [
+    ["Logged in using an API key", "api-login"],
+    ["Logged in using OPENAI_API_KEY", "api-login"],
+    ["Authenticated", "probe-error"],
+    ["", "probe-error"],
+  ]) {
+    await reply(a, "login status", 0, "", label);
+    await assert.rejects(
+      route(hub, { provider: "codex", purpose: "analysis", account: a.id }, () => assert.fail("submitted")),
+      new RegExp("outside-login=" + reason),
+    );
+  }
+});
+
 test("a missing video plugin skips analysis without marking ordinary chat unavailable", async (t) => {
   const hub = await fixture(t);
   const reply = await mockProbes(t, hub);

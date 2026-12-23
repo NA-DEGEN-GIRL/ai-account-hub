@@ -8,30 +8,29 @@ import { codexModel, codexNative } from "./codex.js";
 import { analysisInstructions, metadataAnswer } from "./analysis-instructions.js";
 import { videoEvidence } from "./analysis-evidence.js";
 export { videoEvidence };
-import { apiAnalysis } from "./analysis-api.js";
-import { analysisApiModel } from "./model-catalog.js";
+import { analysisModel } from "./model-catalog.js";
 import { requestKey, performJob, fingerprint, MediaError, replayJob } from "./jobs.js";
 
 export const analysisSchema = {
   model: z
-    .literal(analysisApiModel)
+    .literal(analysisModel)
     .optional()
     .describe("Codex model with verified Video Understanding support."),
   effort: z
     .enum(EFFORT_LEVELS.codex.filter((e) => e !== "minimal"))
     .optional()
-    .describe("Override the saved reasoning effort. API keys support low, medium, high, xhigh or max."),
+    .describe("Override the reasoning effort saved for Codex video analysis."),
   videoPath: z
     .string()
     .min(1)
     .describe(
-      "Absolute local MP4 or WebM path on the MCP host. The API uploads the complete clip to OpenAI, including in interval mode.",
+      "Absolute local MP4 or WebM path on the MCP host. The Codex plugin may upload the original file to OpenAI, even for metadata or an interval.",
     ),
   mode: z
     .enum(["summary", "query", "interval", "compare", "metadata"])
     .default("summary")
     .describe(
-      "Summary for an overview, query for a question, interval for [startSeconds,endSeconds), compare for two clips, metadata for technical properties only. Both routes may upload the original.",
+      "Summary for an overview, query for a question, interval for [startSeconds,endSeconds), compare for two clips, metadata for technical properties only.",
     ),
   question: z.string().trim().min(1).max(16000).optional(),
   comparePath: z.string().min(1).optional().describe("Second local video for compare mode."),
@@ -41,19 +40,17 @@ export const analysisSchema = {
     .boolean()
     .default(false)
     .describe(
-      "Sound, dialogue and music require a Codex login. API accounts are skipped before upload for audio:true. Check audioObserved before relying on sound.",
+      "Include sound, dialogue and music in the analysis. Check audioObserved before relying on sound.",
     ),
   retryFailed: z
     .boolean()
     .default(false)
     .describe(
-      "Explicitly retry a failed or interrupted analysis under the same key. An interrupted API call may already have been billed. Completed jobs are never repeated.",
+      "Explicitly retry a failed or interrupted analysis under the same key. Completed jobs are never repeated.",
     ),
   idempotencyKey: requestKey
     .optional()
-    .describe(
-      "Reuse the same key on retries to avoid duplicate API charges. Omitted keys start new analyses.",
-    ),
+    .describe("Reuse the same key to recover a prior result. Omitted keys start new analyses."),
   timeoutMs: z.number().int().min(1000).max(3600000).default(600000),
 };
 async function prepare(input) {
@@ -92,10 +89,7 @@ async function prepare(input) {
     model: requested,
     effort: options.effort,
   });
-  const model =
-    options.model ??
-    input.modelDefaults?.model ??
-    (current()?.account?.mode === "key" ? analysisApiModel : requested);
+  const model = options.model ?? input.modelDefaults?.model ?? requested;
   const effort = options.effort ?? input.modelDefaults?.effort;
   return { options, files, metadata, model, effort, hash };
 }
@@ -106,7 +100,7 @@ export async function analysisReplay(hub, input) {
 async function cliAnalysis({ options, files, model, effort }, nonce, signal, run) {
   const { mode, question, startSeconds, endSeconds, audio, timeoutMs } = options;
   const instructions = [
-    analysisInstructions(options, "login"),
+    analysisInstructions(options),
     JSON.stringify({ files, mode, question, startSeconds, endSeconds }),
   ].join("\n");
   const evidence = videoEvidence(files);
@@ -138,39 +132,23 @@ async function cliAnalysis({ options, files, model, effort }, nonce, signal, run
       : {}),
   };
 }
-export async function analyze(input, run, send) {
-  if (current()?.account?.provider !== "codex") throw Error("Only Codex can analyze video");
+export async function analyze(input, run) {
+  const account = current()?.account;
+  if (account?.provider !== "codex") throw Error("Only Codex can analyze video");
+  if (account.mode === "key") throw new NotSubmitted("Video analysis requires a Codex login");
   const prepared = await prepare(input);
   const { options, model, effort, metadata, hash } = prepared;
   const { mode, idempotencyKey, timeoutMs } = options;
-  // The hosted adapter can read sound, but repeated tests misplaced it on
-  // the source clock. Never weaken an audio request into a visual-only one.
-  if (options.audio && current().account.mode === "key")
-    throw Object.assign(new NotSubmitted("Audio analysis requires a Codex login"), {
-      safeCode: "VIDEO_API_AUDIO_REQUIRES_CODEX_LOGIN",
-    });
   return performJob(
     "analysis",
     idempotencyKey,
     hash,
     timeoutMs,
     async (nonce) => {
-      const result =
-        current().account.mode === "key"
-          ? await apiAnalysis(prepared, input.signal, send)
-          : await cliAnalysis(prepared, nonce, input.signal, run);
+      const result = await cliAnalysis(prepared, nonce, input.signal, run);
       const after = await prepare(input).catch(() => null);
-      if (JSON.stringify(metadata) !== JSON.stringify(after?.metadata)) {
-        if (current().account.mode !== "key") throw new MediaError("Video changed during analysis");
-        // The API read the uploaded snapshot. Keep its already-billed answer
-        // available by job ID even when the original was edited or removed.
-        result.warning = [
-          "Local video changed after upload. This answer describes the uploaded copy.",
-          result.warning,
-        ]
-          .filter(Boolean)
-          .join(" ");
-      }
+      if (JSON.stringify(metadata) !== JSON.stringify(after?.metadata))
+        throw new MediaError("Video changed during analysis");
       return {
         provider: "codex",
         model,

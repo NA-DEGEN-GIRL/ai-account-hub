@@ -84,7 +84,7 @@ test(
     const { page, hub, refreshes } = await dashboard(t);
     assert.deepEqual(refreshes, []);
     assert.equal(await page.locator("#model-analysis option").count(), 2);
-    assert.match(await page.textContent("#modelPanel"), /영상 분석.*API 키.*xhigh, max/);
+    assert.match(await page.textContent("#modelPanel"), /영상 분석은 Codex 로그인 계정으로만/);
     assert.equal(await page.locator("#effort-analysis option[value=minimal],#effort-imageApi").count(), 0);
     await page.selectOption("#model-chat", "gpt-6.3-astra");
     await page.selectOption("#effort-chat", "persistent");

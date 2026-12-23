@@ -7,6 +7,7 @@ import { analyze, videoEvidence } from "../src/hub/analysis.js";
 import { withAccount } from "../src/hub/context.js";
 import { Hub } from "../src/hub/store.js";
 import { lookupJob } from "../src/hub/jobs.js";
+import { NotSubmitted } from "../src/hub/accounts.js";
 
 function event(args, content = [], meta = {}, patch = {}) {
   return {
@@ -24,6 +25,37 @@ const frames = [
   { type: "image", data: "YQ==" },
 ];
 const files = [path.resolve("left.mp4"), path.resolve("right.webm")];
+test("direct analysis rejects key accounts before file access or job creation in every mode", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "analysis-login-"));
+  const h = new Hub(dir);
+  t.after(async () => {
+    h.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const a = h.add({ id: "test-key", provider: "codex", mode: "key", keyRef: "HUB_KEY_UNUSED" });
+  await withAccount(
+    h,
+    a,
+    async () => {
+      for (const options of [
+        { mode: "summary" },
+        { mode: "query", question: "What is visible?" },
+        { mode: "query", audio: true, question: "What is audible?" },
+        { mode: "interval", startSeconds: 0, endSeconds: 1 },
+        { mode: "compare", comparePath: files[1] },
+        { mode: "metadata" },
+      ]) {
+        await assert.rejects(
+          analyze({ videoPath: files[0], ...options }, () => assert.fail("CLI launched")),
+          (e) => e instanceof NotSubmitted && /requires a Codex login/.test(e.message),
+        );
+      }
+      assert.equal(h.db.prepare("SELECT count(*) AS total FROM job").get().total, 0);
+    },
+    { localOnly: true },
+  );
+});
+
 test("only genuine completed native media, tied to the requested file, counts as analysis evidence", () => {
   const e = videoEvidence(files);
   const add = (item) => e.observe(item, "item.completed");

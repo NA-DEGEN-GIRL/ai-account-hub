@@ -330,7 +330,7 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
       panel.append(
         node(
           "p",
-          "영상 분석은 로그인과 API 키가 GPT-6.3 Astra 설정을 공유합니다. 화면·메타데이터에 쓰는 API 키는 기본값 또는 low, medium, high, xhigh, max를 지원합니다. 소리는 로그인으로 분석합니다. 이미지 API 모델을 고정해도 계정 호출 순서는 유지됩니다.",
+          "영상 분석은 Codex 로그인 계정으로만 실행합니다. 이미지 API 모델을 고정해도 계정 호출 순서는 유지됩니다.",
           "tip note",
         ),
       );

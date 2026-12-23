@@ -112,14 +112,13 @@ if (executablePath) {
     assert.deepEqual(await order(), ["primary", "travel"]);
     await page.selectOption("#purpose", "analysis");
     assert.deepEqual(await order(), defaults);
-    assert.equal(await page.locator('#available .orderRow[data-id="api"]').count(), 1);
+    assert.equal(await page.locator('.orderRow[data-id="api"]').count(), 0);
     assert.match(await page.textContent("#billing"), /로그인 계정만/);
-    await page.locator('#available .orderRow[data-id="api"]').getByText("추가").click();
-    assert.match(await page.textContent("#billing"), /별도 요금.*전체 영상을 OpenAI에 업로드/);
-    await save([...defaults, "api"]);
+    await page.locator('#order .orderRow[data-id="backup"]').getByText("제외").click();
+    await save(["primary", "travel"]);
     assert.deepEqual(
       hub.candidates("codex", "analysis").map((a) => a.id),
-      [...defaults, "api"],
+      ["primary", "travel"],
     );
     await page.click("#resetOrder");
     await save([]);
@@ -170,6 +169,44 @@ if (executablePath) {
       hub.candidates("codex", "chat").map((a) => a.id),
       defaults,
     );
+    assert.deepEqual(errors, []);
+  });
+
+  test("an API key alone can serve chat and images but never appears in video analysis", async (t) => {
+    const { page, hub, errors, url } = await dashboard(t);
+    hub.add({ id: "api", provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST" });
+    await page.goto(url);
+    await page.click("[data-tab=routes]");
+    for (const purpose of ["chat", "image"]) {
+      await page.selectOption("#purpose", purpose);
+      assert.equal(await page.locator('#order .orderRow[data-id="api"]').count(), 1);
+      assert.match(await page.textContent("#billing"), /별도 요금/);
+    }
+    await page.selectOption("#purpose", "analysis");
+    assert.equal(await page.locator(".orderRow").count(), 0);
+    assert.match(await page.textContent("#billing"), /Codex 로그인 계정만/);
+    assert.equal(await page.locator("#billing.paid").count(), 0);
+    assert.equal(await page.isDisabled("#save"), true);
+    assert.deepEqual(errors, []);
+  });
+
+  test("a previous key-only analysis route stays excluded until the user selects a login", async (t) => {
+    const { page, hub, dir, errors, url } = await dashboard(t);
+    hub.add({ id: "api", provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST" });
+    hub.add({ id: "personal", provider: "codex", mode: "profile" });
+    hub.db.prepare("INSERT INTO route VALUES(?,?,?)").run("codex", "analysis", JSON.stringify(["api"]));
+    new Hub(dir).close(); // Reopen the old database to apply the upgrade.
+    await page.route("**/api/identity", (route) => route.fulfill({ json: { identity: null } }));
+    await page.goto(url);
+    await page.click("[data-tab=routes]");
+    await page.selectOption("#purpose", "analysis");
+    assert.equal(await page.textContent("#orderMode"), "모두 제외");
+    assert.equal(await page.locator("#order .orderRow").count(), 0);
+    assert.equal(await page.locator('.orderRow[data-id="api"]').count(), 0);
+    await page.locator('#available .orderRow[data-id="personal"]').getByText("추가").click();
+    await page.click("#save");
+    await page.getByText("호출 순서를 저장했습니다.").waitFor();
+    assert.deepEqual(hub.routes(), [{ provider: "codex", purpose: "analysis", order: ["personal"] }]);
     assert.deepEqual(errors, []);
   });
 

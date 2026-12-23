@@ -83,6 +83,7 @@ export function privateDir(dir) {
 export function supports(a, purpose) {
   switch (purpose) {
     case "analysis":
+      return a.provider === "codex" && ["profile", "system"].includes(a.mode);
     case "image":
       return a.provider === "codex";
     case "video":
@@ -98,14 +99,12 @@ export function supports(a, purpose) {
 
 // Disabling a login must not silently switch traffic to paid API calls.
 // A disabled key, however, should not block remaining login profiles.
-function defaultGroup(compatible, purpose) {
+function defaultGroup(compatible) {
   let login = Infinity,
     api = Infinity;
   for (const a of compatible) {
     if (a.mode !== "key") login = Math.min(login, a.priority);
-    // Existing video users must opt into uploading to the paid API through
-    // a manual analysis route or an explicit call ID, even on key-only hosts.
-    else if (a.enabled && purpose !== "analysis") api = Math.min(api, a.priority);
+    else if (a.enabled) api = Math.min(api, a.priority);
   }
   if (api < login) return "api";
   return login < Infinity ? "login" : null;
@@ -286,7 +285,7 @@ export class Hub {
   }
   defaultBilling(provider, accounts = this.list()) {
     const own = accounts.filter((a) => a.provider === provider);
-    const groupFor = (purpose) => defaultGroup(own.filter((a) => supports(a, purpose)), purpose);
+    const groupFor = (purpose) => defaultGroup(own.filter((a) => supports(a, purpose)));
     return Object.fromEntries(
       purposes
         .filter((purpose) => supports({ provider, mode: "profile" }, purpose))
@@ -297,18 +296,22 @@ export class Hub {
     const route = this.db
       .prepare("SELECT ids FROM route WHERE provider=? AND purpose=?")
       .get(provider, purpose);
-    if (!account && route?.ids === "[]")
+    if (!account && route?.ids === "[]") {
+      if (purpose === "analysis")
+        throw Error("All analysis accounts excluded. Add a Codex login to the order or reset it to automatic.");
       throw Error("All accounts excluded from automatic routing for " + provider + "/" + purpose);
+    }
     const selected = account
       ? [this.get(account)]
       : route
         ? JSON.parse(route.ids).map((id) => this.get(id))
         : this.list();
     const compatible = selected.filter((a) => a.provider === provider && supports(a, purpose));
+    if (purpose === "analysis" && !compatible.length) throw Error("Video analysis requires a Codex login");
     let ready = compatible.filter((a) => a.enabled);
     // Mixed API/subscription billing is opt-in via an explicit purpose route.
     if (!account && !route && ready.length) {
-      const useApi = defaultGroup(compatible, purpose) === "api";
+      const useApi = defaultGroup(compatible) === "api";
       ready = ready.filter((a) => (a.mode === "key") === useApi);
       if (!ready.length)
         throw Error("No enabled login account. Select an explicit route to allow API billing.");
@@ -411,6 +414,15 @@ CREATE TABLE IF NOT EXISTS pin(provider TEXT,session TEXT,accountId TEXT REFEREN
 CREATE TABLE IF NOT EXISTS lease(name TEXT PRIMARY KEY,owner TEXT NOT NULL,pid INTEGER NOT NULL,expires INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS cooldown(accountId TEXT PRIMARY KEY REFERENCES account(id),untilTime INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS route(provider TEXT,purpose TEXT,ids TEXT NOT NULL,PRIMARY KEY(provider,purpose)) STRICT;
+-- Older versions allowed keys on explicit analysis routes. Keep login order
+-- and retain a key-only route as [] so it cannot activate an unrelated login.
+UPDATE route SET ids = (
+  SELECT json_group_array(entry.value ORDER BY entry.key)
+  FROM json_each(route.ids) AS entry JOIN account AS a ON a.id=entry.value
+  WHERE a.provider='codex' AND a.mode IN ('profile','system')
+) WHERE provider='codex' AND purpose='analysis' AND EXISTS (
+  SELECT 1 FROM json_each(route.ids) AS entry JOIN account AS a ON a.id=entry.value WHERE a.mode='key'
+);
 CREATE TABLE IF NOT EXISTS model_defaults(provider TEXT PRIMARY KEY, revision INTEGER NOT NULL, settings TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS model_catalog(provider TEXT PRIMARY KEY, catalog TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS activity(sequence INTEGER PRIMARY KEY,accountId TEXT REFERENCES account(id),

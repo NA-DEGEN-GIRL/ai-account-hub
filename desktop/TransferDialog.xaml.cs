@@ -224,7 +224,7 @@ public partial class TransferDialog : Window
         }, System.Windows.Threading.DispatcherPriority.DataBind);
     }
 
-    private const string PaidWarning = "켜진 API 키를 호출하면 요금이 발생할 수 있습니다. 영상 분석 순서에 API 키를 지정하면 분석 시 원본 영상이 API로 전송될 수 있습니다.";
+    private const string PaidWarning = "켜진 API 키를 호출하면 요금이 발생할 수 있습니다.";
     private const string OrderWarning = "자동 순서를 포함해 받는 쪽의 호출 순서를 교체합니다.";
     private const string ModelsWarning = "기본값은 원본에 저장된 용도만 덮어씁니다.";
 

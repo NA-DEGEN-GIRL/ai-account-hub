@@ -9,7 +9,7 @@ import { childEnv, findExecutable, killProcessTree, resolveSpawn, runCommand } f
 import { PROVIDERS } from "../providers.js";
 import { current, withAccount, localAuthStatus } from "./context.js";
 import path from "node:path";
-import { privateDir, providers } from "./store.js";
+import { privateDir, providers, supports } from "./store.js";
 
 const statusArgs = {
   codex: ["login", "status"],
@@ -38,11 +38,12 @@ export function probe(hub, a, purpose = "chat", signal) {
   );
 }
 export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = false) {
+  if (purpose === "analysis" && !supports(a, purpose)) return "login-required";
   let status;
   try {
     status = await withAccount(hub, a, async () => {
       const exe = PROVIDERS[a.provider].executable;
-      if (a.mode === "key" && ["image", "analysis"].includes(purpose)) return "key-present";
+      if (a.mode === "key" && purpose === "image") return "key-present";
       if (!findExecutable(exe)) return "cli-missing";
       if (a.mode === "key") return "key-present";
       const args = statusArgs[a.provider];
@@ -98,8 +99,13 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimi
           return "login-required";
         return "probe-error";
       }
-      if (a.provider === "codex" && /api key/i.test(run.stdout + run.stderr)) return "api-login";
       if (a.provider === "codex") {
+        const auth = stripVTControlCharacters(run.stdout + "\n" + run.stderr);
+        if (/api[ _-]?key/i.test(auth)) return "api-login";
+        // A profile can have been signed in again outside the Hub. Require a
+        // positive ChatGPT status before starting any video plugin operation.
+        if (purpose === "analysis" && !/^\s*Logged in (?:using|with) ChatGPT\b/im.test(auth))
+          return "probe-error";
         if (checkLimits) await probeRoutingLimits(hub, a, signal);
         if (exhausted(hub.limits(a.id))) return "quota-exhausted";
       }
@@ -187,7 +193,6 @@ async function waitForMedia(hub, waiting, deadline, signal) {
 
 export async function route(hub, { provider, purpose = "chat", account, signal, check = probe }, execute) {
   const reasons = [];
-  let cleanupWarning;
   const candidates = hub.candidates(provider, purpose, account);
   const pending = [...candidates],
     waiting = [];
@@ -262,12 +267,7 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
         }
         if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
         const reason =
-          purpose === "analysis" && /^VIDEO_API_[A-Z_]{1,40}$/.test(e.safeCode)
-            ? e.safeCode
-            : e.message === "Request requires an OpenAI Images API key"
-              ? "api-key-required"
-              : "rejected";
-        if (purpose === "analysis" && e.cleanupWarning) cleanupWarning = e.cleanupWarning;
+          e.message === "Request requires an OpenAI Images API key" ? "api-key-required" : "rejected";
         reasons.push(hub.callId(a.id) + "=" + reason);
         continue;
       }
@@ -281,8 +281,6 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
       } catch {
         console.error("Activity log unavailable after execution");
       }
-      if (cleanupWarning)
-        return { ...result, warning: [result.warning, cleanupWarning].filter(Boolean).join(" ") };
       return result;
     } finally {
       releaseUse?.();
@@ -290,6 +288,5 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
     }
   }
   reasons.push(...waiting.map((a) => hub.callId(a.id) + "=busy"));
-  const message = "No available " + provider + " account (" + reasons.join(", ") + ")";
-  throw Error(cleanupWarning ? message + " " + cleanupWarning : message);
+  throw Error("No available " + provider + " account (" + reasons.join(", ") + ")");
 }

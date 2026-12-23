@@ -52,7 +52,7 @@ async function setup(t, provider = "codex", login = false) {
       path.join(bin, file),
       [
         "#!/usr/bin/env node",
-        'if (process.argv.includes("login")) process.exit(0);',
+        'if (process.argv.includes("login")) { console.error("Logged in using ChatGPT"); process.exit(0); }',
         'if (process.argv.includes("plugin")) console.log(JSON.stringify([{name:"video-tool"}]));',
         "else process.exit(1);",
       ].join("\n"),

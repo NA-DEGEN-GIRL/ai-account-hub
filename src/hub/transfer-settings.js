@@ -53,9 +53,7 @@ function copyRoute(hub, provider, { purpose, order, mode }, ids, accounts) {
     if (!mapped.length) return false;
     // Automatic selection depends on local priorities, ID tie-breaks and billing.
     // Preserve it only if it produces this order without a possible paid fallback.
-    const eligible = accounts.filter(
-      (a) => supports(a, purpose) && (purpose !== "analysis" || a.mode !== "key"),
-    );
+    const eligible = accounts.filter((a) => supports(a, purpose));
     const current = eligible.filter((a) => a.enabled).map((a) => a.id);
     if (!eligible.some((a) => a.mode === "key") && isDeepStrictEqual(current, mapped)) {
       hub.setRoute({ provider, purpose, order: [] });

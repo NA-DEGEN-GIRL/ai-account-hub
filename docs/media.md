@@ -23,22 +23,13 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 
 ## Codex Video Understanding
 
-**소리·음악·대사는 Codex 로그인으로만 분석합니다.** `audio:true`이면 호출 순서의 API 키를 업로드 전에 건너뜁니다. 특정 키에 고정했거나 로그인 계정이 없으면 `VIDEO_API_AUDIO_REQUIRES_CODEX_LOGIN`을 확인하세요. 소리를 빼고 자동 재제출하지 않습니다. 화면·메타데이터에는 API 키를 선택할 수 있습니다. API 자체는 소리를 지원하지만 짧은 시험 영상에서 위치 오차가 반복돼 허브의 신규 분석에 이 제한을 적용했습니다. 이전 API 작업은 계속 조회할 수 있습니다.
+**모든 `video_understand` 요청에는 ChatGPT로 로그인한 [Codex CLI](https://developers.openai.com/codex/cli/)와 Video Understanding 플러그인이 필요합니다.** 화면이나 메타데이터만 요청해도 같은 조건이 적용됩니다. 구간을 지정하거나 소리를 꺼도 플러그인이 원본 전체를 OpenAI에 전송할 수 있습니다. 오프라인 처리가 필요하면 로컬 도구를 사용하세요.
 
-`video_understand`는 선택한 계정에 따라 다음 두 방식으로 영상을 분석합니다. MCP 클라이언트는 두 방식에서 동일한 요청 형식을 사용하고 응답의 `source`로 실제 분석 경로를 확인할 수 있습니다.
+플러그인이 없다면 해당 컴퓨터에서 `node bin/ai-account-hub.js enable-video codex-local`을 실행합니다. `codex-local`은 사용할 로그인 계정의 호출 ID로 바꾸세요. 마켓플레이스나 조직 정책에 따라 설치가 제한될 수 있습니다. 허브는 Codex app-server의 `plugin/installed`로 설치·활성화 상태를 확인하고, 구형 CLI에서는 로컬 스킬 캐시와 `codex plugin list --json`도 사용합니다.
 
-| 계정 | 분석 방법 | 응답의 `source` |
-| --- | --- | --- |
-| Codex 로그인 | [Codex CLI](https://developers.openai.com/codex/cli/)의 `codex exec --json`과 Video Understanding 플러그인 | `codex_apps.video_understanding.video_view` |
-| OpenAI API 키 | [Responses API의 서버 실행 방식](https://developers.openai.com/api/docs/guides/tools-video-understanding)과 `gpt-6.3-astra` | `openai.responses.video_read` |
+**호출 순서 → Codex → 영상 분석**에서 로그인 계정을 정합니다. 플러그인이 없거나 꺼져 있으면 다음 로그인 후보를 확인합니다. `account`에 호출 ID를 지정하면 해당 계정만 사용합니다. [계정 선택과 이전 설정](operations.md#영상-분석-계정-선택)
 
-기본 순서에서는 로그인 계정만 사용합니다. 로그인 계정이 없어도 API로 자동 전환하지 않습니다. 한 번만 API를 쓰려면 요청에 `"account":"api-01"`처럼 **활성화된 키 계정의 호출 ID**를 지정하세요. API 키 원문을 입력하지 마세요. 계속 쓰려면 **호출 순서 → Codex → 영상 분석**에서 키 계정을 명시적으로 추가하고 저장합니다. [순서 지정 예시](operations.md#영상-분석-계정-선택)
-
-**API 분석은 유료이며 파일당 최대 512 MiB입니다.** 허브는 OpenAI Files API에 원본 전체를 업로드합니다. `interval`이나 `audio:false`는 분석 지시로, 업로드 전에 영상을 자르거나 오디오 트랙을 제거하지 않습니다. `compare`는 두 파일 모두 전송합니다. 허브는 업로드할 때 2시간 후 만료를 요청하고 Responses API에 `store:false`를 설정합니다. 성공 여부와 관계없이 업로드한 파일의 삭제를 시도하며 삭제를 확인하지 못하면 경고를 남깁니다.
-
-**모델 · CLI → Codex → 영상 분석**에서 두 방식이 공유하는 기본 모델과 추론 강도를 지정합니다. 단건 호출의 `model`과 `effort`가 우선합니다. 예를 들어 `"model":"gpt-6.3-astra","effort":"high"`를 쓸 수 있습니다.
-
-로그인 방식은 ChatGPT로 로그인한 Codex 프로필과 플러그인이 필요합니다. 플러그인이 없다면 해당 컴퓨터에서 `node bin/ai-account-hub.js enable-video codex-local`을 실행합니다. 마켓플레이스나 조직 정책에 따라 설치가 제한될 수 있습니다. 허브는 Codex app-server의 `plugin/installed`로 설치·활성화 상태를 확인하고, 구형 CLI에서는 로컬 스킬 캐시와 `codex plugin list --json`도 사용합니다. 플러그인이 없거나 꺼진 경우 다음 후보를 확인합니다. API 방식은 Codex 플러그인이 필요 없습니다.
+**모델 · CLI → Codex → 영상 분석**에서 기본 모델과 추론 강도를 지정합니다. 단건 호출의 `model`과 `effort`가 우선합니다. 예를 들어 `"model":"gpt-6.3-astra","effort":"high"`를 쓸 수 있습니다.
 
 | mode | 입력 | 용도 |
 | --- | --- | --- |
@@ -64,15 +55,13 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 
 영상 스킬은 사용자가 묻는 시점과 내용을 정리해 한 번의 요청으로 보냅니다. 허브는 영상을 직접 볼 수 있는 모델에 전체 흐름 파악, 움직임의 세부 구간, 작은 글자 확대, 음향 확인 절차를 지시합니다. 실제 샘플링은 모델이 결정합니다. 호출한 클라이언트에는 답변과 관찰 기록이 돌아오며 원본 프레임, 오디오, 다음 페이지 커서가 전달되지는 않습니다. ChatGPT의 `sediment://` 참조도 직접 사용할 수 없습니다.
 
-`answer`가 모델의 답변입니다. `clips`에는 파일별로 관찰한 프레임 수, 페이지 수, 방문 시각과 오디오 확인 여부가 들어갑니다. 로그인 방식은 도구가 반환한 이미지가 요청한 파일의 호출 기록에 연결되는지 확인하고, API 방식은 업로드한 파일의 `video_read` 호출과 반환된 프레임 시각을 대조합니다. 구간 분석은 지정한 범위 안의 프레임이 확인되어야 하고, 비교는 양쪽 파일에 모두 프레임이 있어야 합니다. `timestamps`는 앞쪽 최대 40개를 보여 줍니다. `audio:true`를 요청해도 `audioObserved:false`이면 소리를 확인할 수 없습니다. 오디오를 읽은 경우에도 모델이 답한 소리의 시작·종료 시각은 추정치입니다.
+`answer`는 분석 답변이며 `clips`는 파일별 관찰 기록입니다. 허브는 `codex exec --json`의 호출 기록으로 각 파일에 대해 실제로 확인한 내용을 검증합니다.
 
-`metadata`는 예외로 프레임 없이 검증된 메타데이터만 사용합니다. 로그인에서는 `source`가 `codex_apps.video_understanding.get_metadata`입니다. API도 전체 파일을 업로드하고 비용이 들 수 있습니다. `hasAudio`는 트랙 유무이고 `audioObserved`는 분석 도구에 실제 소리가 전달된 구간이 있는지를 나타냅니다. `timestampsTruncated`가 참이면 전체 관찰 시각 중 처음 40개만 표시됩니다.
+- 화면을 분석한 경우 `source`는 `codex_apps.video_understanding.video_view`입니다. 구간 분석은 지정한 범위 안의 프레임이 필요하고 비교는 두 파일 모두 프레임이 필요합니다. `clips`에서 프레임 수와 페이지 수, 관찰한 시각을 확인하세요. `timestampsTruncated:true`이면 `timestamps`에 처음 40개만 표시됩니다. 드문드문 살핀 영상에서는 짧은 사건을 놓칠 수 있습니다.
+- `metadata`는 `codex_apps.video_understanding.get_metadata`가 반환한 속성만 사용합니다. `hasAudio`는 오디오 트랙 유무를 나타냅니다. 트랙이 있어도 녹음에 실제로 소리가 있는지는 이 모드에서 판단할 수 없습니다.
+- 대사·음악·효과음을 확인하려면 `audio:true`를 지정하세요. `audioObserved:false`이면 오디오를 확인하지 못한 상태입니다. `requestedAudioRanges`는 오디오가 반환된 요청의 시간 범위입니다. 구간 전체를 들었는지, 소리가 언제 시작됐는지까지 보증하지 않습니다. 40개를 초과하면 `requestedAudioRangesTruncated`를 표시합니다. 정확한 동기화가 필요하면 원본 파형을 대조하세요.
 
-API 결과의 `audioStartSeconds`는 도구가 읽은 오디오 구간의 시작 시각입니다. 실제 발화나 효과음이 시작된 시각과 다를 수 있습니다. 영상 길이를 확인하지 못하면 전체 구간을 살펴봤는지 검증할 수 없다는 경고도 표시합니다. 로그인 결과의 `requestedAudioRanges`는 소리를 반환한 요청의 범위입니다. 실제로 해당 구간 전체를 들었다는 뜻은 아닙니다. 40개를 초과하면 `requestedAudioRangesTruncated`를 표시합니다. 정확한 시작점과 종료점은 원본 파형을 대조하세요. API가 전체 영상에서 소리 위치를 잘못 추정한 사례는 [검증 기록](verification.md)에 있습니다.
-
-분석마다 `idempotencyKey`를 지정하세요. 생략하면 같은 입력으로도 새 분석이 시작됩니다. 연결이 끊기면 같은 허브에서 `analysis_status`에 `{"idempotencyKey":"demo-transition-01"}`을 보내세요. API 접수 여부가 불분명한 경우 허브는 다른 계정으로 자동 재제출하지 않습니다. [재조회와 중복 방지](#재조회와-중복-방지)
-
-허브는 업로드 직후 원본이 바뀐 것을 감지하면 API 분석 요청을 보내지 않습니다. 요청을 보낸 뒤 원본이 바뀌었다면 이미 완료된 답변을 저장하고 업로드한 사본을 기준으로 분석했다는 경고를 남깁니다. 이 경우 `analysis_status`로 기존 답변을 읽을 수 있습니다.
+분석마다 `idempotencyKey`를 지정하세요. 생략하면 같은 입력으로도 새 분석이 시작됩니다. 연결이 끊기면 같은 허브에서 `analysis_status`에 `{"idempotencyKey":"demo-transition-01"}`을 보내세요. 이전 버전에서 API 키로 실행한 분석 결과도 원래 작업의 키 또는 `nonce`로 조회할 수 있습니다. [재조회와 중복 방지](#재조회와-중복-방지)
 
 ## 이미지 생성과 편집
 

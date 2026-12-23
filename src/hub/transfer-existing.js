@@ -85,9 +85,8 @@ function identities(rows) {
 
 function automatic(hub, name, purpose, accounts) {
   // With only disabled keys, preserve their relative order for the usual
-  // key-only purposes. Automatic analysis must remain login-only.
-  const group = hub.defaultBilling(name, accounts)[purpose] ?? (purpose === "analysis" ? null : "api");
-  if (!group) return [];
+  // purposes that support keys.
+  const group = hub.defaultBilling(name, accounts)[purpose] ?? "api";
   // Compare the order within the chosen billing group. Availability is a
   // local switch, not an implicit exclusion from the destination's order.
   return accounts

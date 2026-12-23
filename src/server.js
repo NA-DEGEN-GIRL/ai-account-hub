@@ -622,7 +622,7 @@ export function createServer(hub, { http = false } = {}) {
       {
         title: "Analyze a local video with GPT-6.3 Astra",
         description:
-          "Inspect MP4/WebM metadata, summarize events, answer questions, study a time interval or compare two clips. Codex logins use video_view. For speech, music or sound timing set audio:true, which requires a Codex login. Only a pinned API key account or a manually configured analysis route can use paid OpenAI Responses video_read, which uploads entire clips to OpenAI for visual or metadata requests. Both paths require verified tool evidence. Set idempotencyKey to avoid duplicate charges on retry.",
+          "Requires a Codex login and the Video Understanding plugin. Inspect MP4/WebM metadata with get_metadata or use video_view to summarize events, answer questions, study a time interval or compare two clips. Set audio:true for speech, music or sound timing. The plugin may upload original files to OpenAI. Reuse idempotencyKey to recover a saved result.",
         inputSchema: analysisSchema,
       },
       (args, extra) => analyze({ ...args, signal: extra.signal }),

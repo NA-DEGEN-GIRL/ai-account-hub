@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { EFFORT_LEVELS, agyEffortSuffix, resolveModel, resolveEffort } from "../providers.js";
 import { providers, purposes, supports } from "./store.js";
-import { analysisApiModel, imageModelPattern, imageModels, modelEfforts } from "./model-catalog.js";
+import { analysisModel, imageModelPattern, imageModels, modelEfforts } from "./model-catalog.js";
 import { codexModel } from "./codex.js";
 
 const choice = z
@@ -42,7 +42,7 @@ function validate(hub, provider, defaults) {
       if (effort || !imageModelPattern.test(model || ""))
         throw new SettingsError("Images API에서는 버전이 지정된 GPT Image 모델만 선택하세요.");
     } else {
-      if (purpose === "analysis" && model && model !== analysisApiModel)
+      if (purpose === "analysis" && model && model !== analysisModel)
         throw new SettingsError("영상 분석에서 확인된 모델은 GPT-6.3 Astra입니다.");
       if (model) {
         try {

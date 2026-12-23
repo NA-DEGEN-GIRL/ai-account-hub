@@ -105,22 +105,16 @@ export async function performJob(kind, key, hash, timeoutMs, execute, options = 
   try {
     result = await execute(nonce);
   } catch (e) {
-    const cleanup =
-      (e instanceof MediaError || e instanceof NotSubmitted) && e.cleanupWarning
-        ? { warning: e.cleanupWarning }
-        : {};
     if (e instanceof NotSubmitted) {
       finish("rejected", {
         error: "Provider did not accept the request",
         ...(e.safeCode ? { code: e.safeCode } : {}),
-        ...cleanup,
       });
       throw e;
     }
-    const failed = (kind === "analysis" && !e?.submissionUncertain) || e instanceof ProviderRefusal;
+    const failed = kind === "analysis" || e instanceof ProviderRefusal;
     return finish(failed ? "failed" : "unknown", {
       error: e instanceof MediaError ? e.message : "Execution interrupted. Inspect the job before retrying.",
-      ...cleanup,
     });
   }
   try {

@@ -25,6 +25,7 @@ for (const provider of providers)
     const accounts = ["a", "b"].map((id) => h.add({ provider, id }));
     const vars = {
       OPENAI_API_KEY: "poison",
+      CODEX_API_KEY: "poison",
       CLAUDECODE: "poison",
       XAI_API_KEY: "poison",
       MUSE_AUTH_PATH: "poison",
@@ -68,10 +69,10 @@ test("routes survive reopening, override defaults, enforce pins, avoid automatic
   } finally {
     h2.close();
   }
-  h.setRoute({ provider: "codex", purpose: "analysis", order: ["api"] });
+  assert.throws(() => h.setRoute({ provider: "codex", purpose: "analysis", order: ["api"] }), /Incompatible/);
   assert.deepEqual(
     h.candidates("codex", "analysis").map((a) => a.id),
-    ["api"],
+    ["one", "two"],
   );
   assert.throws(() => h.setRoute({ provider: "muse", purpose: "video", order: ["two"] }));
   assert.throws(() => h.setRoute({ provider: "codex", purpose: "image", order: ["two", "two"] }));

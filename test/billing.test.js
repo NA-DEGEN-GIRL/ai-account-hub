@@ -53,6 +53,11 @@ for (const [provider, tasks] of Object.entries(purposes)) {
     if (provider === "codex") {
       assert.deepEqual(ids("analysis"), ["local", "profile"]);
       assert.equal(hub.snapshot().defaultBilling.codex.analysis, "login");
+      assert.throws(() => ids("analysis", "api"), /requires a Codex login/);
+      assert.throws(
+        () => hub.setRoute({ provider, purpose: "analysis", order: ["local", "api"] }),
+        /Incompatible/,
+      );
     }
     hub.update("api", { enabled: false });
     assert.deepEqual(ids("chat"), ["local", "profile"]);

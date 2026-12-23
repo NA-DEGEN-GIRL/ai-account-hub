@@ -22,14 +22,13 @@ export const imageModelPattern =
 const lowToHigh = ["low", "medium", "high"];
 const toXHigh = [...lowToHigh, "xhigh"];
 const toMax = [...toXHigh, "max"];
-export const analysisApiModel = "gpt-6.3-astra";
-export const analysisApiEfforts = Object.freeze(toMax);
+export const analysisModel = "gpt-6.3-astra";
 const toUltra = [...toMax, "ultra"];
 const levels = ["none", "minimal", ...toUltra, "persistent"];
 const variants = (name, efforts) => efforts.map((effort) => ({ id: name + "-" + effort, efforts: [effort] }));
 const builtins = {
   codex: [
-    { id: analysisApiModel, efforts: [...toUltra, "persistent"] },
+    { id: analysisModel, efforts: [...toUltra, "persistent"] },
     ...[
       "gpt-6.2-sol",
       "gpt-6.2-astra",

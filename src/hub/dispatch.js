@@ -95,7 +95,11 @@ export function managedSchema(name, spec) {
       ...spec.inputSchema,
       account: accountId
         .optional()
-        .describe("Pin a call ID from hub_accounts. Omit it to use the configured route."),
+        .describe(
+          name === "video_understand"
+            ? "Pin a Codex login call ID from hub_accounts. Omit it to use the configured login order."
+            : "Pin a call ID from hub_accounts. Omit it to use the configured route.",
+        ),
     },
   };
 }
@@ -116,8 +120,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     if (name === "llm_requests") return { ...result, requests: result.requests.map(callIdView(hub).record) };
     return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
   });
-  // Analysis can reach either the cancellable CLI or the paid Responses API.
-  // Track it until the route finishes so stdio shutdown can drain API results.
+  // Let cancelled analysis jobs finish recording their status before closing SQLite.
   if (!http && !paid && name !== "video_understand") return request;
   hub.activeRequests.add(request);
   try {
@@ -135,10 +138,10 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     [input.videoPath, input.comparePath].some((file) => file && !path.isAbsolute(file))
   )
     throw Error("Provide an absolute video path on the MCP host");
-  const call = (billable = paid) =>
+  const call = () =>
     handler(
       args,
-      billable
+      paid
         ? {
             ...extra,
             signal: undefined,
@@ -187,7 +190,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     return route(hub, { provider, purpose, account, signal }, async (a) => {
       if (session) pin(hub, provider, session, a.id);
       try {
-        const body = await call(paid || (purpose === "analysis" && a.mode === "key"));
+        const body = await call();
         return { ...body, accountId: body.accountId ?? a.id };
       } catch (e) {
         if (session && !args.sent && (await hasSession(args).catch(() => true)) === false)
