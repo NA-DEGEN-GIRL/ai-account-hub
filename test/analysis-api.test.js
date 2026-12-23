@@ -67,7 +67,12 @@ function completed(items = read(), text = "A blue cup.") {
   return Response.json({
     status: "completed",
     output: [{ ...answer("private commentary"), phase: "commentary" }, ...items, answer(text)],
-    usage: { input_tokens: 100, output_tokens: 13, total_tokens: 113, details: "sensitive" },
+    usage: {
+      input_tokens: 100,
+      output_tokens: 13,
+      total_tokens: 113,
+      details: "sensitive",
+    },
   });
 }
 function mock(respond, overrides = {}) {
@@ -88,6 +93,146 @@ function mock(respond, overrides = {}) {
   return { send, calls };
 }
 
+function metadataRead() {
+  const common = {
+    call_id: "metadata-call",
+    status: "completed",
+    execution: "server",
+  };
+  return [
+    { ...common, type: "video_metadata_call", file_id: "file-1" },
+    {
+      ...common,
+      type: "video_metadata_call_output",
+      output: {
+        duration_seconds: 15.75,
+        width: 1920,
+        height: 1080,
+        source_fps: 29.97,
+        has_audio: true,
+        source_ref: "private-reference",
+        description: "untrusted caption",
+      },
+    },
+  ];
+}
+
+test("hosted metadata uses only the matched tool fields and stops before sampling", async (t) => {
+  const { run } = await fixture(t, { mode: "metadata" });
+  const { send, calls } = mock(() => completed(metadataRead(), "Invented 900 seconds and a loud doorbell."));
+  const report = await run(send);
+  const body = JSON.parse(calls[1].body);
+  assert.equal(JSON.parse(body.input[0].content.at(-1).text).mode, "metadata");
+  assert.equal(body.tool_choice, "required");
+  assert.match(body.instructions, /Stop after metadata/i);
+  assert.match(body.instructions, /Do not sample frames or audio/i);
+  assert.doesNotMatch(body.instructions, /Inspect real frames|raise fps|Request both frames/i);
+  assert.deepEqual(report.clips, [
+    {
+      clip: 1,
+      durationSeconds: 15.75,
+      width: 1920,
+      height: 1080,
+      sourceFps: 29.97,
+      hasAudio: true,
+      frames: 0,
+      pages: 0,
+      audioObserved: false,
+      timestamps: [],
+      firstObserved: null,
+      lastObserved: null,
+    },
+  ]);
+  assert.match(report.answer, /15\.75.*1920.*1080.*29\.97/);
+  assert.doesNotMatch(JSON.stringify(report), /private-reference|untrusted caption|Invented|doorbell|file-1/);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["POST", "POST", "DELETE"],
+  );
+
+  const [call, result] = metadataRead();
+  const partial = {
+    duration_seconds: 3,
+    width: 0,
+    height: 1.1,
+    source_fps: "24",
+    has_audio: "true",
+  };
+  const unknown = await run(mock(() => completed([call, { ...result, output: partial }])).send);
+  const [clip] = unknown.clips;
+  assert.deepEqual([clip.width, clip.height, clip.sourceFps, clip.hasAudio], [null, null, null, null]);
+  assert.doesNotMatch(unknown.answer, /24|No audio track|Audio track present/i);
+});
+
+test("metadata refuses invented, invalid, failed and foreign evidence or a media read, then deletes uploads", async (t) => {
+  const { run } = await fixture(t, { mode: "metadata" });
+  const [call, result] = metadataRead();
+  for (const items of [
+    [],
+    [call],
+    [result],
+    [call, { ...result, output: { duration_seconds: 0 } }],
+    [call, { ...result, output: { duration_seconds: "15" } }],
+    [{ ...call, status: "failed" }, result],
+    [call, { ...result, status: "incomplete" }],
+    [{ ...call, file_id: "file-elsewhere" }, result],
+    [call, { ...result, file_id: "file-elsewhere" }],
+    [call, { ...result, call_id: "wrong-call" }],
+    [call, { ...result, execution: "client" }],
+    [call, result, ...read()],
+  ]) {
+    const { send, calls } = mock(() => completed(items, JSON.stringify(result)));
+    await assert.rejects(
+      run(send),
+      (e) => e instanceof MediaError && /metadata|mismatched|Unmatched/.test(e.message),
+    );
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ["POST", "POST", "DELETE"],
+    );
+  }
+});
+
+test("uploads that exhaust the inference budget are deleted before a paid request", async (t) => {
+  const { run } = await fixture(t);
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  const { send, calls } = mock(() => completed(), {
+    upload: () => {
+      elapsed = 59000;
+      return upload("file-1");
+    },
+  });
+  await assert.rejects(run(send), /Insufficient time after upload/);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["POST", "DELETE"],
+  );
+  assert.ok(!calls.some((c) => c.url.endsWith("/responses")));
+});
+
+test("a large gap including the end of the requested range warns even with multiple samples", async (t) => {
+  const { run } = await fixture(t, {
+    mode: "interval",
+    startSeconds: 30,
+    endSeconds: 3630,
+  });
+  for (const times of [
+    [30, 1830],
+    [30, 36, 3600],
+    [1830, 3610],
+  ]) {
+    const { send } = mock(() =>
+      completed(
+        read("file-1", "c", {
+          frames: times.map((timestamp_seconds) => ({ timestamp_seconds })),
+        }),
+      ),
+    );
+    assert.match((await run(send)).clips[0].warning, /Sparse sampling/);
+  }
+});
+
 test("hosted compare streams ordered anonymous uploads and records only matched timestamp evidence", async (t) => {
   const { run, prepared } = await fixture(t, {
     mode: "compare",
@@ -104,7 +249,12 @@ test("hosted compare streams ordered anonymous uploads and records only matched 
   const { send, calls } = mock(() =>
     completed(
       [
-        { type: "video_metadata_call", execution: "server", call_id: "meta", file_id: "file-1" },
+        {
+          type: "video_metadata_call",
+          execution: "server",
+          call_id: "meta",
+          file_id: "file-1",
+        },
         {
           type: "video_metadata_call_output",
           execution: "server",
@@ -155,11 +305,21 @@ test("hosted compare streams ordered anonymous uploads and records only matched 
   assert.deepEqual(body.tools, [{ type: "video_read", execution: "server" }]);
   assert.deepEqual(
     body.input[0].content.slice(0, 2),
-    ["file-1", "file-2"].map((file_id) => ({ type: "input_video_reference", file_id, execution: "server" })),
+    ["file-1", "file-2"].map((file_id) => ({
+      type: "input_video_reference",
+      file_id,
+      execution: "server",
+    })),
   );
   assert.equal(JSON.parse(body.input[0].content[2].text).question, prepared.options.question);
   assert.match(body.instructions, /both frames and audio/);
   assert.match(body.instructions, /timing uncertainty/);
+  assert.match(body.instructions, /both clips independently/i);
+  assert.match(body.instructions, /8[–-]12 frames.*0\.2 fps.*5 minutes/);
+  assert.match(body.instructions, /raise fps.*higher-resolution frame/);
+  assert.match(body.instructions, /request audio alone/);
+  assert.match(body.instructions, /missing audio track.*unobserved audio.*silence/);
+  assert.doesNotMatch(body.instructions, /next_cursor|source_ref|video_view/);
   assert.doesNotMatch(calls[2].body, /private-title|test-video-token/);
   assert.equal(report.source, "openai.responses.video_read");
   assert.equal(report.answer, "The cup in clip 2 turned blue.");
@@ -180,7 +340,11 @@ test("hosted compare streams ordered anonymous uploads and records only matched 
   assert.match(report.clips[1].warning, /Duration unknown/);
   assert.match(report.clips[0].warning, /Sparse/);
   assert.match(report.warning, /Audio was not confirmed/);
-  assert.deepEqual(report.usage, { input_tokens: 100, output_tokens: 13, total_tokens: 113 });
+  assert.deepEqual(report.usage, {
+    input_tokens: 100,
+    output_tokens: 13,
+    total_tokens: 113,
+  });
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE|private|sensitive|file-|test-video-token/);
 });
 
@@ -195,7 +359,11 @@ test("interval counts actual frame and audio timestamps in range, never the requ
   const { send, calls } = mock(() =>
     completed([
       ...read("file-1", "a", { audio: { start_seconds: 3.4 } }),
-      ...read("file-1", "b", { frames: [0, 3, 4.75, 5].map((timestamp_seconds) => ({ timestamp_seconds })) }),
+      ...read("file-1", "b", {
+        frames: [0, 3, 4.75, 5].map((timestamp_seconds) => ({
+          timestamp_seconds,
+        })),
+      }),
       ...read("file-1", "c", "diagnostic"),
       read("file-1", "d")[0],
     ]),
@@ -224,7 +392,9 @@ test("missing, diagnostic, incomplete, audio-only and fabricated results cannot 
     [call, { ...result, status: "incomplete" }],
     [{ ...call, status: "in_progress" }, result],
     read("file-1", "c", { audio: { start_seconds: 0 } }),
-    read("file-1", "c", { frames: [{}, { timestamp_seconds: null }, { timestamp_seconds: -1 }] }),
+    read("file-1", "c", {
+      frames: [{}, { timestamp_seconds: null }, { timestamp_seconds: -1 }],
+    }),
     [{ ...call, file_id: "file-unknown" }, result],
     [{ ...call, execution: "client" }, result],
     [call, { ...result, execution: "client" }],
@@ -256,9 +426,16 @@ test("an answer requires a completed response and message, and cannot return emb
     () => completed(read(), "VIDEO_TOOL_UNAVAILABLE"),
     () => completed(read(), "data:audio/wav;base64,FAKE"),
     () => completed(read(), token),
-    () => Response.json({ status: "incomplete", output: [...read(), answer("incomplete")] }),
     () =>
-      Response.json({ status: "completed", output: [...read(), { ...answer("bad"), status: "incomplete" }] }),
+      Response.json({
+        status: "incomplete",
+        output: [...read(), answer("incomplete")],
+      }),
+    () =>
+      Response.json({
+        status: "completed",
+        output: [...read(), { ...answer("bad"), status: "incomplete" }],
+      }),
   ]) {
     await assert.rejects(
       run(mock(respond).send),
@@ -398,7 +575,9 @@ test("untrusted file IDs are never interpolated, and second upload failures clea
     "https://other.invalid",
     "",
   ]) {
-    const { send, calls } = mock(() => completed(), { upload: (n) => upload(n === 1 ? "file-1" : bad) });
+    const { send, calls } = mock(() => completed(), {
+      upload: (n) => upload(n === 1 ? "file-1" : bad),
+    });
     await assert.rejects(run(send), (e) => e instanceof MediaError && /expiry/.test(e.cleanupWarning));
     assert.deepEqual(
       calls.map((c) => c.url),

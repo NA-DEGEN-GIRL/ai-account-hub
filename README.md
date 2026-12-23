@@ -6,7 +6,7 @@ Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI �
 | --- | --- |
 | [Windows 데스크톱 앱](docs/desktop.md) | 아이콘으로 실행, 로컬 허브 자동 시작, SSH 서버 연결과 개인 설정 |
 | [설치와 운영](docs/operations.md) | Windows 실행, Ubuntu 사용자 서비스, SSH, 프로필과 API 키 |
-| [영상 분석과 이미지 도구](docs/media.md) | MCP 연결 예시, 영상 4가지 분석 방식, 이미지 생성·편집과 복구 |
+| [영상 분석과 이미지 도구](docs/media.md) | MCP 연결 예시, 영상 분석과 메타데이터 조회, 이미지 생성·편집과 복구 |
 | [기존 라우터](docs/router.md) | 호환 도구 17개, tmux, headless, Grok·Muse·X 검색 |
 | [검증 기록](docs/verification.md) | 두 OS의 테스트, 실제 과금 요청, 독립 코드 검토와 제한 |
 
@@ -83,11 +83,13 @@ node bin/ai-account-hub.js status
 
 ## 영상 분석과 이미지 생성
 
+**소리·대사·음악 분석은 Codex 로그인 전용입니다.** `audio:true`를 요청하면 허브는 API 키를 업로드 전에 건너뜁니다. 화면 분석과 메타데이터 조회에는 API 키를 사용할 수 있습니다.
+
 `video_understand`는 기본적으로 Codex 로그인 계정의 `video_view`를 사용합니다. OpenAI API 키 계정을 `account`로 지정하거나 **호출 순서 → Codex → 영상 분석**에 직접 넣으면 [Responses API의 `video_read`](https://developers.openai.com/api/docs/guides/tools-video-understanding)도 사용할 수 있습니다. **API 분석은 유료이며 구간을 지정하거나 소리를 끈 경우에도 원본 영상 전체를 OpenAI에 업로드합니다.**
 
-두 방식 모두 `summary`, `query`, `interval`, `compare`를 지원하며 실제로 프레임을 읽었는지 확인합니다. 작업마다 `idempotencyKey`를 지정하고 연결이 끊기면 `analysis_status`로 조회하세요. [영상 분석 설정과 예시](docs/media.md#codex-video-understanding)
+두 방식 모두 `summary`, `query`, `interval`, `compare`에서 프레임을 확인합니다. `metadata`로 길이·해상도·프레임률·음성 트랙 유무만 요청할 수 있습니다. [Hub 영상 스킬](skills/hub-video-understanding/SKILL.md)은 질문에 맞춰 분석 범위를 정하고, 허브 안에서 영상을 보는 모델에 세부 관찰 지침을 전달합니다. 소리가 시작되는 시각은 오차가 있어 정밀 동기화에 주의하세요. 작업마다 `idempotencyKey`를 지정하고 연결이 끊기면 `analysis_status`로 조회하세요. [분석 경로와 사용 예시](docs/media.md#codex-video-understanding)
 
-`image_generate`, `image_edit`, `image_status`는 OpenAI Images API 및 Codex 로그인 기반 생성·편집, 파일 검증과 중복 방지를 제공합니다. API 계정과 로그인 계정 사이의 순서는 `route codex image`로 명시합니다. [하네스용 스킬 두 개](skills)와 [MCP 예시](docs/media.md)를 제공합니다.
+이미지 생성은 `image_generate`의 `referenceImages`로 참고 이미지를 지정할 수 있습니다. 편집은 `image_edit`의 첫 번째 이미지를 원본으로 사용하고, Images API에서는 마스크를 적용할 수 있습니다. [Hub 이미지 스킬](skills/hub-imagegen/SKILL.md)은 용도별 프롬프트 작성, 투명 배경 검수, 수정과 결과 전달을 안내합니다. 계정 순서는 `route codex image`로 지정합니다. [MCP 연결 및 작업 복구](docs/media.md)
 
 ## Muse Code
 

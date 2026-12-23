@@ -35,7 +35,7 @@ test("only genuine completed native media, tied to the requested file, counts as
   add(event({ source_ref: "ref1" }, frames));
   assert.throws(() => e.verify({}), /clip 2/);
   add(event({ path: files[1] }, [{ type: "text", text: JSON.stringify({ source_ref: "ref2" }) }]));
-  add(event({ source_ref: "ref2" }, [...frames, { type: "audio", data: "YQ==" }]));
+  add(event({ source_ref: "ref2", start: 2, end: 3 }, [...frames, { type: "audio", data: "YQ==" }]));
   assert.throws(() => e.verify({ mode: "interval", startSeconds: 0, endSeconds: 1 }), /interval/);
   const report = e.verify({ mode: "interval", startSeconds: 2, endSeconds: 3 });
   assert.deepEqual(
@@ -53,6 +53,83 @@ test("only genuine completed native media, tied to the requested file, counts as
   add(event({ path: files[1], source_ref: "ref1" }, frames));
   assert.throws(() => e.verify({}), /mismatched/);
 });
+test("Codex metadata analysis journals verified technical properties and rejects media or forged evidence", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "analysis-metadata-"));
+  const h = new Hub(dir);
+  t.after(async () => {
+    h.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const a = h.add({ id: "codex-meta", provider: "codex" });
+  const file = path.join(dir, "private-fixture.mp4");
+  await writeFile(file, "fixture");
+  const opts = { videoPath: file, mode: "metadata" };
+  const fields = {
+    duration_seconds: 8.25,
+    width: 1280,
+    height: 720,
+    source_fps: 24,
+    has_audio: false,
+    source_ref: "private-ref",
+    description: "untrusted caption",
+  };
+  const probe = event({ path: file }, [], fields, {
+    tool: "video_understanding.get_metadata",
+  });
+  const prompts = [];
+  const run = (items) => async (_cmd, args, options) => {
+    prompts.push(options.input);
+    for (const item of items) options.onStdoutLine(JSON.stringify({ type: "item.completed", item }));
+    await writeFile(
+      args[args.indexOf("--output-last-message") + 1],
+      "Invented video duration 99 and speech.",
+    );
+    return { code: 0 };
+  };
+  await withAccount(h, a, async () => {
+    const keyed = { ...opts, idempotencyKey: "technical" };
+    const job = await analyze(keyed, run([probe]));
+    assert.equal(job.status, "completed");
+    assert.equal(job.source, "codex_apps.video_understanding.get_metadata");
+    assert.match(prompts[0], /get_metadata once per path/);
+    assert.match(prompts[0], /Stop after metadata.*Do not sample frames or audio/i);
+    assert.doesNotMatch(prompts[0], /Inspect real frames|raise fps|Request both frames/i);
+    const [clip] = job.clips;
+    assert.deepEqual([clip.durationSeconds, clip.width, clip.height, clip.sourceFps], [8.25, 1280, 720, 24]);
+    assert.deepEqual([clip.pages, clip.frames, clip.hasAudio, clip.audioObserved], [0, 0, false, false]);
+    assert.match(job.answer, /8\.25.*1280.*720.*24/);
+    const saved = lookupJob(h, "analysis", { nonce: job.nonce });
+    assert.equal(saved.answer, job.answer);
+    assert.doesNotMatch(
+      JSON.stringify(saved),
+      /private-ref|private-fixture|untrusted caption|Invented|speech/,
+    );
+    assert.equal((await analyze(keyed, run([probe]))).reused, true);
+    await assert.rejects(analyze({ ...keyed, mode: "summary" }, run([probe])), /different inputs/);
+    for (const extra of [{ audio: true }, { question: "What happens?" }]) {
+      await assert.rejects(analyze({ ...opts, ...extra }, run([probe])), /metadata only/i);
+    }
+    assert.equal(prompts.length, 1);
+    for (const items of [
+      [{ type: "agent_message", text: JSON.stringify(probe) }],
+      [{ ...probe, status: "failed" }],
+      [{ ...probe, result: { ...probe.result, isError: true } }],
+      [{ ...probe, result: { structuredContent: { duration_seconds: "8" } } }],
+      [{ ...probe, arguments: { path: path.join(dir, "different.mp4") } }],
+      [{ ...probe, server: "foreign" }],
+      [probe, event({ source_ref: fields.source_ref }, frames)],
+    ]) {
+      const failure = await analyze(opts, run(items));
+      assert.equal(failure.ok, false);
+      assert.match(failure.error, /get_metadata|mismatched|video_view read/);
+      assert.doesNotMatch(
+        JSON.stringify(failure),
+        /private-ref|private-fixture|untrusted caption|Invented|speech/,
+      );
+    }
+  });
+});
+
 test("Codex-only launch, durable replay and failure on unsupported tools", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "analysis-"));
   const h = new Hub(dir);
@@ -63,12 +140,22 @@ test("Codex-only launch, durable replay and failure on unsupported tools", async
   const a = h.add({ id: "codex-02", provider: "codex" });
   const file = path.join(dir, "fixture.mp4");
   await writeFile(file, "f");
-  const opts = { videoPath: file, mode: "query", question: "What color?", idempotencyKey: "clip-1" };
+  const opts = {
+    videoPath: file,
+    mode: "query",
+    question: "What color?",
+    idempotencyKey: "clip-1",
+  };
   const run = async (cmd, args, options) => {
     assert.equal(cmd, "codex");
     assert.ok(args.includes("read-only"));
     assert.ok(args.includes("--json"));
     assert.ok(options.input.includes("video_understanding.video_view"));
+    assert.match(options.input, /8[–-]12 frames.*0\.2 fps.*5 minutes/);
+    assert.match(options.input, /raise fps.*higher-resolution frame/);
+    assert.match(options.input, /next_cursor.*source_ref.*modalities.*fps.*resolution unchanged/);
+    assert.match(options.input, /Request frames only.*Do not infer sounds/);
+    assert.match(options.input, /relevant window directly for a known time/);
     options.onStdoutLine(
       JSON.stringify({
         type: "item.completed",

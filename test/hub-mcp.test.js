@@ -13,7 +13,7 @@ import { httpHandler } from "../src/hub/mcp.js";
 import { dispatch } from "../src/hub/dispatch.js";
 import { current } from "../src/hub/context.js";
 import { pin, pinned, acquire } from "../src/hub/locks.js";
-import { allowedPath } from "../src/hub/paths.js";
+import { allowedPath, scopedInput } from "../src/hub/paths.js";
 
 async function setup(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hub-mcp-"));
@@ -50,6 +50,34 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   const analysis = tools.find((x) => x.name === "video_understand");
   assert.match(analysis.description, /video_view.*paid.*video_read.*uploads entire clips/);
   assert.match(analysis.inputSchema.properties.effort.description, /API keys.*xhigh.*max/);
+  assert.ok(analysis.inputSchema.properties.mode.enum.includes("metadata"));
+  const generate = tools.find((x) => x.name === "image_generate").inputSchema.properties;
+  const edit = tools.find((x) => x.name === "image_edit").inputSchema.properties;
+  assert.equal(generate.referenceImages.items.type, "string");
+  assert.equal(edit.mask.type, "string");
+  assert.ok(edit.background.enum.includes("transparent"));
+  for (const [name, args] of [
+    ["image_generate", { mask: "ignored.png" }],
+    ["image_generate", { images: ["original.png"] }],
+    ["image_edit", { images: ["original.png"], referenceImages: ["ignored.png"] }],
+    ["video_understand", { videoPath: "clip.mp4", start: 12 }],
+  ]) {
+    const result = await c.callTool({
+      name,
+      arguments: {
+        ...(name.startsWith("image_") ? { prompt: "fixture" } : {}),
+        idempotencyKey: "reject-unknown",
+        ...args,
+      },
+    });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /unrecognized|unexpected|unknown key/i);
+  }
+  const denied = path.join(h.home, "private.png");
+  await fs.writeFile(denied, "fixture");
+  for (const http of [true, false])
+    for (const input of [{ mask: denied }, { referenceImages: [denied] }])
+      assert.throws(() => scopedInput(h, input, http), /outside permitted/);
   for (const [name, args] of [
     ["image_generate", { prompt: "fixture", idempotencyKey: "progress-only" }],
     ["video_understand", { videoPath: path.join(h.exchange, "missing.mp4"), mode: "summary" }],
@@ -63,7 +91,10 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
     assert.deepEqual(progress, [1]);
   }
   for (const args of [{ command: "bogus" }, { stateDir: os.tmpdir() }]) {
-    const out = await c.callTool({ name: "llm_tmux_start", arguments: { provider: "muse", ...args } });
+    const out = await c.callTool({
+      name: "llm_tmux_start",
+      arguments: { provider: "muse", ...args },
+    });
     assert.equal(out.isError, true);
     assert.match(out.content[0].text, /disabled|fixed state/);
   }
@@ -120,14 +151,19 @@ test("authenticated stateless MCP works through the SDK and cannot use admin cre
   }
   const wrongType = await fetch(url, {
     method: "POST",
-    headers: { authorization: "Bearer " + serviceToken(h, "mcp"), "content-type": "application/jsonp" },
+    headers: {
+      authorization: "Bearer " + serviceToken(h, "mcp"),
+      "content-type": "application/jsonp",
+    },
     body: "{}",
   });
   assert.equal(wrongType.status, 415);
   const c = new Client({ name: "web-test", version: "1" });
   await c.connect(
     new StreamableHTTPClientTransport(url, {
-      requestInit: { headers: { authorization: "Bearer " + serviceToken(h, "mcp") } },
+      requestInit: {
+        headers: { authorization: "Bearer " + serviceToken(h, "mcp") },
+      },
     }),
   );
   t.after(async () => {
@@ -152,7 +188,11 @@ test("tmux pins persist after reordering, cross-process leases exclude duplicate
     next();
     const args = { provider: "muse", sessionName: "ask" };
     assert.equal(
-      (await dispatch(second, "llm_tmux_status", args, {}, () => ({ id: current().account.id }))).id,
+      (
+        await dispatch(second, "llm_tmux_status", args, {}, () => ({
+          id: current().account.id,
+        }))
+      ).id,
       "two",
     );
     h.setNames("two", { callId: "first-name" });
@@ -196,7 +236,11 @@ test("managed paid video replay requires no enabled account and does not submit 
   const a = h.add({ id: "m1", provider: "muse" });
   const { withAccount } = await import("../src/hub/context.js");
   const { generateMuseVideo } = await import("../src/muse-video.js");
-  const options = { stateDir: h.state, prompt: "quiet river", idempotencyKey: "river-v1" };
+  const options = {
+    stateDir: h.state,
+    prompt: "quiet river",
+    idempotencyKey: "river-v1",
+  };
   let calls = 0;
   await assert.rejects(
     withAccount(h, a, () =>
@@ -264,12 +308,21 @@ test("managed stdio binary exposes all 23 tools and serves account routing in a 
       "analysis_status",
     ])
       assert.ok(names.includes(name));
-    const response = await client.callTool({ name: "hub_accounts", arguments: {} });
+    const response = await client.callTool({
+      name: "hub_accounts",
+      arguments: {},
+    });
     const summary = JSON.parse(response.content[0].text);
     assert.equal(summary.accounts[0].id, "local-test");
     assert.deepEqual(summary.routes[0].order, ["local-test"]);
-    h.setNames("local-test", { callId: "codex-main", alias: "private@example.com" });
-    const changed = await client.callTool({ name: "hub_accounts", arguments: {} });
+    h.setNames("local-test", {
+      callId: "codex-main",
+      alias: "private@example.com",
+    });
+    const changed = await client.callTool({
+      name: "hub_accounts",
+      arguments: {},
+    });
     assert.doesNotMatch(changed.content[0].text, /local-test|private@example|alias/);
     const next = JSON.parse(changed.content[0].text);
     assert.equal(next.accounts[0].id, "codex-main");
@@ -311,7 +364,12 @@ test("managed stdio shutdown drains paid execution after the caller disconnects"
   t.after(() => {
     delete process.env.HUB_KEY_STDIO_TEST;
   });
-  h.add({ id: "api", mode: "key", keyRef: "HUB_KEY_STDIO_TEST", provider: "codex" });
+  h.add({
+    id: "api",
+    mode: "key",
+    keyRef: "HUB_KEY_STDIO_TEST",
+    provider: "codex",
+  });
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
   const client = new AbortController();

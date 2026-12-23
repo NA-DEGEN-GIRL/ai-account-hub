@@ -168,12 +168,17 @@ export function createServer(hub, { http = false } = {}) {
     version,
   });
 
-  const register = (name, spec, handler) =>
-    server.registerTool(
+  const register = (name, spec, handler) => {
+    const managed = hub ? managedSchema(name, spec) : spec;
+    // A silently stripped mask, reference or interval could change a paid request.
+    if (hub && ["image_generate", "image_edit", "video_understand"].includes(name))
+      managed.inputSchema = z.strictObject(managed.inputSchema);
+    return server.registerTool(
       name,
-      hub ? managedSchema(name, spec) : spec,
+      managed,
       tool(hub ? (args, extra) => dispatch(hub, name, args, extra, handler, http) : handler, hub, name),
     );
+  };
   if (hub)
     register(
       "hub_accounts",
@@ -358,7 +363,11 @@ export function createServer(hub, { http = false } = {}) {
       },
     },
     async (args, extra) =>
-      await tmuxAsk({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
+      await tmuxAsk({
+        ...args,
+        signal: extra.signal,
+        onProgress: progressSender(extra),
+      }),
   );
 
   register(
@@ -388,7 +397,11 @@ export function createServer(hub, { http = false } = {}) {
       },
     },
     async (args, extra) =>
-      await headlessAsk({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
+      await headlessAsk({
+        ...args,
+        signal: extra.signal,
+        onProgress: progressSender(extra),
+      }),
   );
 
   register(
@@ -460,7 +473,11 @@ export function createServer(hub, { http = false } = {}) {
       title: "Check or recover a video job",
       description:
         "Look up one Muse or Grok video by nonce or idempotencyKey. Recheck the local MP4 without generating or billing another clip.",
-      inputSchema: { nonce: nonceSchema, idempotencyKey, stateDir: optionalCommon.stateDir },
+      inputSchema: {
+        nonce: nonceSchema,
+        idempotencyKey,
+        stateDir: optionalCommon.stateDir,
+      },
     },
     async (args) => ({ ...(await videoStatus(args)), ok: true }),
   );
@@ -481,7 +498,11 @@ export function createServer(hub, { http = false } = {}) {
       },
     },
     async (args, extra) =>
-      await generateGrokVideo({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
+      await generateGrokVideo({
+        ...args,
+        signal: extra.signal,
+        onProgress: progressSender(extra),
+      }),
   );
 
   register(
@@ -513,7 +534,11 @@ export function createServer(hub, { http = false } = {}) {
       },
     },
     async (args, extra) =>
-      await generateMuseVideo({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
+      await generateMuseVideo({
+        ...args,
+        signal: extra.signal,
+        onProgress: progressSender(extra),
+      }),
   );
 
   register(
@@ -549,7 +574,11 @@ export function createServer(hub, { http = false } = {}) {
       },
     },
     async (args, extra) =>
-      await xSearch({ ...args, signal: extra.signal, onProgress: progressSender(extra) }),
+      await xSearch({
+        ...args,
+        signal: extra.signal,
+        onProgress: progressSender(extra),
+      }),
   );
 
   if (hub) {
@@ -563,9 +592,9 @@ export function createServer(hub, { http = false } = {}) {
           title: edit ? "Edit an image" : "Generate an image",
           description:
             (edit
-              ? "Edit the first ordered image, using any others as references. "
-              : "Generate one image. ") +
-            "Uses OpenAI Images API or Codex native image generation via the configured accounts. May incur charges. Use a stable idempotencyKey and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
+              ? "Edit images[0] and preserve unchanged details. Explain each additional reference. An optional mask requires an Images API account. "
+              : "Create one new image. Optional referenceImages guide style, subject or composition in the order supplied. Use image_edit to change a specific original. ") +
+            "Use background=transparent for real alpha and verify the result. Uses OpenAI Images API or Codex native image generation via the configured accounts. May incur charges. Use a stable idempotencyKey per output and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
           inputSchema: {
             ...(edit ? editSchema : imageSchema),
             includeImage: z
@@ -593,7 +622,7 @@ export function createServer(hub, { http = false } = {}) {
       {
         title: "Analyze a local video with GPT-6.3 Astra",
         description:
-          "Summarize, query, inspect an interval, or compare two MP4/WebM clips. Codex logins use video_view. Only a pinned API key account or a manually configured analysis route can use paid OpenAI Responses video_read, which uploads entire clips to OpenAI. Both paths require verified tool evidence. Set idempotencyKey to avoid duplicate charges on retry.",
+          "Inspect MP4/WebM metadata, summarize events, answer questions, study a time interval or compare two clips. Codex logins use video_view. For speech, music or sound timing set audio:true, which requires a Codex login. Only a pinned API key account or a manually configured analysis route can use paid OpenAI Responses video_read, which uploads entire clips to OpenAI for visual or metadata requests. Both paths require verified tool evidence. Set idempotencyKey to avoid duplicate charges on retry.",
         inputSchema: analysisSchema,
       },
       (args, extra) => analyze({ ...args, signal: extra.signal }),
@@ -677,11 +706,16 @@ function tool(handler, hub, name) {
         } catch {
           response.content[0] = jsonContent({
             ...body,
-            warning: "Image attachment unavailable. Check image_status.",
+            warning: [body.warning, "Image attachment unavailable. Check image_status."]
+              .filter(Boolean)
+              .join(" "),
           }).content[0];
         }
       }
-      return { ...response, ...(!body.ok && !recoverableWait ? { isError: true } : {}) };
+      return {
+        ...response,
+        ...(!body.ok && !recoverableWait ? { isError: true } : {}),
+      };
     } catch (error) {
       const rawDetails = error instanceof LlmRouterError ? error.details : undefined;
       const details = hub && rawDetails?.accountId ? callIdView(hub).record(rawDetails) : rawDetails;

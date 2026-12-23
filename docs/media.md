@@ -23,6 +23,8 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 
 ## Codex Video Understanding
 
+**소리·음악·대사는 Codex 로그인으로만 분석합니다.** `audio:true`이면 호출 순서의 API 키를 업로드 전에 건너뜁니다. 특정 키에 고정했거나 로그인 계정이 없으면 `VIDEO_API_AUDIO_REQUIRES_CODEX_LOGIN`을 확인하세요. 소리를 빼고 자동 재제출하지 않습니다. 화면·메타데이터에는 API 키를 선택할 수 있습니다. API 자체는 소리를 지원하지만 짧은 시험 영상에서 위치 오차가 반복돼 허브의 신규 분석에 이 제한을 적용했습니다. 이전 API 작업은 계속 조회할 수 있습니다.
+
 `video_understand`는 선택한 계정에 따라 다음 두 방식으로 영상을 분석합니다. MCP 클라이언트는 두 방식에서 동일한 요청 형식을 사용하고 응답의 `source`로 실제 분석 경로를 확인할 수 있습니다.
 
 | 계정 | 분석 방법 | 응답의 `source` |
@@ -44,6 +46,7 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 | `query` | `videoPath`, `question` | 구체적인 질문 또는 특정 장면 탐색 |
 | `interval` | `videoPath`, `startSeconds`, `endSeconds` | 원본 기준 절대 시간 구간 분석 |
 | `compare` | `videoPath`, `comparePath` | 서로 다른 두 파일의 내용이나 연결부 비교 |
+| `metadata` | `videoPath` | 길이, 해상도, 원본 프레임률, 오디오 트랙 유무만 확인합니다. `question`과 `audio`는 생략합니다. |
 
 ```json
 {
@@ -59,9 +62,13 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 
 입력은 절대 경로의 MP4 또는 WebM입니다. `/srv/approved`는 관리자가 `AI_HUB_WORKSPACES`에 허용했다는 예시입니다. Windows에서는 `C:/approved/shot-a.mp4`처럼 표기할 수 있습니다. URL을 자동 다운로드하지 않습니다. 기본 제한은 10분, 최대 60분입니다.
 
+영상 스킬은 사용자가 묻는 시점과 내용을 정리해 한 번의 요청으로 보냅니다. 허브는 영상을 직접 볼 수 있는 모델에 전체 흐름 파악, 움직임의 세부 구간, 작은 글자 확대, 음향 확인 절차를 지시합니다. 실제 샘플링은 모델이 결정합니다. 호출한 클라이언트에는 답변과 관찰 기록이 돌아오며 원본 프레임, 오디오, 다음 페이지 커서가 전달되지는 않습니다. ChatGPT의 `sediment://` 참조도 직접 사용할 수 없습니다.
+
 `answer`가 모델의 답변입니다. `clips`에는 파일별로 관찰한 프레임 수, 페이지 수, 방문 시각과 오디오 확인 여부가 들어갑니다. 로그인 방식은 도구가 반환한 이미지가 요청한 파일의 호출 기록에 연결되는지 확인하고, API 방식은 업로드한 파일의 `video_read` 호출과 반환된 프레임 시각을 대조합니다. 구간 분석은 지정한 범위 안의 프레임이 확인되어야 하고, 비교는 양쪽 파일에 모두 프레임이 있어야 합니다. `timestamps`는 앞쪽 최대 40개를 보여 줍니다. `audio:true`를 요청해도 `audioObserved:false`이면 소리를 확인할 수 없습니다. 오디오를 읽은 경우에도 모델이 답한 소리의 시작·종료 시각은 추정치입니다.
 
-API 결과의 `audioStartSeconds`는 도구가 읽은 오디오 구간의 시작 시각입니다. 실제 발화나 효과음이 시작된 시각과 다를 수 있습니다. 영상 길이를 확인하지 못하면 전체 구간을 살펴봤는지 검증할 수 없다는 경고도 표시합니다.
+`metadata`는 예외로 프레임 없이 검증된 메타데이터만 사용합니다. 로그인에서는 `source`가 `codex_apps.video_understanding.get_metadata`입니다. API도 전체 파일을 업로드하고 비용이 들 수 있습니다. `hasAudio`는 트랙 유무이고 `audioObserved`는 분석 도구에 실제 소리가 전달된 구간이 있는지를 나타냅니다. `timestampsTruncated`가 참이면 전체 관찰 시각 중 처음 40개만 표시됩니다.
+
+API 결과의 `audioStartSeconds`는 도구가 읽은 오디오 구간의 시작 시각입니다. 실제 발화나 효과음이 시작된 시각과 다를 수 있습니다. 영상 길이를 확인하지 못하면 전체 구간을 살펴봤는지 검증할 수 없다는 경고도 표시합니다. 로그인 결과의 `requestedAudioRanges`는 소리를 반환한 요청의 범위입니다. 실제로 해당 구간 전체를 들었다는 뜻은 아닙니다. 40개를 초과하면 `requestedAudioRangesTruncated`를 표시합니다. 정확한 시작점과 종료점은 원본 파형을 대조하세요. API가 전체 영상에서 소리 위치를 잘못 추정한 사례는 [검증 기록](verification.md)에 있습니다.
 
 분석마다 `idempotencyKey`를 지정하세요. 생략하면 같은 입력으로도 새 분석이 시작됩니다. 연결이 끊기면 같은 허브에서 `analysis_status`에 `{"idempotencyKey":"demo-transition-01"}`을 보내세요. API 접수 여부가 불분명한 경우 허브는 다른 계정으로 자동 재제출하지 않습니다. [재조회와 중복 방지](#재조회와-중복-방지)
 
@@ -82,7 +89,7 @@ API 결과의 `audioStartSeconds`는 도구가 읽은 오디오 구간의 시작
 }
 ```
 
-편집은 첫 번째 이미지를 대상으로 하고 나머지는 순서대로 참고합니다.
+새 이미지를 만들면서 색상이나 구도만 참고하려면 `image_generate`에 `referenceImages`를 경로 배열로 보냅니다. 프롬프트에서 각 이미지의 순서와 역할을 설명하세요. `image_edit`에서는 `images[0]`이 편집 대상이고 나머지는 참고 자료입니다. 두 입력 형식을 섞으면 제출 전에 거부됩니다.
 
 ```json
 {
@@ -94,7 +101,9 @@ API 결과의 `audioStartSeconds`는 도구가 읽은 오디오 구간의 시작
 ```
 
 - PNG, JPEG, WebP를 1~16개 입력할 수 있습니다. 파일당 최대 32 MiB, 전체 80 MiB입니다. 기본 제한은 15분이고 최대 60분입니다.
-- `size`는 `auto`, `1024x1024`, `1536x1024`, `1024x1536`입니다. `quality`는 `auto`, `low`, `medium`, `high`입니다.
+- `size`는 `auto`, `1024x1024`, `1536x1024`, `1024x1536`이며 호환 API 모델은 `2048x1152`처럼 사용자 지정 크기도 가능합니다. `quality`는 `auto`, `low`, `medium`, `high`이고 지원되는 GPT Image 2.5·2.6 Flare/Sunburst API 모델은 `xhigh`, `max`도 받습니다. [크기와 모델 조건](../skills/hub-imagegen/references/hub-controls.md)
+- 투명 배경은 `background: "transparent"`와 PNG를 권장합니다. 결과의 `transparency`는 픽셀의 투명도 유무를 검사합니다. 테두리나 배경 분리 품질은 이미지를 직접 확인하세요. WebP는 `unverified`로 표시합니다.
+- API에서만 `image_edit`의 `mask`로 첫 PNG와 같은 크기의 알파 채널 PNG 경로를 보낼 수 있습니다. 완전히 투명한 영역이 수정 대상입니다. 경계를 픽셀 단위로 보장하지 않으므로 보존할 부분을 프롬프트에 적고 결과도 검수합니다.
 - API 기본 모델은 `gpt-image-2.6-flare`입니다. **이미지 · API 키**에 저장한 버전은 API 계정이 선택된 경우에만 적용됩니다. **이미지 · 로그인**은 Codex의 도구 호출 모델과 추론 강도를 지정합니다. 단건 요청에 `model`을 명시하거나 출력 형식을 JPEG 또는 WebP로 정하면 API 계정이 필요합니다. 로그인 계정과의 폴백을 허용하려면 `model`을 생략하고 PNG를 사용합니다.
 - Codex 로그인 방식의 크기와 품질은 생성 지시입니다. `width`, `height`, `format`, `bytes`와 `sha256`은 실제 결과 기준입니다. `requestedSize`, `warning`도 확인하세요. 원본의 크기를 강제로 변환하지 않습니다.
 - 기본 응답은 호스트의 `imagePath`와 메타데이터입니다. `includeImage:true`는 읽기 검증을 통과한 이미지를 MCP 이미지 콘텐츠로 함께 반환합니다. 클라이언트의 첨부 크기 제한에 유의하세요.

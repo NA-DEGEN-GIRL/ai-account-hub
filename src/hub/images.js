@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import { z } from "zod";
 import { imageSize } from "image-size";
+import { validateMask, checkTransparency } from "./image-alpha.js";
 import { current } from "./context.js";
 import { codexModel, codexNative } from "./codex.js";
 import { imageModels, imageModelPattern } from "./model-catalog.js";
@@ -22,15 +23,46 @@ import {
 import { NotSubmitted } from "./accounts.js";
 import { privateDir } from "./store.js";
 
-const apiDispatcher = new Agent({ headersTimeout: 3600000, bodyTimeout: 3600000 });
+const apiDispatcher = new Agent({
+  headersTimeout: 3600000,
+  bodyTimeout: 3600000,
+});
 const MiB = 1024 * 1024;
 const MAX_IMAGE = 32 * MiB;
 const API = "https://api.openai.com/v1/images/";
 const imagePath = z.string().min(1).describe("Local PNG, JPEG or WebP on the MCP host.");
-export const imageSchema = {
+const standardSizes = new Set(["auto", "1024x1024", "1536x1024", "1024x1536"]);
+const advancedQuality = new Set(["xhigh", "max"]);
+const supportsAdvanced = (model) =>
+  /^gpt-image-2\.[56]-(?:flare|sunburst)(?:-\d{4}-\d{2}-\d{2})?$/.test(model);
+function validSize(size) {
+  if (standardSizes.has(size)) return true;
+  if (!/^[1-9]\d{0,3}x[1-9]\d{0,3}$/.test(size)) return false;
+  const [w, h] = size.split("x").map(Number);
+  return (
+    w % 16 === 0 &&
+    h % 16 === 0 &&
+    Math.max(w, h) <= 3840 &&
+    Math.max(w, h) <= 3 * Math.min(w, h) &&
+    w * h >= 655360 &&
+    w * h <= 8294400
+  );
+}
+const sizeHelp =
+  "auto or WIDTHxHEIGHT, multiples of 16, max edge 3840, ratio up to 3:1, 655360–8294400 pixels. Custom sizes require the Images API.";
+const commonSchema = {
   prompt: z.string().trim().min(1).max(32000),
-  size: z.enum(["auto", "1024x1024", "1536x1024", "1024x1536"]).default("auto"),
-  quality: z.enum(["auto", "low", "medium", "high"]).default("auto"),
+  size: z.string().refine(validSize, sizeHelp).default("auto").describe(sizeHelp),
+  quality: z
+    .enum(["auto", "low", "medium", "high", "xhigh", "max"])
+    .default("auto")
+    .describe("xhigh and max require a GPT Image 2.5 or 2.6 Flare or Sunburst API model."),
+  background: z
+    .enum(["auto", "opaque", "transparent"])
+    .optional()
+    .describe(
+      "Transparent output requires PNG or WebP. Use Codex login or GPT Image 2.5/2.6 Flare or Sunburst on the API.",
+    ),
   format: z
     .enum(["png", "jpeg", "webp"])
     .default("png")
@@ -47,13 +79,31 @@ export const imageSchema = {
   idempotencyKey: requestKey.describe("Unique key for this intended output. Reuse after interruption."),
   timeoutMs: z.number().int().min(1000).max(3600000).default(900000),
 };
+export const imageSchema = {
+  ...commonSchema,
+  referenceImages: z
+    .array(imagePath)
+    .min(1)
+    .max(16)
+    .optional()
+    .describe(
+      "Ordered visual references for a new image. Label the role of Image 1, Image 2, etc. in the prompt. No edit target.",
+    ),
+};
 export const editSchema = {
-  ...imageSchema,
+  ...commonSchema,
   images: z
     .array(imagePath)
     .min(1)
     .max(16)
     .describe("Ordered reference images. The first image is the edit target."),
+  mask: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Images API only. Local non-interlaced alpha PNG matching the first PNG. Fully transparent pixels mark the requested edit area.",
+    ),
 };
 
 function inspect(data) {
@@ -93,14 +143,26 @@ async function fileImage(filename) {
   }
 }
 export async function prepareImage(input, edit) {
+  if (edit ? input.referenceImages !== undefined : input.images !== undefined || input.mask !== undefined)
+    throw Error("Use referenceImages for generation and images with an optional mask for editing");
   const o = z.object(edit ? editSchema : imageSchema).parse(input);
+  if (o.background === "transparent" && o.format === "jpeg")
+    throw Error("Transparent backgrounds require PNG or WebP output");
+  if (o.model) validateApiOptions(o, o.model);
   const images = [];
   let total = 0;
-  for (const p of o.images || []) {
+  async function readInput(p) {
     const file = await fileImage(p);
     if ((total += file.data.length) > 80 * MiB) throw Error("Combined images exceed 80 MiB");
-    images.push(file);
+    return file;
   }
+  for (const p of o.images ?? o.referenceImages ?? []) images.push(await readInput(p));
+  const mask = o.mask && (await readInput(o.mask));
+  if (mask) validateMask(mask, images[0]);
+  const apiPrompt =
+    !edit && images.length ? referenceInstruction(images.length) + "\n\n" + o.prompt : o.prompt;
+  if (apiPrompt.length > 32000)
+    throw Error("Shorten the prompt to leave room for reference-image instructions within 32000 characters");
   const hash = fingerprint({
     edit,
     prompt: o.prompt,
@@ -109,8 +171,32 @@ export async function prepareImage(input, edit) {
     format: o.format,
     model: o.model,
     images: images.map((img) => digest(img.data)),
+    // Undefined fields are omitted, retaining pre-upgrade fingerprints.
+    background: o.background === "auto" ? undefined : o.background,
+    mask: mask && digest(mask.data),
   });
-  return { o, images, hash, edit };
+  return { o, images, mask, apiPrompt, hash, edit };
+}
+function referenceInstruction(count) {
+  return (
+    "Create a new original image. " +
+    (count === 1
+      ? "Image 1 is a reference only."
+      : "Images 1 through " + count + " are ordered references only.") +
+    " There is no edit target. Use each image only for its assigned visual role in the request."
+  );
+}
+function validateApiOptions(o, model) {
+  if ((advancedQuality.has(o.quality) || o.background === "transparent") && !supportsAdvanced(model))
+    throw new NotSubmitted(
+      "Transparent backgrounds and xhigh or max quality require a GPT Image 2.5 or 2.6 Flare or Sunburst API model",
+    );
+  if (
+    !standardSizes.has(o.size) &&
+    !supportsAdvanced(model) &&
+    !/^gpt-image-2(?:-\d{4}-\d{2}-\d{2})?$/.test(model)
+  )
+    throw new NotSubmitted("Custom sizes require a supported GPT Image 2, 2.5 or 2.6 API model");
 }
 export function imageReplay(hub, prepared, args) {
   return replayJob(hub, "image", prepared.o.idempotencyKey, prepared.hash, args);
@@ -133,19 +219,20 @@ async function readResponse(response) {
   return { data: Buffer.from(data.data[0].b64_json, "base64"), usage };
 }
 export async function apiImage(prepared, signal, send = fetch) {
-  const { o, images, edit } = prepared;
+  const { o, images, mask } = prepared;
   const model = o.model ?? prepared.model ?? imageModels[0];
   const fields = {
     model,
-    prompt: o.prompt,
+    prompt: prepared.apiPrompt,
     n: 1,
     output_format: o.format,
+    ...(o.background && o.background !== "auto" ? { background: o.background } : {}),
     ...(o.quality === "auto" ? {} : { quality: o.quality }),
     ...(o.size === "auto" ? {} : { size: o.size }),
   };
   const headers = { Authorization: "Bearer " + current().env.CODEX_API_KEY };
   let body;
-  if (edit) {
+  if (images.length) {
     body = new FormData();
     for (const [k, v] of Object.entries(fields)) body.append(k, String(v));
     images.forEach(({ data, format }, i) =>
@@ -155,13 +242,14 @@ export async function apiImage(prepared, signal, send = fetch) {
         "reference-" + (i + 1) + "." + format,
       ),
     );
+    if (mask) body.append("mask", new Blob([mask.data], { type: "image/png" }), "mask.png");
   } else {
     body = JSON.stringify(fields);
     headers["Content-Type"] = "application/json";
   }
   let response;
   try {
-    response = await send(API + (edit ? "edits" : "generations"), {
+    response = await send(API + (images.length ? "edits" : "generations"), {
       method: "POST",
       headers,
       body,
@@ -178,7 +266,9 @@ export async function apiImage(prepared, signal, send = fetch) {
       ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"].includes(code) ||
       (code === "ETIMEDOUT" && cause.syscall === "connect")
     ) {
-      throw Object.assign(new NotSubmitted("Images API connection failed"), { safeCode: code });
+      throw Object.assign(new NotSubmitted("Images API connection failed"), {
+        safeCode: code,
+      });
     }
     throw error;
   }
@@ -231,14 +321,20 @@ async function oauthImage(prepared, nonce, dir, signal, run) {
   const inputs = [];
   const started = Date.now();
   let threadId,
+    observed = false,
     invalid = false;
   const observe = (item, type) => {
+    observed = true;
     if (type === "thread.started" && /^[a-f0-9-]{36}$/i.test(item?.thread_id)) {
       if (threadId && threadId !== item.thread_id) invalid = true;
       threadId = item.thread_id;
       checkpoint(current().hub, nonce, { threadId, started });
     }
-    if (["command_execution", "web_search", "mcp_tool_call", "file_change"].includes(item?.type))
+    if (
+      ["command_execution", "web_search", "mcp_tool_call", "collab_tool_call", "file_change"].includes(
+        item?.type,
+      )
+    )
       invalid = true;
     if (invalid) checkpoint(current().hub, nonce, { blocked: true });
   };
@@ -249,10 +345,19 @@ async function oauthImage(prepared, nonce, dir, signal, run) {
       inputs.push(file);
     }
     const instructions = [
-      "Use the built-in Codex image_generation tool exactly once to " +
-        (edit
-          ? "edit the first attached image using the remaining attachments as ordered references."
-          : "create one original image."),
+      "Use the built-in Codex image_generation tool exactly once.",
+      edit
+        ? "Edit Image 1, the first attachment. Preserve all unrequested details. Any further attachments are ordered supporting references, numbered from Image 2."
+        : images.length
+          ? referenceInstruction(images.length)
+          : "Create one original image.",
+      ...(o.background === "transparent"
+        ? [
+            "Request a genuinely transparent background with an alpha channel. Do not paint a checkerboard or flatten the PNG.",
+          ]
+        : o.background === "opaque"
+          ? ["Request a fully opaque background."]
+          : []),
       "Produce a single PNG, size " +
         o.size +
         ", quality " +
@@ -262,6 +367,7 @@ async function oauthImage(prepared, nonce, dir, signal, run) {
       JSON.stringify({ prompt: o.prompt }),
       "Reply only with the native generated image path, or report that generation was unavailable.",
     ].join("\n");
+    let runError;
     try {
       await codexNative({
         kind: "image",
@@ -276,12 +382,24 @@ async function oauthImage(prepared, nonce, dir, signal, run) {
         run,
       });
     } catch (error) {
-      if (!threadId || invalid) throw error;
+      // Only a proven startup failure before any CLI activity can fall back.
+      // A thread may already have produced a billable PNG before the CLI failed.
+      if (!observed) throw error;
+      runError = error;
     }
     if (!threadId || invalid) throw new MediaError("Unable to verify the native image generation thread");
-    const file = await nativeFile(current().env, threadId, started);
+    let output;
+    try {
+      output = await fileImage(await nativeFile(current().env, threadId, started));
+    } catch (error) {
+      // Keep the safe CLI diagnosis even when its output directory never appeared.
+      // Never propagate raw stderr, filesystem paths or a late NotSubmitted flag.
+      const cause = runError ?? error;
+      const reason = cause instanceof MediaError ? cause.message : "Codex returned no verifiable image.";
+      throw new MediaError(reason + " Check image_status before another request.", { cause });
+    }
     return {
-      ...(await fileImage(file)),
+      ...output,
       source: "codex.image_generation",
       model: prepared.model,
       ...(prepared.effort ? { effort: prepared.effort } : {}),
@@ -303,8 +421,7 @@ async function nativeFile(env, threadId, started) {
     const stat = await fs.lstat(file);
     if (stat.nlink === 1 && stat.mtimeMs >= started - 2000) found.push(file);
   }
-  if (found.length !== 1)
-    throw new MediaError("Expected one new PNG in the Codex thread. Check the existing job before retrying.");
+  if (found.length !== 1) throw new MediaError("Expected one new PNG in the Codex thread.");
   return found[0];
 }
 export async function generateImage(input, edit = false, transport = {}) {
@@ -312,10 +429,15 @@ export async function generateImage(input, edit = false, transport = {}) {
   if (account?.provider !== "codex") throw Error("Expected an OpenAI account");
   const prepared = await prepareImage(input, edit);
   const { o, hash } = prepared;
-  if (account.mode !== "key" && (o.format !== "png" || o.model))
+  if (
+    account.mode !== "key" &&
+    (o.format !== "png" || o.model || o.mask || !standardSizes.has(o.size) || advancedQuality.has(o.quality))
+  )
     throw new NotSubmitted("Request requires an OpenAI Images API key");
-  if (account.mode === "key") prepared.model = o.model ?? input.imageApiModel ?? imageModels[0];
-  else {
+  if (account.mode === "key") {
+    prepared.model = o.model ?? input.imageApiModel ?? imageModels[0];
+    validateApiOptions(o, prepared.model);
+  } else {
     prepared.model = input.modelDefaults?.model ?? codexModel();
     prepared.effort = input.modelDefaults?.effort;
   }
@@ -332,6 +454,8 @@ export async function generateImage(input, edit = false, transport = {}) {
         size: o.size,
         quality: o.quality,
         format: o.format,
+        background: o.background,
+        maskHash: prepared.mask && digest(prepared.mask.data),
         model: prepared.model,
         effort: prepared.effort,
         referenceHashes: prepared.images.map((i) => digest(i.data)),
@@ -345,12 +469,19 @@ export async function generateImage(input, edit = false, transport = {}) {
           : await oauthImage(prepared, nonce, dir, signal, transport.run);
       const { data, ...details } = result;
       const pending = path.join(dir, "image.pending");
-      await fs.writeFile(pending, data, { flag: "wx", mode: 0o600, flush: true });
+      await fs.writeFile(pending, data, {
+        flag: "wx",
+        mode: 0o600,
+        flush: true,
+      });
       checkpoint(hub, nonce, { sha256: digest(data) });
       const info = inspect(data);
       const imagePath = path.join(dir, "image." + info.format);
       await fs.rename(pending, imagePath);
-      return { ...details, ...outputSummary(imagePath, data, info, checkpoint(hub, nonce)) };
+      return {
+        ...details,
+        ...outputSummary(imagePath, data, info, checkpoint(hub, nonce)),
+      };
     },
     input,
   );
@@ -365,6 +496,8 @@ function checkpoint(hub, nonce, fields) {
 }
 function outputSummary(imagePath, data, info, proof) {
   const warnings = [];
+  const alpha = proof.background === "transparent" ? checkTransparency(data, info) : null;
+  if (alpha?.warning) warnings.push(alpha.warning);
   if (proof.size !== "auto" && proof.size !== info.width + "x" + info.height)
     warnings.push("Output dimensions differ from the request.");
   if (proof.format !== info.format)
@@ -380,6 +513,9 @@ function outputSummary(imagePath, data, info, proof) {
     requestedSize: proof.size,
     requestedQuality: proof.quality,
     requestedFormat: proof.format,
+    ...(proof.background ? { requestedBackground: proof.background } : {}),
+    ...(proof.maskHash ? { maskHash: proof.maskHash } : {}),
+    ...(alpha ? { transparency: alpha.transparency } : {}),
     referenceHashes: proof.referenceHashes,
     ...(warnings.length ? { warning: warnings.join(" ") } : {}),
   };
@@ -418,7 +554,12 @@ export async function imageStatus(hub, query) {
       if (job.status === "completed" && job.imagePath === target && file === target) return job;
       if (file !== target) {
         if (file === path.join(dir, "image.pending")) await fs.rename(file, target);
-        else await fs.writeFile(target, data, { flag: "wx", mode: 0o600, flush: true });
+        else
+          await fs.writeFile(target, data, {
+            flag: "wx",
+            mode: 0o600,
+            flush: true,
+          });
       }
       const updated = {
         ...outputSummary(target, data, info, proof),
@@ -453,5 +594,9 @@ export async function inlineImage(hub, job) {
     throw Error("Invalid image location");
   const img = await fileImage(target);
   if (digest(img.data) !== job.sha256) throw Error("Output has changed");
-  return { type: "image", mimeType: "image/" + img.format, data: img.data.toString("base64") };
+  return {
+    type: "image",
+    mimeType: "image/" + img.format,
+    data: img.data.toString("base64"),
+  };
 }

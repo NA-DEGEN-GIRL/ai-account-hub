@@ -26,13 +26,27 @@ async function fixture(t, { cleanupFails = false } = {}) {
   const videoPath = path.join(h.exchange, "private-name.mp4");
   await writeFile(videoPath, "fake clip");
   for (const id of ["first", "second"])
-    await managePrivateKey(h, "add", { id, provider, mode: "key", key: "mock-only-" + id, priority: 1 });
+    await managePrivateKey(h, "add", {
+      id,
+      provider,
+      mode: "key",
+      key: "mock-only-" + id,
+      priority: 1,
+    });
   const requests = [];
   let uploads = 0;
   const send = async (url, init) => {
-    if (init.method === "DELETE") return Response.json({ id: url.split("/").at(-1), deleted: !cleanupFails });
+    if (init.method === "DELETE")
+      return Response.json({
+        id: url.split("/").at(-1),
+        deleted: !cleanupFails,
+      });
     if (url.endsWith("/files"))
-      return Response.json({ id: "file-test-" + ++uploads, purpose: "user_data", object: "file" });
+      return Response.json({
+        id: "file-test-" + ++uploads,
+        purpose: "user_data",
+        object: "file",
+      });
     assert.ok(url.endsWith("/responses"));
     const body = JSON.parse(init.body);
     requests.push({ body, auth: init.headers.Authorization });
@@ -43,10 +57,18 @@ async function fixture(t, { cleanupFails = false } = {}) {
     const output = body.input[0].content
       .filter((p) => p.file_id)
       .flatMap(({ file_id }, i) => {
-        const common = { call_id: "c-" + i, execution: "server", status: "completed" };
+        const common = {
+          call_id: "c-" + i,
+          execution: "server",
+          status: "completed",
+        };
         return [
           { ...common, type: "video_read_call", file_id },
-          { ...common, type: "video_read_call_output", output: { frames: [{ timestamp_seconds: 1 }] } },
+          {
+            ...common,
+            type: "video_read_call_output",
+            output: { frames: [{ timestamp_seconds: 1 }] },
+          },
         ];
       });
     output.push({
@@ -55,7 +77,11 @@ async function fixture(t, { cleanupFails = false } = {}) {
       status: "completed",
       content: [{ type: "output_text", text: "Verified." }],
     });
-    return Response.json({ output, status: "completed", usage: { total_tokens: 31 } });
+    return Response.json({
+      output,
+      status: "completed",
+      usage: { total_tokens: 31 },
+    });
   }
   const ask = (input, signal) =>
     dispatch(h, "video_understand", { videoPath, ...input }, { signal }, (args, extra) =>
@@ -72,6 +98,19 @@ async function fixture(t, { cleanupFails = false } = {}) {
     uploads: () => uploads,
   };
 }
+
+test("an audio request never uploads to a pinned key or to an explicit key route", async (t) => {
+  const { h, ask, requests, uploads } = await fixture(t);
+  h.setRoute({ provider, purpose, order: ["first", "second"] });
+  const input = { audio: true, idempotencyKey: "sound-check-only" };
+  for (const pin of [{ account: "first" }, {}])
+    await assert.rejects(ask({ ...input, ...pin }), /VIDEO_API_AUDIO_REQUIRES_CODEX_LOGIN/);
+  assert.equal(uploads(), 0);
+  assert.equal(requests.length, 0);
+  assert.throws(() => lookupJob(h, "analysis", input), /No analysis job/);
+  assert.equal((await ask({ ...input, audio: false })).status, "completed");
+  assert.equal(uploads(), 1);
+});
 
 test("video billing requires a pin or an explicit route, including on a key-only host", async (t) => {
   const { h, ask, uploads } = await fixture(t);
@@ -97,7 +136,11 @@ test("video billing requires a pin or an explicit route, including on a key-only
 test("MCP routes a pinned API call, returns evidence, and replays without any CLI or live account", async (t) => {
   const { h, videoPath, send, requests, uploads } = await fixture(t);
   h.setNames("first", { callId: "by-name" });
-  saveDefaults(h, { provider, defaults: { analysis: { model, effort: "xhigh" } }, expectedRevision: 0 });
+  saveDefaults(h, {
+    provider,
+    defaults: { analysis: { model, effort: "xhigh" } },
+    expectedRevision: 0,
+  });
   const server = createServer(h);
   const [left, right] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "video-test", version: "1" });
@@ -133,7 +176,11 @@ test("MCP routes a pinned API call, returns evidence, and replays without any CL
   assert.equal(requests[0].body.reasoning.effort, "xhigh");
   assert.equal(requests[0].body.model, model);
   h.update("first", { enabled: false });
-  saveDefaults(h, { provider, defaults: { analysis: { effort: "high" } }, expectedRevision: 1 });
+  saveDefaults(h, {
+    provider,
+    defaults: { analysis: { effort: "high" } },
+    expectedRevision: 1,
+  });
   const replay = await call("video_understand", args);
   assert.equal(replay.reused, true);
   assert.equal(replay.nonce, first.nonce);
@@ -178,7 +225,11 @@ test("unsupported CLI-only efforts reject before upload, explicit API overrides 
   const { h, ask, uploads } = await fixture(t);
   const comparePath = path.join(h.exchange, "second.webm");
   await writeFile(comparePath, "fake webm");
-  saveDefaults(h, { provider, defaults: { analysis: { effort: "ultra" } }, expectedRevision: 0 });
+  saveDefaults(h, {
+    provider,
+    defaults: { analysis: { effort: "ultra" } },
+    expectedRevision: 0,
+  });
   h.setRoute({ provider, purpose, order: ["first"] });
   await assert.rejects(ask({}), /VIDEO_API_EFFORT_UNSUPPORTED/);
   assert.equal(uploads(), 0);
@@ -190,7 +241,9 @@ test("unsupported CLI-only efforts reject before upload, explicit API overrides 
 });
 
 test("a file mutation after upload preserves the paid answer and cleanup warning without fallback", async (t) => {
-  const { h, ask, videoPath, respond, success, requests } = await fixture(t, { cleanupFails: true });
+  const { h, ask, videoPath, respond, success, requests } = await fixture(t, {
+    cleanupFails: true,
+  });
   h.setRoute({ provider, purpose, order: ["first", "second"] });
   respond(async (body) => {
     await writeFile(videoPath, "modified after submission");

@@ -69,11 +69,22 @@ export function scopedInput(hub, args, http) {
     throw Error("Custom command is disabled");
   if (a.trustCwd && http) throw Error("Trust prompts cannot be approved over HTTP");
   if (a.cwd) a.cwd = allowedPath(hub, a.cwd, http, true);
-  for (const k of ["inputPath", "firstFramePath", "lastFramePath", "videoPath", "comparePath", "maskPath"]) {
+  for (const k of [
+    "inputPath",
+    "firstFramePath",
+    "lastFramePath",
+    "videoPath",
+    "comparePath",
+    "maskPath",
+    "mask",
+  ]) {
     if (a[k] !== undefined) a[k] = allowedPath(hub, a[k], http);
   }
   if (a.previous_video?.path)
-    a.previous_video = { ...a.previous_video, path: allowedPath(hub, a.previous_video.path, http) };
+    a.previous_video = {
+      ...a.previous_video,
+      path: allowedPath(hub, a.previous_video.path, http),
+    };
   for (const k of ["referenceImages", "keyframes", "images"]) {
     if (a[k])
       a[k] = a[k].map((x) =>
