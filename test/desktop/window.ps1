@@ -68,6 +68,7 @@ try {
         }
     }
 } finally {
+    if (-not $App) { $App = Get-DesktopProcess }
     if ($App -and -not $App.HasExited) {
         if (-not $App.CloseMainWindow() -or -not $App.WaitForExit(12000)) { throw 'The window did not close.' }
     }

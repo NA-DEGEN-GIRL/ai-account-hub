@@ -32,13 +32,13 @@ public partial class ProfileDialog : Window
     {
         try
         {
-            Settings.Save(profile);
+            Settings.Current.Save(profile);
             Result = profile;
             DialogResult = true;
         }
         catch (Exception e)
         {
-            Problem.Text = e is InvalidOperationException ? e.Message : "이 사용자 계정의 설정 폴더에 저장할 수 없습니다.";
+            Problem.Text = e is UserErrorException ? e.Message : "이 사용자 계정의 설정 폴더에 저장할 수 없습니다.";
             Problem.Visibility = Visibility.Visible;
         }
     }

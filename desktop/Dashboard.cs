@@ -34,14 +34,15 @@ internal sealed class Dashboard : IDisposable
         var token = lifetime.Token;
         Browser.CreationProperties = new CoreWebView2CreationProperties
         {
-            UserDataFolder = Path.Combine(Settings.DirectoryPath, "WebView2", profile == null ? "Local" : "SSH"),
+            UserDataFolder = Path.Combine(Settings.Current.DirectoryPath, "WebView2", profile == null ? "Local" : "SSH"),
             IsInPrivateModeEnabled = true,
         };
         // Start the rendering engine while the service or SSH tunnel is starting.
         // No navigation takes place until ownership and readiness are verified.
         var engine = Browser.EnsureCoreWebView2Async().WaitAsync(TimeSpan.FromSeconds(25), token);
         var opening = OpenServiceAsync(profile, token);
-        await Task.WhenAll(engine, opening);
+        // Let the caller dispose this page and cancel the other operation on first failure.
+        await foreach (var finished in Task.WhenEach(engine, opening)) await finished;
         var origin = await opening;
         token.ThrowIfCancellationRequested();
         var core = Browser.CoreWebView2;
@@ -59,7 +60,7 @@ internal sealed class Dashboard : IDisposable
         core.NewWindowRequested += (_, e) =>
         {
             e.Handled = true;
-            if (e.IsUserInitiated && Connected && Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) && IsSignIn(uri))
+            if (e.IsUserInitiated && Connected && Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) && SignInLink.Allows(uri))
             {
                 try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
                 catch { MessageBox.Show("기본 브라우저를 열지 못했습니다.", "AI Account Hub"); }
@@ -85,6 +86,8 @@ internal sealed class Dashboard : IDisposable
         {
             if (!e.IsSuccess)
             {
+                // A second reload or a blocked navigation can supersede an in-flight page.
+                if (Ready && e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
                 if (Ready) _ = Browser.Dispatcher.BeginInvoke(() => Lost?.Invoke());
                 loaded.TrySetResult(false);
                 return;
@@ -101,21 +104,20 @@ internal sealed class Dashboard : IDisposable
         };
         core.Navigate(origin.AbsoluteUri);
         if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(25), token))
-            throw new InvalidOperationException("계정 관리 화면을 열 수 없습니다. 다시 연결해 주세요.");
+            throw new UserErrorException("계정 관리 화면을 열 수 없습니다. 다시 연결해 주세요.");
         // Only report success after the dashboard has authenticated its own summary request.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
-        while (await core.ExecuteScriptAsync("document.getElementById('main')?.hidden === false")
-            .WaitAsync(deadline.Token) != "true")
+        while (true)
+        {
+            if (!Connected) throw new UserErrorException("관리 화면을 여는 동안 연결이 끊겼습니다. 다시 연결해 주세요.");
+            if (await core.ExecuteScriptAsync("document.getElementById('main')?.hidden === false")
+                .WaitAsync(deadline.Token) == "true") break;
             await Task.Delay(120, deadline.Token);
+        }
         token.ThrowIfCancellationRequested();
         Ready = true;
     }
-
-    internal static bool IsSignIn(Uri uri) =>
-        uri.Scheme == "https" && uri.IsDefaultPort && uri.UserInfo == "" && uri.Fragment == "" &&
-        (uri.Host, uri.AbsolutePath) is ("auth.openai.com", "/codex/device") or
-            ("auth.meta.com", "/oauth/device/") or ("cursor.com", "/api/auth/login");
 
     public void Dispose()
     {

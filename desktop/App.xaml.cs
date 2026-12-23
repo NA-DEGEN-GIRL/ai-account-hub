@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 
@@ -9,6 +11,28 @@ public partial class App : Application
     private EventWaitHandle? activate;
     private RegisteredWaitHandle? wait;
 
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
+    private static void AllowExistingWindowToActivate()
+    {
+        using var self = Process.GetCurrentProcess();
+        foreach (var process in Process.GetProcessesByName(self.ProcessName))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.Id != self.Id && process.SessionId == self.SessionId &&
+                        string.Equals(process.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                        AllowSetForegroundWindow(process.Id);
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+                { /* The existing window may have closed during startup. */ }
+            }
+        }
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -17,6 +41,7 @@ public partial class App : Application
         instance = new Mutex(true, key, out bool first);
         if (!first)
         {
+            AllowExistingWindowToActivate();
             activate.Set();
             instance.Dispose();
             instance = null;

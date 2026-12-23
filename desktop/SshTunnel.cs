@@ -33,10 +33,7 @@ internal sealed class SshTunnel : IDisposable
     public static async Task<SshTunnel> OpenAsync(string host, int remotePort, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (string.IsNullOrEmpty(host) || !Regex.IsMatch(host, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z"))
-            throw new InvalidOperationException("SSH 설정에 등록한 호스트 별칭을 입력해 주세요.");
-        if (remotePort is < 1024 or > 65535)
-            throw new InvalidOperationException("서버 포트는 1024부터 65535까지 입력할 수 있습니다.");
+        var command = ClientCommand(host, remotePort);
 
         // The hub validates both Host and Origin against its listening port.
         // Never hand an existing local service (even another SSH tunnel) to the browser.
@@ -47,7 +44,7 @@ internal sealed class SshTunnel : IDisposable
         }
         catch (SocketException)
         {
-            throw new InvalidOperationException($"이 PC의 {remotePort}번 포트를 사용할 수 없습니다. 기존 SSH 터널이나 사용 중인 프로그램을 확인해 주세요.");
+            throw new UserErrorException($"이 PC의 {remotePort}번 포트를 사용할 수 없습니다. 기존 SSH 터널이나 사용 중인 프로그램을 확인해 주세요.");
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -56,7 +53,8 @@ internal sealed class SshTunnel : IDisposable
         bool ready = false;
         try
         {
-            tunnel = new SshTunnel(host, remotePort);
+            await CheckForwardsAsync(command, remotePort, deadline.Token).ConfigureAwait(false);
+            tunnel = new SshTunnel(command, remotePort);
             // A blocked Windows anonymous pipe read may not observe cancellation
             // until its writer exits. Closing the job also covers a hung SSH handshake.
             using (deadline.Token.Register(static handle => ((SafeFileHandle)handle!).Dispose(), tunnel.job))
@@ -70,11 +68,11 @@ internal sealed class SshTunnel : IDisposable
         catch (Exception) when (deadline.IsCancellationRequested)
         {
             token.ThrowIfCancellationRequested();
-            throw new InvalidOperationException("SSH 연결 시간이 초과되었습니다. 네트워크와 원격 서비스를 확인해 주세요.");
+            throw new UserErrorException("SSH 연결 시간이 초과되었습니다. 네트워크와 원격 서비스를 확인해 주세요.");
         }
         catch (Exception e) when (e is Win32Exception or IOException or HttpRequestException)
         {
-            throw new InvalidOperationException("SSH 터널을 열 수 없습니다. Windows OpenSSH와 서버의 포트 전달 설정을 확인해 주세요.");
+            throw new UserErrorException("SSH 터널을 열 수 없습니다. Windows OpenSSH와 서버의 포트 전달 설정을 확인해 주세요.");
         }
         finally
         {
@@ -82,11 +80,22 @@ internal sealed class SshTunnel : IDisposable
         }
     }
 
-    private SshTunnel(string host, int port)
+    internal static ProcessStartInfo ClientCommand(string host, int port)
     {
+        if (string.IsNullOrEmpty(host) || !Regex.IsMatch(host, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z"))
+            throw new UserErrorException("SSH 설정에 등록한 호스트 별칭을 입력해 주세요.");
+        if (port is < 1024 or > 65535)
+            throw new UserErrorException("서버 포트는 1024부터 65535까지 입력할 수 있습니다.");
+
+        // Never search PATH or the current directory for a credential-bearing executable.
+        string? client = new[] { Environment.SystemDirectory, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) }
+            .Where(Path.IsPathFullyQualified)
+            .Select(root => Path.Combine(root, "OpenSSH", "ssh.exe"))
+            .FirstOrDefault(File.Exists);
+        if (client == null)
+            throw new UserErrorException("Windows OpenSSH 클라이언트가 필요합니다. Windows 선택적 기능에서 설치해 주세요.");
         string number = port.ToString(CultureInfo.InvariantCulture);
-        Origin = new Uri($"http://127.0.0.1:{number}/");
-        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe"))
+        var start = new ProcessStartInfo(client)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -98,24 +107,78 @@ internal sealed class SshTunnel : IDisposable
         foreach (string arg in new[]
         {
             "-T", "-a", "-x", "-S", "none",
+            // Earlier Windows OpenSSH builds predate these two options.
+            "-o", "IgnoreUnknown=ForkAfterAuthentication,StdinNull", "-o", "Tunnel=no",
             "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
             "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
             "-o", "ExitOnForwardFailure=yes", "-o", "GatewayPorts=no", "-o", "ForkAfterAuthentication=no",
             "-o", "StdinNull=no", "-o", "PermitLocalCommand=no", "-o", "RemoteCommand=none",
             "-L", $"127.0.0.1:{number}:127.0.0.1:{number}", host, "bash", "-s", "--", number
         }) start.ArgumentList.Add(arg);
+        return start;
+    }
 
+    // Evaluate Host, Match and Include rules with the same client and arguments.
+    // An SSH config can add forwards even with a command-line -L. -G never opens them.
+    internal static async Task CheckForwardsAsync(ProcessStartInfo command, int port, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        command.ArgumentList.Insert(0, "-G");
+        using var check = new Process { StartInfo = command };
+        check.Start();
+        check.BeginErrorReadLine();
+        check.StandardInput.Close();
+        using var abort = token.Register(() =>
+        {
+            try { if (!check.HasExited) check.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
+        });
+
+        // Inspect only forwarding fields. Never log ssh -G output or stderr.
+        string endpoint = "[127.0.0.1]:" + port.ToString(CultureInfo.InvariantCulture);
+        bool hasLocal = false, clearDisabled = false, conflict = false;
+        while (await check.StandardOutput.ReadLineAsync(token).ConfigureAwait(false) is { } line)
+        {
+            var fields = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length == 0) continue;
+            switch (fields[0].ToLowerInvariant())
+            {
+                case "clearallforwardings":
+                    clearDisabled = fields.Length == 2 && fields[1] == "no";
+                    conflict |= !clearDisabled;
+                    break;
+                case "localforward":
+                    conflict |= hasLocal || fields.Length != 3 || fields[1] != endpoint || fields[2] != endpoint;
+                    hasLocal = true;
+                    break;
+                case "remoteforward":
+                case "dynamicforward":
+                    conflict = true;
+                    break;
+            }
+        }
+        await check.WaitForExitAsync(token).ConfigureAwait(false);
+        if (check.ExitCode != 0)
+            throw new UserErrorException("SSH 설정을 확인할 수 없습니다. SSH 별칭과 Windows OpenSSH 버전을 확인해 주세요.");
+        if (!hasLocal || !clearDisabled || conflict)
+            throw new UserErrorException("SSH 포트 전달 설정이 충돌합니다. 추가 포트 전달이나 전달 차단 설정이 없는 별칭을 사용해 주세요.");
+        command.ArgumentList.RemoveAt(0);
+    }
+
+    private SshTunnel(ProcessStartInfo start, int port)
+    {
+        Origin = new Uri($"http://127.0.0.1:{port}/");
         ssh = new Process { StartInfo = start };
         job = CreateJobObjectW(0, 0);
         try
         {
             var limits = new JobLimits { LimitFlags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             if (job.IsInvalid || !SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<JobLimits>()))
-                throw new InvalidOperationException("SSH 연결을 안전하게 관리할 수 없습니다. Windows 실행 환경을 확인해 주세요.");
+                throw new UserErrorException("SSH 연결을 안전하게 관리할 수 없습니다. Windows 실행 환경을 확인해 주세요.");
             ssh.Start();
             ProcessId = ssh.Id;
             if (!AssignProcessToJobObject(job, ssh.SafeHandle))
-                throw new InvalidOperationException("SSH 프로세스를 앱에 연결할 수 없습니다. Windows 실행 환경을 확인해 주세요.");
+                throw new UserErrorException("SSH 프로세스를 앱에 연결할 수 없습니다. Windows 실행 환경을 확인해 주세요.");
             ssh.BeginErrorReadLine(); // Drain locally. Never display or persist SSH diagnostics.
         }
         catch
@@ -166,13 +229,13 @@ internal sealed class SshTunnel : IDisposable
             string? line = await ssh.StandardOutput.ReadLineAsync(token).ConfigureAwait(false);
             if (line == "HUB_READY") break;
             if (line == "HUB_UNAVAILABLE")
-                throw new InvalidOperationException("원격 Account Hub 서비스를 확인할 수 없습니다. 서버 설치 상태와 지정한 포트를 확인해 주세요.");
+                throw new UserErrorException("원격 Account Hub 서비스를 확인할 수 없습니다. 서버 설치 상태와 지정한 포트를 확인해 주세요.");
             if (line == null)
-                throw new InvalidOperationException("SSH에 연결할 수 없습니다. 터미널에서 SSH 별칭으로 접속해 호스트 키와 자동 로그인을 확인해 주세요.");
+                throw new UserErrorException("SSH에 연결할 수 없습니다. 터미널에서 SSH 별칭으로 접속해 호스트 키와 자동 로그인을 확인해 주세요.");
         }
 
         if (!IsAlive || !Listener.Owns(Origin.Port, ProcessId))
-            throw new InvalidOperationException("이 앱이 연 SSH 포트를 확인할 수 없습니다. 기존 터널을 닫고 다시 연결해 주세요.");
+            throw new UserErrorException("이 앱이 연 SSH 포트를 확인할 수 없습니다. 기존 터널을 닫고 다시 연결해 주세요.");
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
         {
             MaxResponseContentBufferSize = 256 * 1024
@@ -180,7 +243,7 @@ internal sealed class SshTunnel : IDisposable
         string html = await client.GetStringAsync(Origin, token).ConfigureAwait(false);
         if (!html.Contains("<title>AI Account Hub</title>", StringComparison.Ordinal)
             || !IsAlive || !Listener.Owns(Origin.Port, ProcessId))
-            throw new InvalidOperationException("SSH로 연결한 서버가 Account Hub인지 확인하지 못했습니다.");
+            throw new UserErrorException("SSH로 연결한 서버가 Account Hub인지 확인하지 못했습니다.");
     }
 
     public void Dispose()

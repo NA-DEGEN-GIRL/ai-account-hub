@@ -22,7 +22,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width * .96);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height * .96);
-        try { profile = Settings.ReadProfile(); }
+        try { profile = Settings.Current.ReadProfile(); }
         catch { Remote.ToolTip = "저장된 연결을 읽을 수 없습니다. 연결 설정에서 다시 입력하세요."; }
         check.Tick += (_, _) =>
         {
@@ -112,7 +112,7 @@ public partial class MainWindow : Window
             failures[index] = e switch
             {
                 WebView2RuntimeNotFoundException => "Microsoft Edge WebView2 런타임을 설치한 뒤 다시 실행하세요.",
-                InvalidOperationException when e.Message.Any(c => c >= '가' && c <= '힣') => e.Message,
+                UserErrorException => e.Message,
                 TimeoutException or OperationCanceledException => "연결 시간이 초과됐습니다. 잠시 후 다시 연결하세요.",
                 _ => "관리 화면을 불러오지 못했습니다. 설치와 연결 상태를 확인한 뒤 다시 시도하세요."
             };

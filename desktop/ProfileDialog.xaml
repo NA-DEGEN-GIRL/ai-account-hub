@@ -2,7 +2,7 @@
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   Title="연결 설정" Width="452" SizeToContent="Height" ResizeMode="NoResize"
-  WindowStartupLocation="CenterOwner" Background="White" ShowInTaskbar="False">
+  WindowStartupLocation="CenterOwner" Background="White" ShowInTaskbar="False" Style="{StaticResource HubWindow}">
   <StackPanel Margin="26,21">
     <TextBlock Text="SSH 서버" FontSize="22" FontWeight="SemiBold"/>
     <TextBlock Text="Windows OpenSSH의 연결 설정을 사용합니다. 앱에는 서버 이름과 별칭, 허브 포트만 저장합니다."
