@@ -8,6 +8,7 @@ import { probe } from "./accounts.js";
 import { authManager, AuthError, cliPath } from "./auth.js";
 import { readIdentity } from "./identity.js";
 import { BusyError, serialized } from "./locks.js";
+import { providers } from "./store.js";
 
 const assets = new Map([
   ["/", "index.html"],
@@ -67,6 +68,17 @@ export function createWeb(hub, { mcp } = {}) {
   const auth = authManager(hub);
   function snapshot() {
     const data = hub.snapshot();
+    const callIds = hub.callIds();
+    const existing = new Set(data.accounts.map((a) => a.id));
+    const suggestedIds = {};
+    for (const provider of providers) {
+      let id,
+        n = 0;
+      do {
+        id = provider + "-" + String(++n).padStart(2, "0");
+      } while (existing.has(id) || hub.resolveId(id) !== id);
+      suggestedIds[provider] = id;
+    }
     const labels = new Map(
       hub.db
         .prepare("SELECT accountId,alias FROM account_alias")
@@ -80,6 +92,7 @@ export function createWeb(hub, { mcp } = {}) {
         .map((r) => [r.accountId, r.revision]),
     );
     for (const a of data.accounts) {
+      a.callId = callIds.get(a.id) ?? a.id;
       a.loginRevision = revisions.get(a.id) ?? 0;
       a.alias = labels.get(a.id) ?? "";
       const progress = auth.status(a.id);
@@ -87,7 +100,7 @@ export function createWeb(hub, { mcp } = {}) {
       a.authFallback =
         progress.state === "error" && !!progress.command && progress.loginRevision === a.loginRevision;
     }
-    return { ...data, cliPath };
+    return { ...data, cliPath, suggestedIds };
   }
   return http.createServer({ requestTimeout: 120000, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -158,6 +171,11 @@ export function createWeb(hub, { mcp } = {}) {
         case "/api/alias":
           hub.setAlias(data.id, data.alias);
           break;
+        case "/api/names": {
+          const { id, ...names } = data;
+          hub.setNames(id, names);
+          break;
+        }
         case "/api/auth":
           return reply(res, 200, auth.begin(data));
         case "/api/auth/status":
@@ -177,7 +195,8 @@ export function createWeb(hub, { mcp } = {}) {
           await refreshLimits(hub, hub.get(data.id));
           break;
         case "/api/probe": {
-          const a = hub.get(data.id);
+          // The service checker probes the public call IDs returned by hub_accounts.
+          const a = hub.get(hub.resolveId(data.id));
           if (!checking.has(a.id))
             checking.set(
               a.id,
@@ -197,12 +216,23 @@ export function createWeb(hub, { mcp } = {}) {
       }
       if (e instanceof BusyError)
         return reply(res, 409, { error: "계정 작업이 진행 중입니다. 완료 후 다시 시도하세요." });
+      if (e.message.startsWith("Account names changed"))
+        return reply(res, 409, { error: "다른 창에서 이름을 변경했습니다. 새로고침한 뒤 다시 시도하세요." });
+      if (e.message.startsWith("Account name"))
+        return reply(res, 400, {
+          error:
+            route === "/api/names"
+              ? "다른 계정이 이미 사용 중이거나 이전에 사용한 호출 ID입니다."
+              : "이미 등록된 호출 ID, 기본 CLI 또는 API 키 환경 변수입니다.",
+        });
       const error =
         e instanceof AuthError
           ? e.message
           : e instanceof z.ZodError
-            ? "입력 형식을 확인하세요."
-            : /^(Account name|Unknown account|Duplicate account|Incompatible account)/.test(e.message)
+            ? route === "/api/names" || route === "/api/accounts"
+              ? "표시 이름과 호출 ID 형식을 확인하세요. Windows 예약어는 사용할 수 없습니다."
+              : "입력 형식을 확인하세요."
+            : /^(Unknown account|Duplicate account|Incompatible account)/.test(e.message)
               ? e.message
               : "요청을 처리할 수 없습니다.";
       reply(res, 400, { error });

@@ -45,34 +45,120 @@ async function confirmAction(page, selector, accept) {
 }
 
 if (executablePath) {
-  test("a fresh browser opens the dashboard, saves an account and route and reloads without a key", async (t) => {
-    const { page, dir, errors, url } = await dashboard(t);
+  test("a fresh browser can edit a display name and call ID and reload routes without a key", async (t) => {
+    const { page, hub, dir, errors, url } = await dashboard(t);
     const identity = "personal@example.test";
     const alias = "개인용 <b>1</b>";
     await page.route("**/api/identity", (route) => route.fulfill({ json: { identity } }));
     await page.goto(url);
     await page.click("#add");
+    assert.match(await page.inputValue("#create [name=id]"), /^[a-z][a-z0-9_-]{0,47}$/);
+    await page.fill("#newAlias", "테스트 계정");
     await page.fill("#create [name=id]", "local-test");
     await page.click("#create button:not([type=button])");
     await page.locator("#rows").getByText("local-test", { exact: true }).waitFor();
     await page.locator("#rows").getByText(identity).waitFor();
     await page.click(".manage");
+    assert.equal(await page.inputValue("#alias"), "테스트 계정");
+    assert.equal(await page.inputValue("#callId"), "local-test");
     await page.fill("#alias", "  " + alias + "  ");
+    await page.fill("#callId", "codex-home");
     await page.click("#saveAlias");
     await page.locator("#managedAccount").getByText(alias, { exact: true }).waitFor();
+    assert.equal(await page.locator("#managedAccount .accountMeta strong").textContent(), "codex-home");
     await page.click("#closeManager");
     await page.locator(".manage:focus").waitFor();
     await page.click("[data-tab=routes]");
-    await page.locator(".orderRow").getByText("추가").click();
     await page.click("#save");
     await page.getByText("호출 순서를 저장했습니다.").waitFor();
+    assert.deepEqual(hub.routes(), []); // An untouched default must still follow future priority changes.
     await page.reload();
     await page.click("[data-tab=routes]");
     assert.equal(await page.locator(".orderRow .rank").textContent(), "1");
-    assert.equal(await page.locator(".orderRow strong").textContent(), "local-test");
+    assert.equal(await page.locator(".orderRow .accountMeta strong").textContent(), "codex-home");
     await page.locator(".orderRow").getByText(identity).waitFor();
     assert.equal(await page.locator(".orderRow .alias").textContent(), alias);
     assert.equal(existsSync(path.join(dir, "admin.secret")), false);
+    assert.deepEqual(errors, []);
+  });
+
+  test("default routes support arrows, exclusion, adding back, dragging, saving and resetting", async (t) => {
+    const { page, hub, errors, url } = await dashboard(t);
+    const defaults = ["primary", "backup", "travel"];
+    hub.add({ id: "travel", provider: "codex", mode: "profile", priority: 30 });
+    hub.add({ id: "backup", provider: "codex", mode: "profile", priority: 20 });
+    hub.add({ id: "primary", provider: "codex", mode: "profile", priority: 10 });
+    hub.add({ id: "api", provider: "codex", mode: "key", priority: 40, keyRef: "HUB_KEY_TEST" });
+    await page.route("**/api/identity", (route) => route.fulfill({ json: { identity: null } }));
+    await page.goto(url);
+    await page.click("[data-tab=routes]");
+    const rows = page.locator("#order .orderRow");
+    const order = () => rows.evaluateAll((items) => items.map((item) => item.dataset.id));
+    const save = async (expected, excludeAll = false) => {
+      const [response] = await Promise.all([page.waitForResponse("**/api/routes"), page.click("#save")]);
+      assert.equal(response.status(), 200);
+      await page.getByText("호출 순서를 저장했습니다.").waitFor();
+      const posted = response.request().postDataJSON();
+      assert.deepEqual(posted.order, expected);
+      assert.equal(posted.excludeAll ?? false, excludeAll);
+    };
+    assert.deepEqual(await order(), defaults);
+    await page.locator('#available .orderRow[data-id="api"]').getByText("추가").waitFor();
+    await page.getByRole("button", { name: "primary 아래로", exact: true }).click();
+    assert.deepEqual(await order(), ["backup", "primary", "travel"]);
+    await page.getByRole("button", { name: "primary 위로", exact: true }).click();
+    assert.deepEqual(await order(), defaults);
+    await page.locator('#order .orderRow[data-id="backup"]').getByText("제외").click();
+    assert.deepEqual(await order(), ["primary", "travel"]);
+    await page.selectOption("#purpose", "analysis");
+    assert.deepEqual(await order(), defaults);
+    assert.equal(await page.locator("#available .orderRow").count(), 0);
+    await page.selectOption("#purpose", "chat");
+    assert.deepEqual(await order(), ["primary", "travel"]);
+    await page.locator('#available .orderRow[data-id="backup"]').getByText("추가").click();
+    assert.deepEqual(await order(), ["primary", "travel", "backup"]);
+
+    const handle = rows.first().locator(".dragHandle");
+    await handle.hover();
+    const last = await rows.last().boundingBox();
+    await page.mouse.down();
+    await page.mouse.move(last.x + 20, last.y + last.height * 0.8, { steps: 5 });
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    assert.deepEqual(await order(), ["primary", "travel", "backup"]);
+    await handle.hover();
+    await page.mouse.down();
+    await page.mouse.move(last.x + last.width / 2, last.y + last.height * 0.8, { steps: 12 });
+    await page.mouse.up();
+    const reordered = ["travel", "backup", "primary"];
+    assert.deepEqual(await order(), reordered);
+    await save(reordered);
+    await page.reload();
+    await page.click("[data-tab=routes]");
+    assert.deepEqual(await order(), reordered);
+    for (const id of reordered)
+      await page.locator(`#order .orderRow[data-id="${id}"]`).getByText("제외").click();
+    assert.deepEqual(await order(), []);
+    assert.equal(await page.textContent("#save"), "모두 제외하고 저장");
+    await save([], true);
+    await page.reload();
+    await page.click("[data-tab=routes]");
+    assert.deepEqual(await order(), []);
+    assert.throws(() => hub.candidates("codex", "chat"), /All accounts excluded/);
+    assert.deepEqual(
+      hub.candidates("codex", "analysis").map((a) => a.id),
+      defaults,
+    );
+    assert.equal(hub.candidates("codex", "chat", "primary")[0].id, "primary");
+    assert.equal(hub.list().length, 4);
+    await page.click("#resetOrder");
+    assert.deepEqual(await order(), defaults);
+    await save([]);
+    assert.deepEqual(hub.routes(), []);
+    assert.deepEqual(
+      hub.candidates("codex", "chat").map((a) => a.id),
+      defaults,
+    );
     assert.deepEqual(errors, []);
   });
 

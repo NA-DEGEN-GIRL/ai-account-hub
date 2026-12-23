@@ -33,7 +33,7 @@ const signedIn = (s) => usable(s) || ["quota-exhausted", "plugin-missing"].inclu
 
 function manualCommand(hub, a, action) {
   const quote = (s) => "'" + s.replaceAll("'", process.platform === "win32" ? "''" : "'\\''") + "'";
-  return ["node", quote(cliPath), "--home", quote(hub.home), action, a.id, "--device"].join(" ");
+  return ["node", quote(cliPath), "--home", quote(hub.home), action, hub.callId(a.id), "--device"].join(" ");
 }
 
 // The UI gets only the challenge fields intended for a human, never a CLI transcript.

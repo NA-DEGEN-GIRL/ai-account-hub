@@ -394,11 +394,18 @@ dialog,
   color: #42554d;
 }
 .accountName .alias {
-  background: #edf5ef;
-  color: #22624c;
-  padding: 2px 7px;
-  border-radius: 5px;
-  font-size: 12px;
+  color: var(--ink);
+}
+.accountName span.loginName {
+  font-size: 13px;
+  color: var(--muted);
+}
+.callRef strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.accountName:empty + .accountMeta .callRef strong {
+  font-size: 15px;
 }
 .actions {
   gap: 8px;
@@ -607,10 +614,36 @@ code {
   font-weight: 400;
   margin-left: 4px;
 }
-#alias {
+#alias,
+#callId,
+#create input,
+#create select {
   min-width: 0;
-  flex: 1;
+  width: 100%;
   font-weight: 400;
+}
+#aliasForm,
+#create {
+  grid-template-columns: minmax(0, 1fr);
+}
+#aliasForm label[for="callId"] {
+  margin-top: 8px;
+}
+#aliasForm input,
+#create input,
+#create select {
+  padding: 9px 12px;
+}
+#callId,
+#create [name="id"] {
+  font-family: Consolas, monospace;
+  background: #f8faf9;
+}
+#saveAlias {
+  margin-left: auto;
+}
+#aliasMessage.nameError {
+  color: #a74031;
 }
 #aliasForm button,
 #authActions button {
@@ -686,6 +719,93 @@ code {
 .orderRow {
   padding: 14px 0;
   gap: 10px;
+}
+.panel h3 {
+  margin: 0;
+  font-size: 16px;
+}
+#orderMode {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 6px;
+  color: var(--leaf);
+  background: #e4f4ed;
+}
+#order,
+#available {
+  margin-top: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#order .empty {
+  padding: 26px 8px;
+}
+#excluded {
+  margin-top: 22px;
+}
+#excluded h3 {
+  color: var(--muted);
+  font-size: 14px;
+}
+#available {
+  background: #f8faf9;
+  padding: 0 18px;
+}
+.orderActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.orderActions .exclude {
+  color: #a74031;
+  margin-left: 6px;
+}
+#orderNotice:not(:empty) {
+  color: var(--leaf);
+  margin-top: 14px;
+}
+#billing.paid {
+  color: #8a5114;
+  background: #fff6e6;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.dragHandle {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 42px;
+  color: var(--muted);
+  flex: none;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  border-radius: 7px;
+}
+.dragHandle::before {
+  content: "";
+  width: 14px;
+  height: 21px;
+  background: radial-gradient(circle, currentColor 1.5px, transparent 1.8px) 0 0 / 7px 7px;
+}
+.dragHandle.inactive {
+  opacity: 0.4;
+  cursor: default;
+  touch-action: auto;
+}
+.dragHandle:not(.inactive):hover,
+.orderRow.dragging {
+  background: #e9f7f2;
+}
+.dragging .dragHandle {
+  cursor: grabbing;
+}
+.orderRow.dropBefore {
+  box-shadow: inset 0 3px var(--leaf);
+}
+.orderRow.dropAfter {
+  box-shadow: inset 0 -3px var(--leaf);
 }
 .orderRow strong {
   overflow-wrap: anywhere;
@@ -937,13 +1057,34 @@ code {
     justify-content: flex-end;
   }
   .orderRow .accountInfo {
-    flex: 0 0 calc(100% - 36px);
+    flex: 1;
   }
-  .orderRow .badge {
+  .orderActions {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+  .orderActions .badge {
     margin-right: auto;
   }
   .orderRow .small {
     min-width: 38px;
+    min-height: 38px;
+  }
+  .routeFooter,
+  .panel .split {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .routeFooter button {
+    width: 100%;
+  }
+  #order,
+  #available {
+    padding: 0 8px;
+  }
+  #orderMode {
+    margin-left: 0;
+    font-size: 11px;
   }
   #managedAccount {
     flex-wrap: wrap;

@@ -123,11 +123,28 @@ test("local dashboard manages one profile, never returning CLI output or publish
   assert.equal((await call("identity", { id })).identity, null);
   assert.equal((await call("summary")).accounts[0].alias, "업무");
   assert.equal((await call("alias", { id, alias: "" })).accounts[0].alias, "");
+  const names = { id, expectedAlias: "", expectedCallId: id, alias: "업무용", callId: "codex-01" };
+  const renamed = await call("names", names);
+  assert.equal(renamed.accounts[0].id, id);
+  assert.equal(renamed.accounts[0].alias, "업무용");
+  assert.equal(renamed.accounts[0].callId, "codex-01");
+  assert.equal(renamed.suggestedIds.codex, "codex-02");
+  await call("names", { ...names, alias: "stale" }, 409);
+  await call("names", { id, callId: "con" }, 400);
+  const restored = await call("names", { id, callId: id });
+  assert.equal(restored.accounts[0].callId, id);
+  assert.equal(restored.accounts[0].alias, "업무용");
+  assert.equal(restored.suggestedIds.codex, "codex-02");
+  await call("accounts", { provider: "codex", id: "codex-01" }, 400);
   assert.equal(
     await fs.readFile(path.join(h.profiles, id, "actions"), "utf8"),
     "login --device-auth\nlogout\nlogin --device-auth\nlogout\n",
   );
   const key = h.add({ id: "key", provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST" });
+  await call("names", { id: key.id, callId: "codex-01" }, 400);
+  await call("names", { id: key.id, callId: "api-test" });
+  await call("probe", { id: "api-test" });
+  assert.ok(h.get(key.id).checkedAt);
   await call("auth", { id: key.id, action: "login", confirm: true }, 400);
   assert.equal((await call("identity", { id: key.id })).identity, null);
 });

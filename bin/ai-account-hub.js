@@ -5,6 +5,7 @@ import { refreshLimits } from "../src/hub/limits.js";
 import { installVideo } from "../src/hub/plugins.js";
 import { parseArgs } from "node:util";
 import { Hub } from "../src/hub/store.js";
+import { callIdView } from "../src/hub/call-id-view.js";
 import { probe, adopt } from "../src/hub/accounts.js";
 import { changeLogin } from "../src/hub/auth.js";
 import { listen, serviceToken } from "../src/hub/web.js";
@@ -36,12 +37,13 @@ async function start() {
   }
   const h = new Hub(v.home);
   const [first, second, ...rest] = args;
+  const account = () => h.get(h.resolveId(first));
   let running = false;
   try {
     switch (cmd) {
       case "init":
         if (v.adopt) adopt(h);
-        print({ home: h.home, accounts: h.list() });
+        print({ home: h.home, accounts: h.list().map(callIdView(h).account) });
         break;
       case "add":
         if (v.system && v["key-ref"]) throw Error("Choose one account mode");
@@ -57,27 +59,41 @@ async function start() {
         });
         break;
       case "accounts":
-        print(h.list());
+        print(h.list().map(callIdView(h).account));
         break;
-      case "status":
-        print(h.snapshot());
+      case "status": {
+        const data = h.snapshot();
+        const view = callIdView(h);
+        print({
+          ...data,
+          accounts: data.accounts.map(view.account),
+          routes: data.routes.map(view.route),
+          jobs: data.jobs.map(view.record),
+          stats: data.stats.map(view.record),
+          recent: data.recent.map(view.record),
+        });
         break;
+      }
       case "enable":
       case "disable":
-        print(h.update(first, { enabled: cmd === "enable" }));
+        print(callIdView(h).account(h.update(h.resolveId(first), { enabled: cmd === "enable" })));
         break;
       case "priority":
-        print(h.update(first, { priority: Number(second) }));
+        print(callIdView(h).account(h.update(h.resolveId(first), { priority: Number(second) })));
         break;
-      case "route":
-        print(h.setRoute({ provider: first, purpose: second, order: rest }));
+      case "route": {
+        const order = rest.map((id) => h.resolveId(id));
+        print(callIdView(h).route(h.setRoute({ provider: first, purpose: second, order })));
         break;
+      }
       case "limits":
-        print(await refreshLimits(h, h.get(first)));
+        print(await refreshLimits(h, account()));
         break;
-      case "enable-video":
-        print(await installVideo(h, h.get(first)));
+      case "enable-video": {
+        const result = await installVideo(h, account());
+        print(callIdView(h).account(result));
         break;
+      }
       case "login":
       case "relogin":
       case "logout": {
@@ -85,22 +101,21 @@ async function start() {
         const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
         for (const signal of signals) process.once(signal, cancel);
         try {
-          print({
-            id: first,
-            status: await changeLogin(h, h.get(first), cmd, { interactive: true, device: v.device }),
-          });
+          const a = account();
+          const status = await changeLogin(h, a, cmd, { interactive: true, device: v.device });
+          print({ id: h.callId(a.id), status });
         } finally {
           for (const signal of signals) process.off(signal, cancel);
         }
         break;
       }
-      case "probe":
-        print(
-          await Promise.all(
-            (first ? [h.get(first)] : h.list()).map(async (a) => ({ id: a.id, status: await probe(h, a) })),
-          ),
+      case "probe": {
+        const results = await Promise.all(
+          (first ? [account()] : h.list()).map(async (a) => ({ id: a.id, status: await probe(h, a) })),
         );
+        print(results.map(callIdView(h).account));
         break;
+      }
       case "token":
         if (first && !["admin", "mcp"].includes(first)) throw Error("Expected admin or mcp");
         console.log(serviceToken(h, first));

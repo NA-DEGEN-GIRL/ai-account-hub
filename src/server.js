@@ -2,6 +2,7 @@ import { imageSchema, editSchema, generateImage, imageStatus, inlineImage } from
 import { analysisSchema, analyze } from "./hub/analysis.js";
 import { jobQuery, lookupJob } from "./hub/jobs.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
+import { callIdView } from "./hub/call-id-view.js";
 import { readFileSync } from "node:fs";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -178,20 +179,20 @@ export function createServer(hub, { http = false } = {}) {
       {
         title: "Account routing",
         description:
-          "List account IDs, providers, enabled state, priority and explicit routes. Credentials are never returned.",
+          "List current call IDs for the account parameter, providers, enabled state, priority and explicit routes. An empty explicit route excludes all accounts from automatic selection. Credentials are never returned.",
         inputSchema: {},
       },
-      () => ({
-        accounts: hub.list().map(({ id, provider, enabled, priority, status, mode }) => ({
-          id,
-          provider,
-          enabled,
-          priority,
-          status,
-          mode,
-        })),
-        routes: hub.routes(),
-      }),
+      () => {
+        const view = callIdView(hub);
+        return {
+          accounts: hub
+            .list()
+            .map(({ id, provider, enabled, priority, status, mode }) =>
+              view.account({ id, provider, enabled, priority, status, mode }),
+            ),
+          routes: hub.routes().map(view.route),
+        };
+      },
     );
 
   register(
@@ -681,7 +682,8 @@ function tool(handler, hub, name) {
       }
       return { ...response, ...(!body.ok && !recoverableWait ? { isError: true } : {}) };
     } catch (error) {
-      const details = error instanceof LlmRouterError ? error.details : undefined;
+      const rawDetails = error instanceof LlmRouterError ? error.details : undefined;
+      const details = hub && rawDetails?.accountId ? callIdView(hub).record(rawDetails) : rawDetails;
       const body = publicResult({
         ok: false,
         error: error instanceof Error ? error.message : String(error),

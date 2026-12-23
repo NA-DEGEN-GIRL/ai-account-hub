@@ -199,7 +199,7 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
     let releaseUse;
     try {
       if (!account && hub.cooling(candidate.id)) {
-        reasons.push(candidate.id + "=cooldown");
+        reasons.push(hub.callId(candidate.id) + "=cooldown");
         continue;
       }
       releaseUse = acquire(hub, "use:" + candidate.id + ":" + randomUUID(), {
@@ -207,7 +207,7 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
       });
       if (!releaseUse) {
         hub.event(candidate.id, purpose, "skipped");
-        reasons.push(candidate.id + "=signing-in");
+        reasons.push(hub.callId(candidate.id) + "=signing-in");
         continue;
       }
       let status;
@@ -229,7 +229,7 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
       const a = hub.get(candidate.id);
       if (!a.enabled || !usable(status)) {
         hub.event(a.id, purpose, "skipped");
-        reasons.push(a.id + "=" + (a.enabled ? status : "disabled"));
+        reasons.push(hub.callId(a.id) + "=" + (a.enabled ? status : "disabled"));
         continue;
       }
       signal?.throwIfAborted();
@@ -261,7 +261,7 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
         }
         if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
         reasons.push(
-          a.id +
+          hub.callId(a.id) +
             "=" +
             (e.message === "Request requires an OpenAI Images API key" ? "api-key-required" : "rejected"),
         );
@@ -283,6 +283,6 @@ export async function route(hub, { provider, purpose = "chat", account, signal, 
       retry?.release();
     }
   }
-  reasons.push(...waiting.map((a) => a.id + "=busy"));
+  reasons.push(...waiting.map((a) => hub.callId(a.id) + "=busy"));
   throw Error("No available " + provider + " account (" + reasons.join(", ") + ")");
 }

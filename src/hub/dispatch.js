@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { prepareImage, imageReplay, imageStatus } from "./images.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
+import { callIdView } from "./call-id-view.js";
 import { automaticVideo, videoReservation } from "../video-jobs.js";
 import { museVideoPlan } from "../muse-video.js";
 import { grokVideoPlan } from "../grok-video.js";
@@ -42,7 +43,9 @@ export function managedSchema(name, spec) {
       : {}),
     inputSchema: {
       ...spec.inputSchema,
-      account: accountId.optional().describe("Pin one account ID. Omitting it uses the configured route."),
+      account: accountId
+        .optional()
+        .describe("Pin a call ID from hub_accounts. Omit it to use the configured route."),
     },
   };
 }
@@ -56,7 +59,10 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   // Controllers run outside this process. Make headless work, searches
   // and slow preflight checks visible to their stop/restart guard.
   const release = http && !direct.has(name) ? acquire(hub, "request:" + randomUUID()) : null;
-  const request = dispatchRequest(hub, name, input, extra, handler, http, paid);
+  const request = dispatchRequest(hub, name, input, extra, handler, http, paid).then((result) => {
+    if (name === "llm_requests") return { ...result, requests: result.requests.map(callIdView(hub).record) };
+    return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
+  });
   if (!http && !paid) return request;
   hub.activeRequests.add(request);
   try {
@@ -68,6 +74,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
 }
 async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   const args = scopedInput(hub, input, http);
+  if (args.account) args.account = hub.resolveId(args.account);
   if (
     name === "video_understand" &&
     [input.videoPath, input.comparePath].some((file) => file && !path.isAbsolute(file))

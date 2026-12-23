@@ -13,9 +13,24 @@ export const accountId = z
   .string()
   .regex(/^[a-z][a-z0-9_-]{0,47}$/)
   .refine((s) => !/^(?:con|aux|prn|nul|com\d|lpt\d)$/.test(s), "Reserved account name");
+const accountAlias = z
+  .string()
+  .trim()
+  .max(50)
+  .regex(/^[^\p{Cc}\p{Cf}]*$/u);
+const namesInput = z
+  .object({
+    alias: accountAlias.optional(),
+    callId: accountId.optional(),
+    expectedAlias: accountAlias.optional(),
+    expectedCallId: accountId.optional(),
+  })
+  .strict()
+  .refine((names) => names.alias !== undefined || names.callId !== undefined, "Provide an alias or call ID");
 export const accountInput = z
   .object({
     id: accountId,
+    alias: accountAlias.optional(),
     provider: z.enum(providers),
     mode: z.enum(["profile", "system", "key"]).default("profile"),
     priority: z.number().int().min(0).max(9999).default(100),
@@ -39,8 +54,17 @@ export const accountPatch = z
   .object({ enabled: z.boolean().optional(), priority: z.number().int().min(0).max(9999).optional() })
   .strict();
 export const routeInput = z
-  .object({ provider: z.enum(providers), purpose: z.enum(purposes), order: z.array(accountId).max(128) })
-  .strict();
+  .object({
+    provider: z.enum(providers),
+    purpose: z.enum(purposes),
+    order: z.array(accountId).max(128),
+    excludeAll: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (r) =>
+      !r.excludeAll || (!r.order.length && supports({ provider: r.provider, mode: "profile" }, r.purpose)),
+  );
 export const defaultHome = () =>
   path.resolve(process.env.AI_HUB_HOME || path.join(homedir(), ".local", "state", "ai-account-hub"));
 
@@ -117,17 +141,20 @@ export class Hub {
   }
   add(data) {
     const a = accountInput.parse(data);
-    if (a.mode !== "system") privateDir(path.join(this.profiles, a.id));
     try {
-      this.db
-        .prepare("INSERT INTO account(id,provider,mode,priority,enabled,keyRef) VALUES(?,?,?,?,?,?)")
-        .run(a.id, a.provider, a.mode, a.priority, +a.enabled, a.keyRef ?? null);
+      return this.transaction(() => {
+        this.db
+          .prepare("INSERT INTO account(id,provider,mode,priority,enabled,keyRef) VALUES(?,?,?,?,?,?)")
+          .run(a.id, a.provider, a.mode, a.priority, +a.enabled, a.keyRef ?? null);
+        if (a.alias) this.#saveAlias(a.id, a.alias);
+        if (a.mode !== "system") privateDir(path.join(this.profiles, a.id));
+        return this.get(a.id);
+      });
     } catch (e) {
       if (e.message.includes("UNIQUE"))
         throw Error("Account name, system login or key reference already registered");
       throw e;
     }
-    return this.get(a.id);
   }
   get(id) {
     const row = this.db.prepare("SELECT * FROM account WHERE id=?").get(accountId.parse(id));
@@ -150,16 +177,58 @@ export class Hub {
   recordProbe(id, status) {
     this.db.prepare("UPDATE account SET status=?,checkedAt=? WHERE id=?").run(status, Date.now(), id);
   }
-  setAlias(id, alias) {
-    this.get(id);
-    const value = z
-      .string()
-      .trim()
-      .max(50)
-      .regex(/^[^\p{Cc}\p{Cf}]*$/u)
-      .parse(alias);
+  // Keep profiles, routes, session pins and history keyed by the original account.id.
+  // Previously used call IDs always resolve directly to that same account.
+  resolveId(value) {
+    const name = accountId.parse(value);
+    return (
+      this.db.prepare("SELECT accountId FROM account_call_id WHERE callId=?").get(name)?.accountId ?? name
+    );
+  }
+  callId(id) {
+    const row = this.db
+      .prepare("SELECT callId FROM account_call_id WHERE accountId=? AND active=1")
+      .get(accountId.parse(id));
+    return row?.callId ?? id;
+  }
+  callIds() {
+    return new Map(
+      this.db
+        .prepare("SELECT accountId,callId FROM account_call_id WHERE active=1")
+        .all()
+        .map((r) => [r.accountId, r.callId]),
+    );
+  }
+  #saveAlias(id, value) {
     if (value) this.db.prepare("INSERT OR REPLACE INTO account_alias VALUES (?,?)").run(id, value);
     else this.db.prepare("DELETE FROM account_alias WHERE accountId=?").run(id);
+  }
+  setAlias(id, alias) {
+    this.setNames(id, { alias });
+  }
+  setNames(id, input) {
+    const { alias, callId, expectedAlias, expectedCallId } = namesInput.parse(input);
+    this.transaction(() => {
+      this.get(id);
+      const current = this.callId(id);
+      const label = this.db.prepare("SELECT alias FROM account_alias WHERE accountId=?").get(id)?.alias ?? "";
+      if (
+        (expectedCallId !== undefined && expectedCallId !== current) ||
+        (expectedAlias !== undefined && expectedAlias !== label)
+      )
+        throw Error("Account names changed. Reload and try again.");
+      if (alias !== undefined && alias !== label) this.#saveAlias(id, alias);
+      if (callId === undefined || callId === current) return;
+      this.db.prepare("UPDATE account_call_id SET active=0 WHERE accountId=? AND active=1").run(id);
+      if (callId === id) return;
+      const result = this.db
+        .prepare(
+          "INSERT INTO account_call_id(callId,accountId,active) VALUES(?,?,1) " +
+            "ON CONFLICT(callId) DO UPDATE SET active=1 WHERE accountId=excluded.accountId",
+        )
+        .run(callId, id);
+      if (!result.changes) throw Error("Account name already registered");
+    });
   }
   markLoginChange(id) {
     this.db
@@ -176,7 +245,7 @@ export class Hub {
     });
   }
   setRoute(data) {
-    const { provider, purpose, order } = routeInput.parse(data);
+    const { provider, purpose, order, excludeAll } = routeInput.parse(data);
     return this.transaction(() => {
       if (new Set(order).size !== order.length) throw Error("Duplicate account in route");
       for (const id of order) {
@@ -184,7 +253,9 @@ export class Hub {
         if (a.provider !== provider || !supports(a, purpose)) throw Error("Incompatible account in route");
       }
       this.db.prepare("DELETE FROM route WHERE provider=? AND purpose=?").run(provider, purpose);
-      if (order.length)
+      // The CLI and existing clients use [] to reset. Only an explicit opt-out
+      // persists an empty route, which selects no accounts for automatic calls.
+      if (order.length || excludeAll)
         this.db.prepare("INSERT INTO route VALUES(?,?,?)").run(provider, purpose, JSON.stringify(order));
       return { provider, purpose, order };
     });
@@ -207,6 +278,8 @@ export class Hub {
     const route = this.db
       .prepare("SELECT ids FROM route WHERE provider=? AND purpose=?")
       .get(provider, purpose);
+    if (!account && route?.ids === "[]")
+      throw Error("All accounts excluded from automatic routing for " + provider + "/" + purpose);
     const selected = account
       ? [this.get(account)]
       : route
@@ -294,6 +367,17 @@ CREATE TABLE IF NOT EXISTS account(
 CREATE UNIQUE INDEX IF NOT EXISTS system_login ON account(provider) WHERE mode='system';
 CREATE TABLE IF NOT EXISTS login_revision(accountId TEXT PRIMARY KEY REFERENCES account(id), revision INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS account_alias(accountId TEXT PRIMARY KEY REFERENCES account(id), alias TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS account_call_id(
+  callId TEXT PRIMARY KEY, accountId TEXT NOT NULL REFERENCES account(id), active INTEGER NOT NULL CHECK(active IN (0,1))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS current_call_id ON account_call_id(accountId) WHERE active=1;
+-- Enforce a shared namespace even if an older client registers an account.
+CREATE TRIGGER IF NOT EXISTS reserve_call_id BEFORE INSERT ON account
+WHEN EXISTS(SELECT 1 FROM account_call_id WHERE callId=NEW.id)
+BEGIN SELECT RAISE(ABORT, 'Account name already registered'); END;
+CREATE TRIGGER IF NOT EXISTS reserve_account_id BEFORE INSERT ON account_call_id
+WHEN EXISTS(SELECT 1 FROM account WHERE id=NEW.callId)
+BEGIN SELECT RAISE(ABORT, 'Account name already registered'); END;
 CREATE TABLE IF NOT EXISTS limits(accountId TEXT PRIMARY KEY REFERENCES account(id),data TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS limit_backoff(accountId TEXT PRIMARY KEY REFERENCES account(id),retryAfter INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS pin(provider TEXT,session TEXT,accountId TEXT REFERENCES account(id),PRIMARY KEY(provider,session)) STRICT;

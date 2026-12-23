@@ -38,6 +38,8 @@ const states = {
   skipped: "건너뜀",
 };
 const routeDrafts = new Map();
+const savingRoutes = new Set();
+let cancelOrderDrag;
 const currentRoute = () => $("service").value + "/" + $("purpose").value;
 let view,
   filter = "all",
@@ -135,6 +137,7 @@ async function request(url = "/api/summary", data, identityId) {
 const identities = new Map();
 const lookups = new Map();
 const byId = (id) => view.accounts.find((a) => a.id === id);
+const callId = (a) => a.callId ?? a.id;
 function clearIdentity(id) {
   clearTimeout(lookups.get(id)?.timer);
   lookups.delete(id);
@@ -179,14 +182,14 @@ document.addEventListener("visibilitychange", () => {
 function showName(el, a) {
   const name = a.mode === "key" ? a.keyRef : identities.get(a.id);
   el.replaceChildren();
-  if (name) el.append(node("b", name));
-  if (a.alias && name !== a.alias) el.append(node("b", a.alias, name ? "alias" : ""));
+  if (a.alias) el.append(node("b", a.alias, "alias"));
+  if (name && name !== a.alias) el.append(node(a.alias ? "span" : "b", name, "loginName"));
   if (!name && !a.alias && !pendingAction(a)) {
     if (lookups.get(a.id)?.failed)
       el.append(node("span", "계정 정보를 불러오지 못했습니다. 새로고침하세요."));
     else if (!identities.has(a.id)) el.append(node("span", "계정 정보 확인 중…"));
     else if (!["unchecked", "login-required"].includes(a.status))
-      el.append(node("span", "사용자 정보 없음 · 별칭 설정 가능"));
+      el.append(node("span", "로그인 정보 없음 · 표시 이름 설정 가능"));
   }
 }
 function accountInfo(a, grouped = false) {
@@ -196,7 +199,9 @@ function accountInfo(a, grouped = false) {
   showName(name, a);
   const meta = node("div", undefined, "accountMeta");
   const mode = grouped ? modes[a.mode] : providers[a.provider] + " · " + modes[a.mode];
-  meta.append(node("strong", a.id), node("span", mode));
+  const reference = node("span", "호출 ID ", "callRef");
+  reference.append(node("strong", callId(a)));
+  meta.append(reference, node("span", mode));
   info.append(name, meta);
   return info;
 }
@@ -221,9 +226,13 @@ function render() {
   $("recent").replaceChildren(
     ...view.recent.map((e) => {
       const row = node("div", undefined, "row activity");
+      const a = byId(e.accountId);
+      const who = node("div", undefined, "identity");
+      if (a?.alias) who.append(node("strong", a.alias));
+      who.append(node("span", "호출 ID " + (a ? callId(a) : e.accountId)));
       row.append(
         node("span", new Date(e.at).toLocaleString("ko-KR")),
-        node("strong", e.accountId),
+        who,
         node("span", purposes[e.purpose] || e.purpose),
         node("b", states[e.status] || e.status, "badge " + e.status),
         node("span", e.elapsed + " ms"),
@@ -374,7 +383,7 @@ function account(a) {
   num.min = "0";
   num.max = "9999";
   num.value = a.priority;
-  num.setAttribute("aria-label", a.id + " 우선순위");
+  num.setAttribute("aria-label", callId(a) + " 우선순위");
   num.onchange = async () => {
     try {
       if (!num.value || !num.checkValidity()) throw Error("0에서 9999 사이의 숫자를 입력하세요.");
@@ -409,7 +418,7 @@ function account(a) {
   );
   toggle.id = "enabled-" + a.id;
   toggle.setAttribute("aria-pressed", String(a.enabled));
-  toggle.setAttribute("aria-label", a.id + " 활성화");
+  toggle.setAttribute("aria-label", callId(a) + " 활성화");
   toggle.title = "허브 호출만 켜거나 끕니다. 로그인 상태는 유지됩니다.";
   const controls = node("div", undefined, "accountControls");
   controls.append(rank, actions);
@@ -463,15 +472,21 @@ function showManagedAccount(a) {
   $("login").classList.toggle("small", signedIn);
   $("relogin").classList.toggle("small", !signedIn);
 }
+let originalNames;
+function fillNames(a) {
+  originalNames = { expectedAlias: a.alias || "", expectedCallId: callId(a) };
+  $("alias").value = originalNames.expectedAlias;
+  $("callId").value = originalNames.expectedCallId;
+}
 function openManager(id) {
   managedId = id;
   dialogVersion++;
   clearSteps();
   disableAuthActions(false);
-  $("saveAlias").disabled = $("checkLogin").disabled = false;
+  $("alias").disabled = $("callId").disabled = $("saveAlias").disabled = $("checkLogin").disabled = false;
   const a = byId(id);
   showManagedAccount(a);
-  $("alias").value = a.alias || "";
+  fillNames(a);
   $("aliasMessage").textContent = "";
   $("signInTitle").textContent = a.mode === "key" ? "API 키 연결" : "로그인 관리";
   $("scope").textContent = {
@@ -481,7 +496,7 @@ function openManager(id) {
     key:
       "서버의 환경 변수 " +
       a.keyRef +
-      "에서 키를 읽습니다. 키를 변경한 뒤 서비스를 다시 시작하세요. 별칭에는 키 값을 입력하지 마세요.",
+      "에서 키를 읽습니다. 키를 변경한 뒤 서비스를 다시 시작하세요. 표시 이름에는 키 값을 입력하지 마세요.",
   }[a.mode];
   const action = pendingAction(a);
   const job = authJobs.get(id);
@@ -515,19 +530,30 @@ $("aliasForm").onsubmit = async (event) => {
   event.preventDefault();
   const id = managedId;
   const version = dialogVersion;
-  $("saveAlias").disabled = true;
+  $("alias").disabled = $("callId").disabled = $("saveAlias").disabled = true;
   try {
-    await request("/api/alias", { id, alias: $("alias").value.trim() });
+    await request("/api/names", {
+      id,
+      alias: $("alias").value.trim(),
+      callId: $("callId").value,
+      ...originalNames,
+    });
     if (version !== dialogVersion) return;
     showManagedAccount(byId(id));
-    $("aliasMessage").textContent = "별칭을 저장했습니다.";
+    fillNames(byId(id));
+    $("aliasMessage").classList.remove("nameError");
+    $("aliasMessage").textContent = "저장했습니다.";
   } catch (error) {
-    if (version === dialogVersion) $("aliasMessage").textContent = error.message;
+    if (version === dialogVersion) {
+      $("aliasMessage").classList.add("nameError");
+      $("aliasMessage").textContent = error.message;
+    }
   } finally {
-    if (version === dialogVersion) $("saveAlias").disabled = false;
+    if (version === dialogVersion)
+      $("alias").disabled = $("callId").disabled = $("saveAlias").disabled = false;
   }
 };
-$("alias").oninput = () => ($("aliasMessage").textContent = "");
+$("alias").oninput = $("callId").oninput = () => ($("aliasMessage").textContent = "");
 function clearSteps() {
   $("authSteps").hidden = $("authUrl").hidden = $("deviceStep").hidden = $("commandStep").hidden = true;
   $("authUrl").removeAttribute("href");
@@ -608,7 +634,7 @@ for (const [action, label] of Object.entries(authLabels)) {
       return;
     }
     $("authError").textContent = "";
-    const target = [identities.get(a.id), a.alias, a.id].filter(Boolean).join(" · ");
+    const target = [a.alias, identities.get(a.id), "호출 ID " + callId(a)].filter(Boolean).join(" · ");
     const scope =
       a.mode === "system"
         ? "기본 CLI와 이 로그인을 사용하는 다른 프로그램에도 영향을 줍니다."
@@ -723,7 +749,9 @@ async function runAuth(id, action, op, resume = false) {
   else {
     const message =
       result.message || (result.state === "done" ? authLabels[action] + " 완료" : "인증 결과를 확인하세요.");
-    backgroundNotices.push(id + " · " + message + (result.command ? " ‘터미널 안내’를 확인하세요." : ""));
+    backgroundNotices.push(
+      callId(byId(id)) + " · " + message + (result.command ? " ‘터미널 안내’를 확인하세요." : ""),
+    );
     flushNotices();
   }
   try {
@@ -772,95 +800,211 @@ function setPurpose() {
   );
   loadOrder();
 }
-function loadOrder() {
-  const p = $("service").value,
-    t = $("purpose").value;
-  order = [
-    ...(routeDrafts.get(currentRoute()) ??
-      view?.routes.find((r) => r.provider === p && r.purpose === t)?.order ??
-      []),
-  ];
-  renderOrder();
+// A null draft restores automatic selection. An empty array explicitly excludes every account.
+function selectedRoute() {
+  if (routeDrafts.has(currentRoute())) return routeDrafts.get(currentRoute());
+  return view?.routes.find((r) => r.provider === $("service").value && r.purpose === $("purpose").value)
+    ?.order;
 }
-function renderOrder() {
+function loadOrder() {
+  cancelOrderDrag?.();
   const p = $("service").value,
     t = $("purpose").value;
   const list = (view?.accounts || []).filter(
     (a) => a.provider === p && !(t === "analysis" && a.mode === "key"),
   );
-  const choices = [...order, ...list.filter((a) => !order.includes(a.id)).map((a) => a.id)];
-  $("save").textContent = routeDrafts.has(currentRoute()) ? "변경한 순서 저장" : "순서 저장";
-  const target = $("order");
-  target.replaceChildren();
-  for (const id of choices) {
-    const a = list.find((x) => x.id === id);
-    if (!a) continue;
-    const i = order.indexOf(id);
-    const row = node("div", undefined, "orderRow");
-    row.append(node("b", i < 0 ? "–" : String(i + 1), "rank"), accountInfo(a));
-    if (!a.enabled) row.append(node("span", "꺼짐", "badge"));
-    if (i >= 0) {
-      for (const [delta, icon] of [
-        [-1, "↑"],
-        [1, "↓"],
-      ]) {
-        const j = i + delta;
-        const b = button(icon, () => {
-          [order[i], order[j]] = [order[j], order[i]];
-          routeDrafts.set(currentRoute(), [...order]);
-          renderOrder();
-        });
-        b.disabled = j < 0 || j >= order.length;
-        b.setAttribute("aria-label", id + (delta < 0 ? " 위로" : " 아래로"));
-        row.append(b);
-      }
-    }
-    row.append(
-      button(i < 0 ? "추가" : "제외", () => {
-        if (i < 0) order.push(id);
-        else order.splice(i, 1);
-        routeDrafts.set(currentRoute(), [...order]);
-        renderOrder();
-      }),
-    );
-    target.append(row);
+  const group = view?.defaultBilling?.[p]?.[t];
+  const manual = selectedRoute();
+  const defaults = list.filter((a) => a.enabled && group === (a.mode === "key" ? "api" : "login"));
+  order = manual ? [...manual] : defaults.map((a) => a.id);
+  const remaining = list.filter((a) => !order.includes(a.id));
+  $("order").replaceChildren(...order.map((id, i) => orderRow(byId(id), i)));
+  $("available").replaceChildren(...remaining.map((a) => orderRow(a, -1)));
+  $("excluded").hidden = !remaining.length;
+  const dirty = routeDrafts.has(currentRoute());
+  const excludedAll = manual?.length === 0;
+  $("orderMode").textContent =
+    (excludedAll ? "모두 제외" : manual ? "직접 지정" : "기본 순서") + (dirty ? " · 저장 전" : "");
+  $("resetOrder").disabled = !manual;
+  $("save").disabled =
+    savingRoutes.has(currentRoute()) || (manual && order.length > 128) || (!list.length && !dirty);
+  $("save").textContent = dirty ? (excludedAll ? "모두 제외하고 저장" : "변경한 순서 저장") : "순서 저장";
+  $("orderNotice").textContent = "";
+  if (!order.length) {
+    const text = manual
+      ? dirty
+        ? "저장하면 이 기능에서 계정을 자동으로 선택하지 않습니다."
+        : "이 기능에서 모든 계정을 제외했습니다. 계정을 추가하거나 기본 순서로 복원하세요."
+      : !list.length
+        ? "이 기능에 등록된 계정이 없습니다."
+        : "기본 순서에 사용 가능한 계정이 없습니다.";
+    $("order").append(node("p", text, "empty"));
   }
-  if (!choices.length) target.append(node("p", "호환되는 계정이 없습니다.", "empty"));
-  const groups = new Set(list.filter((a) => order.includes(a.id)).map((a) => a.mode === "key"));
+  const groups = new Set(order.map((id) => byId(id).mode === "key"));
   const billing = $("billing");
-  if (groups.size > 1)
-    billing.textContent = "API 키와 로그인 계정을 함께 사용합니다. 폴백 시 별도 과금이 발생할 수 있습니다.";
+  billing.classList.toggle("paid", groups.has(true));
+  if (manual && order.length > 128) billing.textContent = "직접 지정할 수 있는 계정은 최대 128개입니다.";
+  else if (groups.size > 1)
+    billing.textContent =
+      "로그인 계정과 API 키를 함께 사용합니다. API 키로 전환하면 별도 요금이 발생할 수 있습니다.";
+  else if (groups.has(true)) billing.textContent = "API 키만 사용합니다. 별도 요금이 발생할 수 있습니다.";
+  else if (!manual && group === "login" && !order.length)
+    billing.textContent = "로그인 계정이 모두 꺼져 있습니다. API 키로 자동 전환하지 않습니다.";
   else if (order.length)
-    billing.textContent = groups.has(true)
-      ? "지정한 API 키만 사용합니다. 별도 과금이 발생할 수 있습니다."
-      : "지정한 로그인 계정만 사용합니다.";
-  else {
-    const group = view?.defaultBilling?.[p]?.[t];
-    if (group === "api")
-      billing.textContent = "기본 설정 · API 키만 사용합니다. 별도 과금이 발생할 수 있습니다.";
-    else if (group === "login")
-      billing.textContent = list.some((a) => a.enabled && a.mode !== "key")
-        ? "기본 설정 · 로그인 계정만 사용합니다. 우선순위가 같으면 로그인이 우선입니다."
-        : "기본 설정 · 로그인 계정이 모두 꺼져 있습니다. API 키로 자동 전환하지 않습니다.";
-    else billing.textContent = "기본 설정으로 사용할 수 있는 계정이 없습니다.";
-  }
+    billing.textContent = manual
+      ? "목록에 있는 로그인 계정만 사용합니다."
+      : "우선순위 숫자가 낮은 로그인 계정부터 사용합니다.";
+  else billing.textContent = "";
 }
+function editOrder(next, message, focusId) {
+  routeDrafts.set(currentRoute(), next);
+  loadOrder();
+  $("orderNotice").textContent = message;
+  if (focusId) $(focusId)?.focus();
+}
+function moveAccount(from, to, focusId) {
+  if (from === to) return;
+  const next = [...order];
+  const [id] = next.splice(from, 1);
+  next.splice(to, 0, id);
+  editOrder(next, callId(byId(id)) + " 계정을 " + (to + 1) + "번째로 옮겼습니다.", focusId);
+}
+function orderRow(a, index) {
+  const included = index >= 0;
+  const row = node("div", undefined, "orderRow");
+  row.dataset.id = a.id;
+  row.setAttribute("role", "listitem");
+  if (included) {
+    const handle = node("span", undefined, "dragHandle");
+    handle.setAttribute("aria-hidden", "true");
+    handle.title = "드래그해서 이동";
+    if (order.length > 1) handle.onpointerdown = (event) => startOrderDrag(event, index);
+    else handle.classList.add("inactive");
+    row.append(handle, node("b", index + 1, "rank"));
+  }
+  row.append(accountInfo(a));
+  const controls = node("div", undefined, "orderActions");
+  if (!a.enabled) controls.append(node("span", "꺼짐", "badge"));
+  if (included) {
+    for (const [delta, icon, label] of [
+      [-1, "↑", "위로"],
+      [1, "↓", "아래로"],
+    ]) {
+      const to = index + delta;
+      const b = button(icon, () => {
+        const direction = to + delta < 0 || to + delta >= order.length ? -delta : delta;
+        moveAccount(index, to, "move" + direction + "-" + a.id);
+      });
+      b.id = "move" + delta + "-" + a.id;
+      b.disabled = to < 0 || to >= order.length;
+      b.setAttribute("aria-label", callId(a) + " " + label);
+      b.title = label + " 이동";
+      controls.append(b);
+    }
+  }
+  const select = button(
+    included ? "제외" : "추가",
+    () => {
+      const next = included ? order.filter((id) => id !== a.id) : [...order, a.id];
+      const nextId = included ? (next[Math.min(index, next.length - 1)] ?? a.id) : a.id;
+      editOrder(
+        next,
+        callId(a) + (included ? " 계정을 제외했습니다." : " 계정을 추가했습니다."),
+        "select-" + nextId,
+      );
+    },
+    included ? "small exclude" : "small",
+  );
+  select.id = "select-" + a.id;
+  select.title = callId(a) + (included ? " 계정을 이 기능에서만 제외" : " 계정을 맨 아래에 추가");
+  controls.append(select);
+  row.append(controls);
+  return row;
+}
+function startOrderDrag(event, from) {
+  if (!event.isPrimary || event.button !== 0) return;
+  cancelOrderDrag?.();
+  const handle = event.currentTarget;
+  const list = $("order");
+  const rows = [...list.children];
+  const original = order;
+  const pointer = event.pointerId;
+  handle.setPointerCapture(pointer);
+  rows[from].classList.add("dragging");
+  let to = from,
+    marker,
+    scrollFrame;
+  function scrollAtEdge(e) {
+    const step = e.clientY < 48 ? -12 : e.clientY > innerHeight - 48 ? 12 : 0;
+    if (!step || (step < 0 ? to === 0 : to === rows.length - 1)) return;
+    scrollFrame = requestAnimationFrame(() => {
+      const previous = scrollY;
+      window.scrollBy(0, step);
+      if (scrollY !== previous) update(e);
+    });
+  }
+  function update(e) {
+    if (e.pointerId !== pointer) return;
+    cancelAnimationFrame(scrollFrame);
+    marker?.classList.remove("dropBefore", "dropAfter");
+    to = from;
+    for (const [i, row] of rows.entries()) {
+      const rect = row.getBoundingClientRect();
+      const middle = rect.top + rect.height / 2;
+      if (i < from && e.clientY <= middle) {
+        to = i;
+        break;
+      }
+      if (i > from && e.clientY >= middle) to = i;
+    }
+    marker = rows[to];
+    if (to !== from) marker.classList.add(to < from ? "dropBefore" : "dropAfter");
+    if (e.type === "pointermove") scrollAtEdge(e);
+  }
+  function finish(e) {
+    if (e.pointerId !== undefined && e.pointerId !== pointer) return;
+    if (e.type === "keydown" && e.key !== "Escape") return;
+    if (e.type === "pointerup") update(e);
+    cancelAnimationFrame(scrollFrame);
+    cancelOrderDrag = undefined;
+    marker?.classList.remove("dropBefore", "dropAfter");
+    rows[from].classList.remove("dragging");
+    handle.onpointermove = handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = null;
+    document.removeEventListener("keydown", finish);
+    window.removeEventListener("blur", finish);
+    if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
+    if (e.type === "pointerup" && original === order) moveAccount(from, to);
+  }
+  handle.onpointermove = update;
+  cancelOrderDrag = () => finish({ type: "cancel" });
+  window.addEventListener("blur", finish);
+  handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = finish;
+  document.addEventListener("keydown", finish);
+}
+$("resetOrder").onclick = () => editOrder(null, "저장하면 기본 우선순위를 따릅니다.");
 $("service").onchange = setPurpose;
 $("purpose").onchange = loadOrder;
 $("save").onclick = async () => {
+  const routeKey = currentRoute(),
+    draft = routeDrafts.get(routeKey),
+    manual = selectedRoute();
+  if (savingRoutes.has(routeKey)) return;
+  savingRoutes.add(routeKey);
   try {
-    const routeKey = currentRoute(),
-      draft = routeDrafts.get(routeKey);
+    $("save").disabled = true;
     await request("/api/routes", {
       provider: $("service").value,
       purpose: $("purpose").value,
-      order: [...order],
+      order: manual ?? [],
+      ...(manual?.length === 0 ? { excludeAll: true } : {}),
     });
     if (routeDrafts.get(routeKey) === draft) routeDrafts.delete(routeKey);
-    loadOrder();
     notice("호출 순서를 저장했습니다.");
   } catch (e) {
     notice(e.message);
+  } finally {
+    savingRoutes.delete(routeKey);
+    loadOrder();
   }
 };
 function mode() {
@@ -876,9 +1020,21 @@ function mode() {
     key: "키 값은 입력하지 마세요. 로그인 계정이 없거나 그보다 숫자가 작으면 API 키가 기본이 되어 별도 과금될 수 있습니다.",
   }[m];
 }
-$("mode").onchange = $("provider").onchange = mode;
+function suggestId() {
+  const input = $("create").elements.namedItem("id");
+  if (!input.value || input.value === input.dataset.suggestion) {
+    input.value = input.dataset.suggestion = view?.suggestedIds?.[$("provider").value] ?? "";
+  }
+}
+$("mode").onchange = mode;
+$("provider").onchange = () => {
+  mode();
+  suggestId();
+};
 $("add").onclick = () => {
   $("create").reset();
+  if (filter !== "all") $("provider").value = filter;
+  suggestId();
   $("formError").textContent = "";
   mode();
   $("dialog").showModal();

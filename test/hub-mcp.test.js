@@ -152,6 +152,19 @@ test("tmux pins persist after reordering, cross-process leases exclude duplicate
       (await dispatch(second, "llm_tmux_status", args, {}, () => ({ id: current().account.id }))).id,
       "two",
     );
+    h.setNames("two", { callId: "first-name" });
+    h.setNames("two", { callId: "new-name" });
+    for (const account of ["two", "first-name", "new-name"]) {
+      const result = await dispatch(second, "llm_tmux_status", { ...args, account }, {}, (input) => {
+        assert.equal(input.account, "two");
+        assert.equal(current().account.id, "two");
+        return { paneText: "two", path: current().env.HOME };
+      });
+      assert.equal(result.accountId, "new-name");
+      assert.equal(result.paneText, "two");
+      assert.equal(result.path, path.join(h.profiles, "two"));
+      assert.equal(pinned(h, "muse", "ask"), "two");
+    }
     await assert.rejects(
       dispatch(h, "llm_tmux_status", { ...args, account: "one" }, {}, () => assert.fail()),
       /pinned/,
@@ -195,6 +208,17 @@ test("managed paid video replay requires no enabled account and does not submit 
     generateMuseVideo(args, () => assert.fail()),
   );
   assert.equal(replay.accountId, "m1");
+  h.setNames("m1", { callId: "muse-work" });
+  const renamed = await dispatch(h, "llm_muse_video", { ...options, account: "muse-work" }, {}, (args) =>
+    generateMuseVideo(args, () => assert.fail()),
+  );
+  assert.equal(renamed.accountId, "muse-work");
+  assert.equal(renamed.nonce, replay.nonce);
+  assert.equal(renamed.reused, true);
+  const { listRequests } = await import("../src/history.js");
+  const history = await dispatch(h, "llm_requests", { nonce: replay.nonce }, {}, listRequests);
+  assert.equal(history.requests[0].accountId, "muse-work");
+  assert.equal((await listRequests({ stateDir: h.state })).requests[0].accountId, "m1");
   await assert.rejects(
     dispatch(h, "llm_muse_video", { ...options, account: "m2" }, {}, (args) =>
       generateMuseVideo(args, () => assert.fail()),
@@ -241,6 +265,20 @@ test("managed stdio binary exposes all 23 tools and serves account routing in a 
     const summary = JSON.parse(response.content[0].text);
     assert.equal(summary.accounts[0].id, "local-test");
     assert.deepEqual(summary.routes[0].order, ["local-test"]);
+    h.setNames("local-test", { callId: "codex-main", alias: "private@example.com" });
+    const changed = await client.callTool({ name: "hub_accounts", arguments: {} });
+    assert.doesNotMatch(changed.content[0].text, /local-test|private@example|alias/);
+    const next = JSON.parse(changed.content[0].text);
+    assert.equal(next.accounts[0].id, "codex-main");
+    assert.deepEqual(next.routes[0].order, ["codex-main"]);
+    h.cool("local-test", 30000);
+    const error = await client.callTool({
+      name: "llm_headless_ask",
+      arguments: { provider: "codex", markdown: "must never run" },
+    });
+    assert.equal(error.isError, true);
+    assert.match(error.content[0].text, /codex-main=cooldown/);
+    assert.doesNotMatch(error.content[0].text, /local-test|private@example/);
   } finally {
     await client.close();
   }
