@@ -1,7 +1,14 @@
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { Hub, defaultHome } from "../src/hub/store.js";
-import { frames, send, messageSchema, runDesktop, serveTransfer } from "../src/hub/transfer-ssh.js";
+import {
+  frames,
+  send,
+  messageSchema,
+  runDesktop,
+  serveTransfer,
+  serviceKeyEnvironment,
+} from "../src/hub/transfer-ssh.js";
 import { TransferError } from "../src/hub/transfer.js";
 
 const [action, pid] = process.argv.slice(2);
@@ -29,7 +36,10 @@ try {
     }
     if (!existsSync(path.join(defaultHome(), "hub.sqlite"))) throw Error("Unknown service");
     hub = new Hub();
-    await serveTransfer(hub, process.stdin, process.stdout);
+    // Only compare the explicitly registered references from the running
+    // service. Do not install its secrets in the SSH process environment.
+    const keyEnvironment = serviceKeyEnvironment(hub, env);
+    await serveTransfer(hub, process.stdin, process.stdout, keyEnvironment);
   } else throw Error("Desktop or server required");
 } catch (e) {
   // Diagnostics from SSH, validation and providers may contain private data.

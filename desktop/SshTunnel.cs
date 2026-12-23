@@ -104,6 +104,10 @@ internal sealed class SshTunnel : IDisposable
             RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false)
         };
+        // Keep SendEnv rules from forwarding local keys when opening the dashboard.
+        foreach (string name in start.Environment.Keys
+            .Where(name => name.StartsWith("HUB_KEY_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.Environment.Remove(name);
         foreach (string arg in new[]
         {
             "-T", "-a", "-x", "-S", "none",

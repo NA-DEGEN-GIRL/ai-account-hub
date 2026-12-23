@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { acquire } from "./locks.js";
+import { isPrivateKeyRef } from "./private-keys.js";
 import { inventory, preview, prepare, receive, requestSchema, TransferError } from "./transfer.js";
 
 const profile = z.object({
@@ -11,6 +12,20 @@ const profile = z.object({
 });
 export const messageSchema = profile.extend({ request: requestSchema }).strict();
 const limit = 8 * 1024 * 1024;
+// The service environment is fixed, but an account may be registered while
+// another item is importing. Resolve only references still registered at
+// each read, including the duplicate check inside the write transaction.
+export function serviceKeyEnvironment(hub, entries) {
+  const registered = hub.db.prepare("SELECT 1 FROM account WHERE mode='key' AND keyRef=?");
+  return new Proxy(Object.create(null), {
+    get(_, ref) {
+      if (typeof ref !== "string" || !/^HUB_KEY_[A-Z0-9_]{1,72}$/.test(ref) || isPrivateKeyRef(ref)) return;
+      if (!registered.get(ref)) return;
+      return entries.find((entry) => entry.startsWith(ref + "="))?.slice(ref.length + 1);
+    },
+  });
+}
+
 export function sshArgs(input) {
   const { host, port } = profile.parse(input);
   // Invoke the same Node executable and release as the systemd service.
@@ -71,7 +86,7 @@ export async function* frames(stream) {
       const message = JSON.parse(line);
       if (message?.error)
         throw new TransferError(
-          ["busy", "changed", "update", "ssh"].includes(message.error) ? message.error : "failed",
+          ["busy", "changed", "update", "ssh", "names"].includes(message.error) ? message.error : "failed",
         );
       yield message;
       chunks = [];
@@ -91,11 +106,11 @@ async function next(iterator) {
   if (done) throw new TransferError("ssh");
   return value;
 }
-export async function serveTransfer(hub, input, output) {
+export async function serveTransfer(hub, input, output, keyEnvironment = process.env) {
   const release = acquire(hub, "transfer:receive");
   if (!release) throw new TransferError("busy");
   try {
-    const target = await inventory(hub);
+    const target = await inventory(hub, false, keyEnvironment);
     await send(output, target);
     const packet = await next(frames(input));
     if (packet.action === "close") return;
@@ -107,7 +122,7 @@ export async function serveTransfer(hub, input, output) {
     try {
       if (input.readableEnded || input.destroyed || output.destroyed) disconnect();
       input.resume();
-      await send(output, await receive(hub, target, packet));
+      await send(output, await receive(hub, target, packet, keyEnvironment));
     } finally {
       for (const event of ["end", "close", "error"]) input.off(event, disconnect);
       for (const event of ["close", "error"]) output.off(event, disconnect);
@@ -153,6 +168,9 @@ export async function runDesktop(hub, message) {
   if (!ssh) throw new TransferError("ssh");
   const child = spawn(ssh, sshArgs(message), {
     windowsHide: true,
+    // OpenSSH may have user-configured SendEnv rules. Keep Hub variables
+    // out of its environment even when copying one of the named accounts.
+    env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^HUB_KEY_/i.test(name))),
     stdio: ["pipe", "pipe", "ignore"],
     timeout: 220000,
   });

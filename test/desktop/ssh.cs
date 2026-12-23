@@ -28,6 +28,16 @@ using (var incumbent = new TcpListener(IPAddress.Loopback, 0))
 {
     incumbent.Start();
     int busy = ((IPEndPoint)incumbent.LocalEndpoint).Port;
+    string sentinel = "Hub_Key_" + Guid.NewGuid().ToString("N");
+    Environment.SetEnvironmentVariable(sentinel, "test-only");
+    try
+    {
+        var command = SshTunnel.ClientCommand("example.invalid", busy);
+        Check(!command.Environment.Keys.Any(name => name.StartsWith("HUB_KEY_", StringComparison.OrdinalIgnoreCase)),
+            "The tunnel inherited a local API key variable.");
+        Check(Environment.GetEnvironmentVariable(sentinel) == "test-only", "The app environment changed.");
+    }
+    finally { Environment.SetEnvironmentVariable(sentinel, null); }
     await RequireRejection("-oProxyCommand", busy, "별칭");
     await RequireRejection("alias\n", busy, "별칭");
     await RequireRejection("invalid alias", busy, "별칭");

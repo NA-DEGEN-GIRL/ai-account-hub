@@ -6,6 +6,8 @@ import { statSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "no
 import path from "node:path";
 import { Hub } from "../src/hub/store.js";
 import { acquire } from "../src/hub/locks.js";
+import { readSettings, saveDefaults } from "../src/hub/model-defaults.js";
+import { managePrivateKey, resolveApiKey } from "../src/hub/private-keys.js";
 import { inventory, prepare, preview, receive } from "../src/hub/transfer.js";
 import { exchange, serveTransfer, sshArgs, frames, send } from "../src/hub/transfer-ssh.js";
 import { IS_WINDOWS, tempDir, installFakeClis, shellQuote } from "./helpers.js";
@@ -135,13 +137,14 @@ async function roundtrip(from, to, request) {
     back.destroy();
   }
 }
-test("two-party transfer keeps duplicate logins, quarantines keys and disambiguates call IDs and orphan folders", async (t) => {
+test("two-party transfer keeps duplicate logins, skips missing keys and disambiguates call IDs and orphan folders", async (t) => {
   const { from, to } = await setup(t);
   const original = add(from, "one"),
     originalData = readFileSync(path.join(original, "auth.json"), "utf8");
   add(from, "two", "claude");
   add(from, "already");
-  from.add({ provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST", id: "key" });
+  const keyRef = "HUB_KEY_MISSING_" + randomUUID().replaceAll("-", "").toUpperCase();
+  from.add({ provider: "codex", mode: "key", keyRef, id: "key" });
   from.setNames("one", { callId: "display" });
   add(to, "different", "codex", "already");
   to.setNames("different", { callId: "display" });
@@ -151,7 +154,9 @@ test("two-party transfer keeps duplicate logins, quarantines keys and disambigua
   const rows = Object.fromEntries(p.rows.map((a) => [a.id, a]));
   assert.equal(rows.display.targetId, "display-3");
   assert.equal(rows.already.status, "duplicate");
-  assert.equal(rows.key.status, "unsupported");
+  assert.equal(rows.key.apiKey, true);
+  assert.equal(rows.key.status, "missing-key");
+  assert.equal(rows.key.portable, false);
   assert.equal(rows.two.portable, true);
   assert.equal(to.list().length, 1);
   const r = await roundtrip(from, to, {
@@ -184,6 +189,41 @@ test("two-party transfer keeps duplicate logins, quarantines keys and disambigua
   }
   const repeated = await roundtrip(from, to, { action: "preview" });
   assert.equal(repeated.rows.filter((x) => x.status === "duplicate").length, 3);
+});
+test("a mixed transfer keeps login settings without activating a copied key or importing paid routes", async (t) => {
+  const { from, to } = await setup(t);
+  add(from, "login");
+  const provider = "codex",
+    key = "fake-mixed-transfer-key";
+  await managePrivateKey(from, "add", { provider, id: "metered", mode: "key", key });
+  from.setRoute({ provider, purpose: "chat", order: ["login", "metered"] });
+  from.setRoute({ provider, purpose: "image", order: ["metered"] });
+  from.setRoute({ provider, purpose: "analysis", order: ["login"] });
+  const defaults = { chat: { model: "gpt-6.3-astra", effort: "high" } };
+  saveDefaults(from, { provider, defaults, expectedRevision: 0 });
+  const p = await roundtrip(from, to, { action: "preview" });
+  const result = await roundtrip(from, to, {
+    action: "apply",
+    stamp: p.stamp,
+    ids: ["metered", "login"],
+    options: { ...opts, apiKeys: true, routes: true, defaults: true },
+  });
+  assert.deepEqual(
+    result.results.map((r) => r.status),
+    ["copied", "copied"],
+  );
+  assert.equal(to.get("login").enabled, true);
+  assert.equal(to.get("metered").enabled, false);
+  assert.equal(resolveApiKey(to, to.get("metered")), key);
+  assert.equal(from.get("metered").enabled, true);
+  assert.deepEqual(readSettings(to, provider).defaults, defaults);
+  assert.deepEqual(to.routes(), [{ provider, purpose: "analysis", order: ["login"] }]);
+  for (const purpose of ["chat", "image", "analysis"])
+    assert.deepEqual(
+      to.candidates(provider, purpose).map((a) => a.id),
+      ["login"],
+    );
+  assert.doesNotMatch(JSON.stringify([p, result, to.snapshot()]), /fake-login|fake-mixed-transfer-key/);
 });
 test("a failed status check removes only the files it created, never activates the profile or overrides routes", async (t) => {
   const { from, to } = await setup(t);

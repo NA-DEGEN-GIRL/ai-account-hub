@@ -10,6 +10,7 @@ import {
   openSync,
   readSync,
   renameSync,
+  rmdirSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -20,7 +21,8 @@ import { acquire, BusyError } from "./locks.js";
 const prefix = "HUB_KEY_PRIVATE_";
 const fresh = () => randomBytes(16).toString("hex").toUpperCase();
 const keyPattern = /^[!-~]{1,8192}$/;
-const keyInput = z.string().trim().regex(keyPattern);
+export const storedKeyValue = z.string().regex(keyPattern);
+const keyInput = z.string().trim().pipe(storedKeyValue);
 const registration = z.string().regex(/^[a-f0-9]{32}$/);
 const revision = z.number().int().nonnegative();
 const change = z.strictObject({
@@ -157,7 +159,7 @@ export function removePrivateKeyFile(hub, a, expected) {
   return true;
 }
 
-function add(hub, data) {
+function add(hub, data, beforeCreate) {
   const { key, ...input } = data;
   const value = keyInput.parse(key);
   if (input.mode !== "key" || Object.hasOwn(input, "keyRef")) throw Error("Invalid key account");
@@ -168,6 +170,7 @@ function add(hub, data) {
     hub.add(account, {
       privateKey: true,
       initialize(a) {
+        beforeCreate?.(a);
         created = createKey(hub, a, value);
         // A deleted registration can be recreated with the same ID. Do not let
         // an old dashboard's pending key change target the new registration.
@@ -177,6 +180,23 @@ function add(hub, data) {
     });
   } catch (error) {
     if (created) removePrivateKeyFile(hub, account, created);
+    throw error;
+  }
+}
+
+// Imported keys are never enabled by the sender. Recheck the destination
+// inside Hub.add's write transaction, and do not adopt an orphaned CLI home.
+export function importPrivateKey(hub, { targetId: id, provider, alias, apiKey }, verifyTarget) {
+  const folder = path.join(hub.profiles, id);
+  let created = false;
+  try {
+    add(hub, { id, provider, alias, mode: "key", key: apiKey, enabled: false, priority: 9999 }, () => {
+      verifyTarget();
+      mkdirSync(folder, { mode: 0o700 });
+      created = true;
+    });
+  } catch (error) {
+    if (created) rmdirSync(folder);
     throw error;
   }
 }

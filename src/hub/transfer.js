@@ -1,16 +1,19 @@
 import { mkdirSync, readdirSync, rmdirSync } from "node:fs";
 import path from "node:path";
+import { setImmediate as pollIO } from "node:timers/promises";
 import { z } from "zod";
 import { readIdentity } from "./identity.js";
 import { accountId, accountInput, providers } from "./store.js";
 import { acquire, serialized, withStableLogin, withCliUse } from "./locks.js";
 import { emailKey, fingerprint, installLogin, loginDescriptor, selectedLogin } from "./transfer-login.js";
 import { snapshotTransferSettings, applyTransferSettings } from "./transfer-settings.js";
+import { importPrivateKey, resolveApiKey, storedKeyValue } from "./private-keys.js";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const options = z.strictObject({
   names: z.boolean(),
   credentials: z.boolean(),
+  apiKeys: z.boolean().optional(),
   routes: z.boolean(),
   defaults: z.boolean(),
 });
@@ -79,7 +82,20 @@ function pending(hub) {
       .map((row) => [row.accountId, row.identityHash]),
   );
 }
-export async function inventory(hub, source = false) {
+// The provider-scoped comparison value stays between the two helpers. The
+// desktop only gets a transfer status and a stamp for the whole preview.
+function apiKeyDigest(provider, value) {
+  return fingerprint("hub-api-key-v2", provider, value);
+}
+function readApiKey(hub, account, env) {
+  const parsed = storedKeyValue.safeParse(resolveApiKey(hub, account, env));
+  return parsed.success ? parsed.data : undefined;
+}
+function currentKeyDigest(hub, account, env) {
+  const value = readApiKey(hub, account, env);
+  return value ? apiKeyDigest(account.provider, value) : null;
+}
+export async function inventory(hub, source = false, env = process.env) {
   const prior = state(hub);
   const waiting = source ? new Map() : pending(hub);
   const aliases = new Map(
@@ -92,7 +108,25 @@ export async function inventory(hub, source = false) {
     hub.list().map(async (a) => {
       let identity = null,
         busy = false;
-      if (a.mode !== "key") {
+      let key = null;
+      const callId = hub.callId(a.id);
+      let alias = aliases.get(a.id) ?? "";
+      if (a.mode === "key") {
+        try {
+          key = await withStableLogin(hub, a, () => {
+            const value = readApiKey(hub, a, env);
+            if (!value) return null;
+            // An old label can contain a subsequently assigned key. Never
+            // echo the value in a preview, target ID, result, or saved label.
+            if (alias.includes(value)) alias = "";
+            if (a.id.includes(value) || callId.includes(value)) throw new TransferError("names");
+            return apiKeyDigest(a.provider, value);
+          });
+        } catch (error) {
+          if (error instanceof TransferError) throw error;
+          busy = true;
+        }
+      } else {
         const signal = AbortSignal.timeout(20000);
         try {
           identity = await withStableLogin(hub, a, () =>
@@ -102,25 +136,25 @@ export async function inventory(hub, source = false) {
           busy = true;
         }
       }
-      const key = emailKey(a.provider, identity);
-      const { portable, subject } = key ? loginDescriptor(hub, a, key) : { portable: false, subject: null };
+      const isKey = a.mode === "key";
+      if (!isKey) key = emailKey(a.provider, identity);
+      const { portable, subject } =
+        !isKey && key ? loginDescriptor(hub, a, key) : { portable: !!key, subject: null };
       const row = {
         id: a.id,
-        callId: hub.callId(a.id),
+        callId,
         provider: a.provider,
         mode: a.mode,
         busy,
         key: key ?? waiting.get(a.id) ?? null,
         subject,
       };
-      return source
-        ? { ...row, identity, portable, alias: aliases.get(a.id) ?? "", enabled: a.enabled }
-        : row;
+      return source ? { ...row, identity, portable, alias, enabled: a.enabled } : row;
     }),
   );
   check(prior === state(hub));
   const blocked = providers.filter((provider) => billingConflict(hub, provider));
-  return { version: 1, revision: prior, accounts, blocked, reserved: reserved(hub) };
+  return { version: 2, revision: prior, accounts, blocked, reserved: reserved(hub) };
 }
 function billingConflict(hub, provider) {
   const before = hub.defaultBilling(provider);
@@ -131,7 +165,7 @@ function billingConflict(hub, provider) {
   return Object.keys(before).some((p) => before[p] === "api" && after[p] !== "api");
 }
 const targetSchema = z.strictObject({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
   blocked: z.array(z.enum(providers)),
   revision: digest,
   reserved: z.array(accountId),
@@ -159,31 +193,36 @@ function nextId(names, preferred) {
 export function preview(source, target, destination) {
   const remote = targetSchema.parse(target);
   const used = new Set(remote.reserved);
+  const seenKeys = new Set();
   const rows = source.accounts.map((a) => {
-    const same = remote.accounts.filter((b) => b.mode !== "key" && b.provider === a.provider);
+    const apiKey = a.mode === "key";
+    const same = remote.accounts.filter((b) => (b.mode === "key") === apiKey && b.provider === a.provider);
     const found = same.find((b) => (a.subject && b.subject === a.subject) || (a.key && b.key === a.key));
-    const repeated =
-      source.accounts.filter(
+    let status = "new";
+    if (apiKey && remote.version < 2) status = "update";
+    else if (a.busy) status = "busy";
+    else if (!a.key) status = apiKey ? "missing-key" : "unknown";
+    else if (found) status = "duplicate";
+    else if (apiKey) {
+      if (same.some((b) => b.busy)) status = "busy";
+      else if (seenKeys.has(a.key)) status = "repeated-key";
+      else seenKeys.add(a.key);
+    } else if (remote.blocked.includes(a.provider)) status = "billing";
+    else if (
+      same.some((b) => !b.key || b.busy) ||
+      source.accounts.some(
         (b) =>
-          b.provider === a.provider && ((a.key && a.key === b.key) || (a.subject && a.subject === b.subject)),
-      ).length > 1;
-    const status =
-      a.mode === "key"
-        ? "unsupported"
-        : a.busy
-          ? "busy"
-          : !a.key
-            ? "unknown"
-            : found
-              ? "duplicate"
-              : remote.blocked.includes(a.provider)
-                ? "billing"
-                : repeated || same.some((b) => !b.key || b.busy)
-                  ? "unknown"
-                  : "new";
+          b !== a &&
+          b.mode !== "key" &&
+          b.provider === a.provider &&
+          (a.key === b.key || (a.subject && a.subject === b.subject)),
+      )
+    )
+      status = "unknown";
     return {
       id: a.callId,
       provider: a.provider,
+      apiKey,
       identity: a.identity,
       alias: a.alias,
       status,
@@ -194,9 +233,9 @@ export function preview(source, target, destination) {
   return { stamp: fingerprint(destination, source, remote), rows };
 }
 
-// Only the selected login profiles are read under exclusive leases. No
-// credential is present in a preview, a result, a CLI argument, or an event.
-export async function prepare(hub, source, target, destination, request) {
+// Only explicitly selected credentials enter the SSH packet. Reread them
+// under exclusive leases and reject any change since the preview.
+export async function prepare(hub, source, target, destination, request, env = process.env) {
   const { ids, options: opts, stamp } = requestSchema.parse(request);
   const plan = preview(source, target, destination);
   check(stamp === plan.stamp && state(hub) === source.revision);
@@ -206,6 +245,7 @@ export async function prepare(hub, source, target, destination, request) {
     const row = plan.rows.find((row) => row.id === id);
     check(row?.status === "new");
     const a = source.accounts.find((a) => a.callId === id);
+    if (row.apiKey) check(opts.apiKeys === true && opts.credentials && row.portable && target.version === 2);
     const targetId = opts.names ? row.targetId : nextId(used, a.provider + "-import");
     const item = {
       sourceId: a.id,
@@ -213,7 +253,7 @@ export async function prepare(hub, source, target, destination, request) {
       provider: a.provider,
       key: a.key,
       subject: a.subject,
-      enabled: a.enabled,
+      enabled: row.apiKey ? false : a.enabled,
       targetId,
       alias: opts.names ? a.alias : "",
     };
@@ -229,7 +269,12 @@ export async function prepare(hub, source, target, destination, request) {
           async () => {
             check(state(hub) === source.revision);
             try {
-              item.login = selectedLogin(hub, a, a);
+              if (row.apiKey) {
+                const value = readApiKey(hub, hub.get(a.id), env);
+                check(value && apiKeyDigest(a.provider, value) === a.key);
+                item.kind = "key";
+                item.apiKey = value;
+              } else item.login = selectedLogin(hub, a, a);
             } catch {
               throw new TransferError("changed");
             }
@@ -242,7 +287,7 @@ export async function prepare(hub, source, target, destination, request) {
     }
     items.push(item);
   }
-  const selected = [...new Set(items.map((a) => a.provider))];
+  const selected = [...new Set(items.filter((a) => a.kind !== "key").map((a) => a.provider))];
   const settings = snapshotTransferSettings(hub, selected).map((s) => ({
     ...s,
     routes: opts.routes ? s.routes : [],
@@ -259,6 +304,8 @@ export async function prepare(hub, source, target, destination, request) {
     )
     .map(({ id, provider, subject, key }) => ({ id, provider, subject, key }));
   check(state(hub) === source.revision);
+  // Keep the login-only wire format usable with a 0.9.0 receiver.
+  if (target.version === 1) delete opts.apiKeys;
   return { revision: target.revision, options: opts, items, settings, existing };
 }
 
@@ -280,6 +327,8 @@ const packet = z.strictObject({
         key: digest,
         subject: digest.nullable(),
         enabled: z.boolean(),
+        kind: z.literal("key").optional(),
+        apiKey: storedKeyValue.optional(),
         login: z.unknown().optional(),
       }),
     )
@@ -308,13 +357,23 @@ function createPending(hub, item) {
   }
 }
 
-async function receiveOne(hub, item) {
+async function receiveOne(hub, item, env) {
   const id = item.targetId;
   const release = acquire(hub, "auth:" + id, { excludes: "use:" + id + ":*" });
   if (!release) return "busy";
   try {
     return await withCliUse(hub, item.provider, () =>
       serialized(hub, "probe:" + id, hub.stopping.signal, async () => {
+        if (item.kind === "key") {
+          hub.stopping.signal.throwIfAborted();
+          importPrivateKey(hub, item, () => {
+            for (const a of hub.list()) {
+              if (a.id !== id && a.mode === "key" && a.provider === item.provider)
+                check(currentKeyDigest(hub, a, env) !== item.key);
+            }
+          });
+          return "copied";
+        }
         const a = createPending(hub, item);
         if (!item.login) return "login";
         const ok = await installLogin(hub, a, item.login, item);
@@ -335,39 +394,86 @@ async function receiveOne(hub, item) {
   }
 }
 
-export async function receive(hub, target, input) {
-  const { revision, items, existing, settings, options: opts } = packet.parse(input);
+export async function receive(hub, target, input, env = process.env) {
+  const parsed = packet.safeParse(input);
+  check(parsed.success);
+  const { revision, items, existing, settings, options: opts } = parsed.data;
   check(revision === target.revision && state(hub) === revision);
   const used = new Set(target.reserved);
   const seen = [...target.accounts].filter((a) => a.mode !== "key");
+  const keys = target.accounts.filter((a) => a.mode === "key");
+  const seenKeys = new Set(keys.map((a) => a.key).filter(Boolean));
+  const keyProviders = new Set();
+  const sourceIds = new Set();
+  const callIds = new Set();
   const mapping = new Map(),
     results = [],
     held = [];
   const priorSettings = settingsState(hub);
   const accepted = new Set();
   for (const item of items) {
+    check(!used.has(item.targetId) && !sourceIds.has(item.sourceId) && !callIds.has(item.id));
+    used.add(item.targetId);
+    sourceIds.add(item.sourceId);
+    callIds.add(item.id);
+    if (item.kind === "key") {
+      check(
+        target.version === 2 &&
+          opts.apiKeys === true &&
+          opts.credentials &&
+          item.apiKey &&
+          ![item.alias, item.id, item.targetId, item.sourceId].some((field) => field.includes(item.apiKey)) &&
+          !item.enabled &&
+          item.subject === null &&
+          item.login === undefined &&
+          item.key === apiKeyDigest(item.provider, item.apiKey) &&
+          !seenKeys.has(item.key) &&
+          !keys.some((a) => a.provider === item.provider && a.busy),
+      );
+      check(
+        accountInput.safeParse({
+          id: item.targetId,
+          provider: item.provider,
+          mode: "key",
+          alias: item.alias,
+          keyRef: "HUB_KEY_IMPORT",
+        }).success,
+      );
+      seenKeys.add(item.key);
+      keyProviders.add(item.provider);
+      continue;
+    }
+    check(item.apiKey === undefined);
     check(
-      !used.has(item.targetId) &&
-        !seen.some(
-          (a) =>
-            a.provider === item.provider &&
-            (a.busy || !a.key || a.key === item.key || (item.subject && item.subject === a.subject)),
-        ),
+      !seen.some(
+        (a) =>
+          a.provider === item.provider &&
+          (a.busy || !a.key || a.key === item.key || (item.subject && item.subject === a.subject)),
+      ),
     );
     check(
       item.login === undefined ||
         (opts.credentials && item.subject && ["codex", "claude"].includes(item.provider)),
     );
     check(!billingConflict(hub, item.provider));
-    used.add(item.targetId);
     seen.push(item);
   }
   try {
     for (const a of target.accounts) {
-      if (a.mode === "key" || !items.some((i) => i.provider === a.provider)) continue;
+      const apiKey = a.mode === "key";
+      if (
+        apiKey
+          ? !keyProviders.has(a.provider)
+          : !items.some((i) => i.kind !== "key" && i.provider === a.provider)
+      )
+        continue;
       const unlock = acquire(hub, "use:" + a.id + ":transfer", { excludes: "auth:" + a.id });
       if (!unlock) throw new TransferError("busy");
       held.push(unlock);
+      if (apiKey) {
+        check(currentKeyDigest(hub, hub.get(a.id), env) === a.key);
+        continue;
+      }
       if (a.subject && a.key)
         for (const e of existing)
           if (e.provider === a.provider && e.subject === a.subject && e.key === a.key)
@@ -375,14 +481,17 @@ export async function receive(hub, target, input) {
     }
     check(state(hub) === revision);
     for (const item of items) {
+      // Key installation is synchronous. Let a pending SSH EOF reach the
+      // disconnect listener before each write, including the first one.
+      if (item.kind === "key") await pollIO();
       hub.stopping.signal.throwIfAborted();
       let status;
       try {
-        status = await receiveOne(hub, item);
+        status = await receiveOne(hub, item, env);
       } catch {
         status = "failed";
       }
-      if (status === "copied") {
+      if (status === "copied" && item.kind !== "key") {
         mapping.set(item.sourceId, item.targetId);
         accepted.add(item.provider);
       }
@@ -391,7 +500,8 @@ export async function receive(hub, target, input) {
     hub.stopping.signal.throwIfAborted();
     const allowed = settings.filter(
       (s) =>
-        accepted.has(s?.provider) && items.every((a) => a.provider !== s.provider || mapping.has(a.sourceId)),
+        accepted.has(s?.provider) &&
+        items.every((a) => a.kind === "key" || a.provider !== s.provider || mapping.has(a.sourceId)),
     );
     let counts = { routes: 0, defaults: 0, skipped: 0 };
     if (opts.routes || opts.defaults) {

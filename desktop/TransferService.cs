@@ -7,9 +7,9 @@ using System.ComponentModel;
 namespace AccountHub.Desktop;
 
 internal sealed record TransferRow(string Id, string Provider, string Alias, string? Identity,
-    string Status, string TargetId, bool Portable);
+    string Status, string TargetId, bool Portable, bool ApiKey);
 internal sealed record TransferPreview(string Stamp, TransferRow[] Rows);
-internal sealed record TransferOptions(bool Credentials, bool Names, bool Routes, bool Defaults);
+internal sealed record TransferOptions(bool Credentials, bool Names, bool Routes, bool Defaults, bool ApiKeys);
 internal sealed record TransferResult(string Id, string TargetId, string Status);
 internal sealed record TransferReport(TransferResult[] Results, int Routes, int Defaults, int Skipped);
 
@@ -67,7 +67,9 @@ internal static class TransferService
                 throw new UserErrorException(problem.GetString() switch
                 {
                     "changed" => "계정이나 설정이 변경됐습니다. 목록을 다시 확인해 주세요.",
+                    "names" => "계정 ID에 API 키가 포함돼 있습니다. 두 허브의 계정 이름과 호출 ID를 확인하세요.",
                     "busy" => "사용 중인 계정이 있습니다. 작업이 끝난 뒤 다시 확인해 주세요.",
+                    "missing-key" => "이 PC에서 API 키를 읽을 수 없습니다. 계정 관리에서 키를 직접 저장한 뒤 다시 확인하세요.",
                     "update" => "서버의 계정 전송 도구를 확인해 주세요. 두 곳에 같은 버전의 허브가 필요합니다.",
                     "ssh" => "SSH 연결 또는 원격 서비스를 확인해 주세요. 전송 중 끊겼다면 목록을 다시 불러와 완료된 계정을 확인하세요.",
                     _ => "전송을 완료하지 못했습니다. 서버의 계정 상태를 다시 확인하세요."
