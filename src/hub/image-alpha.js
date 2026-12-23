@@ -2,7 +2,7 @@ import { PNG } from "pngjs";
 
 // pngjs bounds decompression for non-interlaced images using the final IHDR.
 // Check that the inspected dimensions are the only ones the decoder can see.
-function readAlpha(data, { width, height }) {
+function readAlpha(data, { width, height }, layer = false) {
   if (
     width * height > 16777216 ||
     Math.max(width, height) > 16384 ||
@@ -30,14 +30,21 @@ function readAlpha(data, { width, height }) {
   let clear = false,
     visible = false,
     nonOpaque = false;
+  let emptyPixels = 0,
+    visiblePixels = 0;
+  const minimum = Math.max(2, Math.ceil((width * height) / 10000));
   for (let i = 3; i < pixels.length; i += 4) {
     const alpha = pixels[i];
     if (alpha === 0) clear = true;
     if (alpha > 0) visible = true;
     if (alpha < max) nonOpaque = true;
-    if (visible && clear) break;
+    if (layer) {
+      if (!alpha) emptyPixels++;
+      if (alpha >= max / 2) visiblePixels++;
+      if (emptyPixels >= minimum && visiblePixels >= minimum) break;
+    } else if (visible && clear) break;
   }
-  return { clear, visible, nonOpaque };
+  return { clear, visible, nonOpaque, hasCutout: emptyPixels >= minimum && visiblePixels >= minimum };
 }
 
 export function validateMask(mask, target) {
@@ -56,10 +63,10 @@ export function validateMask(mask, target) {
 
 // A paid output is always preserved. A colour channel or a filename alone
 // cannot prove that the returned image actually contains transparent pixels.
-export function checkTransparency(data, info) {
+export function checkTransparency(data, info, { layer = false } = {}) {
   if (info.format === "png") {
     try {
-      const alpha = readAlpha(data, info);
+      const alpha = readAlpha(data, info, layer);
       if (!alpha.nonOpaque)
         return {
           transparency: "opaque",
@@ -69,6 +76,11 @@ export function checkTransparency(data, info) {
         return {
           transparency: "unverified",
           warning: "The returned PNG has no visible pixels.",
+        };
+      if (layer && !alpha.hasCutout)
+        return {
+          transparency: "unverified",
+          warning: "A separate part needs both a clear background and a visible subject.",
         };
       return { transparency: "verified" };
     } catch {

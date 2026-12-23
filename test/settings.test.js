@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Hub } from "../src/hub/store.js";
+import { Hub, supports } from "../src/hub/store.js";
 import { listen } from "../src/hub/web.js";
 import { acquire, BusyError, withCliUse } from "../src/hub/locks.js";
 import { readSettings, saveDefaults } from "../src/hub/model-defaults.js";
@@ -124,7 +124,7 @@ test("each provider can persist independent supported features and effort-only c
   const { call, peer } = await fixture(t);
   for (const [id, defaults] of Object.entries({
     claude: { chat: { model: "claude-opus-5-6", effort: "max" } },
-    antigravity: { chat: { model: "gemini-4-carbon-high", effort: "high" } },
+    antigravity: { chat: { model: "gemini-4-carbon-high", effort: "high" }, image: { effort: "xhigh" } },
     grok: {
       chat: { model: "grok-4.7" },
       search: { effort: "high" },
@@ -136,6 +136,42 @@ test("each provider can persist independent supported features and effort-only c
     assert.deepEqual(result.features.map((x) => x.purpose).sort(), Object.keys(defaults).sort());
     assert.deepEqual(readSettings(peer, id).defaults, defaults);
   }
+});
+
+test("Nano Banana uses its own Gemini coordinator and validates the agy catalog independently of chat", async (t) => {
+  const { call, hub } = await fixture(t);
+  const provider = "antigravity";
+  for (const mode of ["system", "profile"]) assert.equal(supports({ provider, mode }, "image"), true);
+  for (const mode of ["key", "archived"]) assert.equal(supports({ provider, mode }, "image"), false);
+  const settings = await call("settings", { provider });
+  assert.deepEqual(settings.features.find((f) => f.purpose === "image").inherited, {
+    model: "gemini-4-neon",
+  });
+  for (const image of [
+    { model: "claude-opus-5-5-high" },
+    { model: "gemini-2.5-flash-image" },
+    { model: "gemini-3-pro-image-preview" },
+    { model: "gemini-4-carbon-xhigh" },
+    { model: "gemini-4-neon-low", effort: "high" },
+    { effort: "max" },
+  ])
+    await call("settings/save", { provider, defaults: { image }, expectedRevision: 0 }, 400);
+  await call("settings/save", { provider, defaults: { imageApi: {} }, expectedRevision: 0 }, 400);
+  hub.db
+    .prepare("INSERT INTO model_catalog VALUES (?,?)")
+    .run(
+      provider,
+      JSON.stringify({ checkedAt: Date.now(), models: [{ id: "gemini-4-neon-low", efforts: ["low"] }] }),
+    );
+  await call(
+    "settings/save",
+    { provider, defaults: { image: { effort: "high" } }, expectedRevision: 0 },
+    400,
+  );
+  const defaults = { chat: { model: "claude-opus-5-5-high" }, image: { effort: "low" } };
+  const saved = await call("settings/save", { provider, defaults, expectedRevision: 0 });
+  assert.deepEqual(saved.defaults, defaults);
+  assert.deepEqual(readSettings(hub, "codex").defaults, {});
 });
 
 test("saved choices follow the CLI's refreshed effort set across processes", async (t) => {

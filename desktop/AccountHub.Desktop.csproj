@@ -10,7 +10,7 @@
     <RootNamespace>AccountHub.Desktop</RootNamespace>
     <ApplicationIcon>Hub.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.9.4</Version>
+    <Version>0.9.5</Version>
     <DebugType>none</DebugType>
     <PublishReadyToRun>false</PublishReadyToRun>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>

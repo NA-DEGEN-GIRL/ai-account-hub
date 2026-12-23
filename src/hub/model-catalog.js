@@ -23,6 +23,9 @@ const lowToHigh = ["low", "medium", "high"];
 const toXHigh = [...lowToHigh, "xhigh"];
 const toMax = [...toXHigh, "max"];
 export const analysisModel = "gpt-6.3-astra";
+// agy selects Nano Banana internally. This is the Gemini model conducting the turn.
+export const agyImageModel = "gemini-4-neon";
+export const agyImageModelPattern = /^gemini-(?!.*\bimage\b)(?=.{1,70}$)[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 const toUltra = [...toMax, "ultra"];
 const levels = ["none", "minimal", ...toUltra, "persistent"];
 const variants = (name, efforts) => efforts.map((effort) => ({ id: name + "-" + effort, efforts: [effort] }));
@@ -43,7 +46,7 @@ const builtins = {
     { id: "gpt-5.5", efforts: toXHigh },
   ],
   antigravity: [
-    ...variants("gemini-4-neon", toXHigh),
+    ...variants(agyImageModel, toXHigh),
     ...variants("gemini-4-carbon", lowToHigh),
     ...variants("gemini-helium", toXHigh),
     ...variants("gemini-4-hydrogen", toXHigh),
@@ -330,6 +333,11 @@ export async function modelCatalog(hub, provider, { refresh = false } = {}) {
         ? "CLI 목록을 확인하지 못해 기존 목록을 표시합니다."
         : "활성화된 로그인 계정이 없습니다.",
     );
+  if (provider === "antigravity") {
+    result.imageModels = result.models.map((m) => m.id).filter((id) => agyImageModelPattern.test(id));
+    result.imageEfforts =
+      lookupEfforts(provider, agyImageModel, result.models) ?? modelEfforts(provider, agyImageModel);
+  }
   if (provider === "codex") {
     result.imageModels = [...new Set([...(saved.images || []), ...imageModels])];
     result.imageSource = saved.images ? "OpenAI API + 기본 목록" : basic;

@@ -55,12 +55,18 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   assert.ok(analysis.inputSchema.properties.mode.enum.includes("metadata"));
   const generate = tools.find((x) => x.name === "image_generate").inputSchema.properties;
   const edit = tools.find((x) => x.name === "image_edit").inputSchema.properties;
+  assert.ok(generate.provider.enum.includes("gemini"));
+  assert.ok(edit.provider.enum.includes("nano-banana"));
+  assert.equal(generate.extractPart, undefined);
+  assert.equal(edit.extractPart.type, "string");
   assert.equal(generate.referenceImages.items.type, "string");
   assert.equal(edit.mask.type, "string");
   assert.ok(edit.background.enum.includes("transparent"));
   for (const [name, args] of [
     ["image_generate", { mask: "ignored.png" }],
     ["image_generate", { images: ["original.png"] }],
+    ["image_generate", { provider: "unknown" }],
+    ["image_generate", { provider: "gemini", extractPart: "arm" }],
     ["image_edit", { images: ["original.png"], referenceImages: ["ignored.png"] }],
     ["video_understand", { videoPath: "clip.mp4", start: 12 }],
   ]) {
@@ -73,7 +79,10 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
       },
     });
     assert.equal(result.isError, true);
-    assert.match(result.content[0].text, /unrecognized|unexpected|unknown key/i);
+    assert.match(
+      result.content[0].text,
+      args.provider === "unknown" ? /invalid option.*provider/i : /unrecognized|unexpected|unknown key/i,
+    );
   }
   const denied = path.join(h.home, "private.png");
   await fs.writeFile(denied, "fixture");

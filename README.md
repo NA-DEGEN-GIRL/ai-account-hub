@@ -70,7 +70,7 @@ node bin/ai-account-hub.js status
 
 - **업데이트 확인**은 선택한 CLI의 설치 버전과 최신 버전을 비교합니다. **전체 업데이트 확인**으로 다섯 서비스를 한 번에 조회할 수 있습니다. 지원하는 설치 방식에서 새 버전이 확인되면 **업데이트**를 누르고 확인합니다. 사용 중인 서비스는 작업이 끝난 뒤 다시 시도하세요. 설치 후 실제 버전을 다시 읽습니다.
 - **기능별 기본값**에서 대화, 영상 분석, 이미지 생성·편집, 영상 생성, X 검색의 모델과 추론 강도(`effort`)를 독립적으로 선택하고 **기본값 저장**을 누릅니다. 새 요청에서 생략한 값에 적용하며, 기존 대화는 유지합니다. 설정을 지우려면 **기본 설정으로 복원** 후 저장합니다.
-- **이미지 · 로그인**은 Codex가 이미지 도구를 호출할 때 사용할 모델입니다. **이미지 · API 키**는 Images API에 보낼 GPT Image 버전을 고정합니다. 추론 강도는 없습니다. 모델 설정은 계정 선택과 과금 방식, 폴백 순서를 바꾸지 않습니다. **영상 분석**은 `gpt-6.3-astra`와 지원되는 추론 강도만 선택할 수 있습니다.
+- Codex의 **이미지 · 로그인**은 이미지 도구를 호출할 모델을 정합니다. **이미지 · API 키**는 Images API에 보낼 GPT Image 버전을 고정하며 추론 강도는 없습니다. Antigravity의 이미지 설정은 내장 이미지 도구를 호출할 Gemini 모델을 정합니다. Nano Banana 버전은 고정되지 않습니다. 모델 설정은 계정 선택과 과금 방식, 폴백 순서를 바꾸지 않습니다. **영상 분석**은 `gpt-6.3-astra`와 지원되는 추론 강도만 선택할 수 있습니다.
 - **모델 목록 갱신**은 설치된 CLI와 사용 가능한 키로 모델 정보를 조회합니다. 모델이 추가돼도 저장한 버전은 자동으로 바뀌지 않습니다. [서비스별 조회 방법과 업데이트 범위](docs/operations.md#모델과-cli-관리)를 참고하세요.
 
 ## MCP
@@ -87,7 +87,11 @@ node bin/ai-account-hub.js status
 
 [Hub 영상 스킬](skills/hub-video-understanding/SKILL.md)은 질문에 맞춰 개요, 특정 장면, 시간 구간 또는 두 영상 비교를 요청합니다. 대사·음악·효과음이 중요하면 `audio:true`를 지정하세요. 소리의 시작·종료 시각은 추정치입니다. 작업마다 `idempotencyKey`를 지정하고 연결이 끊기면 `analysis_status`로 조회하세요. 이전 버전의 분석 기록도 같은 도구로 확인할 수 있습니다. [분석 예시와 결과 해석](docs/media.md#codex-video-understanding)
 
-이미지 생성은 `image_generate`의 `referenceImages`로 참고 이미지를 지정할 수 있습니다. 편집은 `image_edit`의 첫 번째 이미지를 원본으로 사용하고, Images API에서는 마스크를 적용할 수 있습니다. [Hub 이미지 스킬](skills/hub-imagegen/SKILL.md)은 용도별 프롬프트 작성, 투명 배경 검수, 수정과 결과 전달을 안내합니다. 계정 순서는 `route codex image`로 지정합니다. [MCP 연결 및 작업 복구](docs/media.md)
+[Hub 이미지 스킬](skills/hub-imagegen/SKILL.md)은 Account Hub MCP 전용 `hub-imagegen`으로, 기존 `imagegen`과 별도로 사용합니다. `image_generate`에는 참고 이미지를 `referenceImages`로 지정하고, `image_edit`에는 편집할 원본을 `images`의 첫 번째에 넣습니다.
+
+- **기본값은 OpenAI입니다.** `provider`를 생략하면 `route codex image`의 계정 순서를 따릅니다. OpenAI Images API에서는 편집 마스크도 사용할 수 있습니다.
+- **“나노바나나로 만들어 줘”처럼 Gemini 사용을 명시할 때만** 스킬이 `provider: "gemini"`를 보냅니다. 허브는 `route antigravity image` 순서에 따라 로그인한 `agy`로만 요청합니다. Google API 키나 OpenAI로 자동 전환하지 않습니다.
+- **“제미나이로 앞머리와 가슴 장식을 따로 분리해 줘”**라고 하면 같은 원본에서 파츠마다 `image_edit` 작업을 하나씩 실행해 투명 PNG를 요청합니다. 원본에 겹쳐 위치와 가려진 부분을 확인하세요. [MCP 호출 예시와 검수 방법](docs/media.md#gemini와-나노바나나)
 
 ## Muse Code
 

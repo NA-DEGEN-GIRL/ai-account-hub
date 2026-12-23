@@ -102,6 +102,15 @@ test(
     await page.selectOption("#model-imageApi", "gpt-image-3.0-test");
     await page.click(".serviceChoice[data-provider=antigravity]");
     await page.selectOption("#model-chat", "gemini-4-carbon-high");
+    assert.match(await page.textContent("#modelPanel"), /이미지 모델 버전은 agy가 선택/);
+    assert.match(await page.textContent("#model-image option:checked"), /gemini-4-neon/);
+    assert.equal(await page.locator("#model-image option[value^=claude-], #model-imageApi").count(), 0);
+    assert.ok(await page.locator("#model-chat option[value^=claude-]").count());
+    assert.equal(await page.locator("#effort-image option[value=max]").count(), 0);
+    assert.equal(await page.inputValue("#effort-image"), "");
+    await page.selectOption("#model-image", "gemini-4-neon-high");
+    await page.selectOption("#effort-image", "xhigh");
+    assert.equal(await page.inputValue("#model-image"), "gemini-4-neon-xhigh");
     assert.equal(await page.inputValue("#effort-chat"), "high");
     await page.selectOption("#model-chat", "");
     assert.equal(await page.inputValue("#effort-chat"), "");
@@ -120,6 +129,10 @@ test(
     assert.deepEqual(readSettings(hub, "antigravity").defaults.chat, {
       model: "gemini-4-carbon-low",
       effort: "low",
+    });
+    assert.deepEqual(readSettings(hub, "antigravity").defaults.image, {
+      model: "gemini-4-neon-xhigh",
+      effort: "xhigh",
     });
     await page.click(".serviceChoice[data-provider=codex]");
     assert.equal(await page.inputValue("#model-imageApi"), "gpt-image-3.0-test");

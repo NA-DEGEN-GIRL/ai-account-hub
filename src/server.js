@@ -592,9 +592,9 @@ export function createServer(hub, { http = false } = {}) {
           title: edit ? "Edit an image" : "Generate an image",
           description:
             (edit
-              ? "Edit images[0] and preserve unchanged details. Explain each additional reference. An optional mask requires an Images API account. "
+              ? "Edit images[0] and preserve unchanged details. Explain each additional reference. A mask requires the OpenAI Images API. For Gemini layer separation use one extractPart per job with the same original. "
               : "Create one new image. Optional referenceImages guide style, subject or composition in the order supplied. Use image_edit to change a specific original. ") +
-            "Use background=transparent for real alpha and verify the result. Uses OpenAI Images API or Codex native image generation via the configured accounts. May incur charges. Use a stable idempotencyKey per output and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
+            "Default: OpenAI via Codex or Images API. Only when explicitly asked for Gemini or Nano Banana, set provider=gemini for the agy login route (up to 3 inputs, no API or OpenAI fallback). Use background=transparent for real alpha and verify the result. May incur charges. Use a stable idempotencyKey per output and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
           inputSchema: {
             ...(edit ? editSchema : imageSchema),
             includeImage: z

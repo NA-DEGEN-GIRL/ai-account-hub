@@ -169,10 +169,32 @@ test("CLI refresh extracts only listed model identifiers and supported effort le
   assert.deepEqual(codex.models, [{ id: "gpt-7-test", efforts: ["high"] }]);
   const agy = await modelCatalog(hub, "antigravity", { refresh: true });
   assert.deepEqual(agy.models, [{ id: "gemini-4-carbon-medium", efforts: ["medium"] }]);
+  assert.deepEqual(agy.imageModels, ["gemini-4-carbon-medium"]);
+  assert.deepEqual(agy.imageEfforts, ["low", "medium", "high", "xhigh"]);
   assert.doesNotMatch(JSON.stringify([codex, agy]), /private-fixture/);
   assert.deepEqual(modelEfforts("codex", "gpt-7-test", hub), ["high"]);
   assert.deepEqual(modelEfforts("antigravity", "gemini-4-carbon", hub), ["medium"]);
   assert.deepEqual(modelEfforts("antigravity", "gemini-4-carbon"), ["low", "medium", "high"]);
+});
+
+test("agy image defaults offer only Gemini coordinators and refresh their valid efforts", async (t) => {
+  const hub = await fixture(t);
+  hub.add({ id: "primary", provider: "antigravity" });
+  await mockCli(
+    hub,
+    "agy",
+    ["--no-server", "models"],
+    [
+      "gemini-4-neon-medium\tGemini Neon (Medium)",
+      "gemini-pro-orchestrator\tOrchestrator (Carbon)",
+      "claude-opus-5-5-low\tClaude Opus (Low)",
+      "gemini-3-pro-image-preview\tGemini Image",
+    ].join("\n"),
+  );
+  const catalog = await modelCatalog(hub, "antigravity", { refresh: true });
+  assert.equal(catalog.models.length, 4);
+  assert.deepEqual(catalog.imageModels, ["gemini-4-neon-medium", "gemini-pro-orchestrator"]);
+  assert.deepEqual(catalog.imageEfforts, ["medium"]);
 });
 
 test("new and changed CLI families are visible to existing and reopened hub handles without spawning", async (t) => {

@@ -85,7 +85,9 @@ export function supports(a, purpose) {
     case "analysis":
       return a.provider === "codex" && ["profile", "system"].includes(a.mode);
     case "image":
-      return a.provider === "codex";
+      return (
+        a.provider === "codex" || (a.provider === "antigravity" && ["profile", "system"].includes(a.mode))
+      );
     case "video":
       return ["grok", "muse"].includes(a.provider);
     case "search":

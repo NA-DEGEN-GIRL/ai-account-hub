@@ -65,7 +65,22 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 
 ## 이미지 생성과 편집
 
-`image_generate`와 `image_edit`는 OpenAI [Images API](https://developers.openai.com/api/docs/guides/image-generation) 또는 Codex 로그인 계정의 내장 이미지 생성 도구를 사용합니다. 계정 순서를 명시하는 방법은 [설치와 운영](operations.md)에 있습니다. 유료 호출이므로 작업마다 안정적인 `idempotencyKey`가 필요합니다.
+`image_generate`와 `image_edit`의 기본 공급자는 OpenAI입니다. [Hub 이미지 스킬](../skills/hub-imagegen/SKILL.md)은 사용자가 생성·편집에 Gemini, 제미나이, Nano Banana, 나노바나나, agy 또는 Antigravity를 **사용하라고 지정할 때만** `provider: "gemini"`를 보냅니다. “Gemini라고 적힌 간판을 그려 줘”처럼 이미지에 넣을 문구나 피사체에 이름이 등장해도 기본값은 유지됩니다. MCP를 직접 호출할 때는 `provider`로 선택하세요. 허브가 프롬프트를 검색해 공급자를 바꾸지는 않습니다.
+
+| `provider` | 실행 방식 | 계정 순서 |
+| --- | --- | --- |
+| 생략, `openai`, `codex` | Codex 로그인 또는 OpenAI [Images API](https://developers.openai.com/api/docs/guides/image-generation) | `route codex image` |
+| `gemini`, `nano-banana` | Antigravity CLI(`agy`) 로그인 전용 | `route antigravity image` |
+
+계정 폴백은 선택한 공급자 안에서만 이뤄집니다. [호출 순서 설정](operations.md)을 참고하세요. 이미지 작업에는 사용량이나 비용이 발생할 수 있습니다. 결과물마다 고유한 `idempotencyKey`를 지정하고 복구할 때 같은 키로 `image_status`를 조회하세요.
+
+새 이미지의 색상이나 구도만 참고하려면 `image_generate`에 `referenceImages`를 경로 배열로 보냅니다. 프롬프트에서 각 이미지의 순서와 역할을 설명하세요. `image_edit`에서는 `images[0]`이 편집 대상이고 나머지는 참고 자료입니다. 두 입력 형식을 섞으면 제출 전에 거부됩니다.
+
+입력은 MCP 호스트에 있는 PNG, JPEG, WebP이며 파일당 최대 32 MiB, 전체 80 MiB입니다. 기본 제한 시간은 15분이고 최대 60분입니다. 기본 응답은 호스트의 `imagePath`와 메타데이터입니다. `includeImage:true`는 읽기 검증을 통과한 이미지를 MCP 이미지 콘텐츠로 함께 반환합니다. 클라이언트의 첨부 크기 제한에 유의하세요.
+
+### OpenAI
+
+다음 두 예시는 기본 공급자로 각각 제품 사진을 만들고 기존 사진을 편집합니다. 참고 자료와 편집 원본을 포함해 한 요청에 최대 16개까지 입력할 수 있습니다.
 
 ```json
 {
@@ -78,8 +93,6 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 }
 ```
 
-새 이미지를 만들면서 색상이나 구도만 참고하려면 `image_generate`에 `referenceImages`를 경로 배열로 보냅니다. 프롬프트에서 각 이미지의 순서와 역할을 설명하세요. `image_edit`에서는 `images[0]`이 편집 대상이고 나머지는 참고 자료입니다. 두 입력 형식을 섞으면 제출 전에 거부됩니다.
-
 ```json
 {
   "images": ["/srv/approved/cup.png"],
@@ -89,13 +102,51 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 }
 ```
 
-- PNG, JPEG, WebP를 1~16개 입력할 수 있습니다. 파일당 최대 32 MiB, 전체 80 MiB입니다. 기본 제한은 15분이고 최대 60분입니다.
 - `size`는 `auto`, `1024x1024`, `1536x1024`, `1024x1536`이며 호환 API 모델은 `2048x1152`처럼 사용자 지정 크기도 가능합니다. `quality`는 `auto`, `low`, `medium`, `high`이고 지원되는 GPT Image 2.5·2.6 Flare/Sunburst API 모델은 `xhigh`, `max`도 받습니다. [크기와 모델 조건](../skills/hub-imagegen/references/hub-controls.md)
 - 투명 배경은 `background: "transparent"`와 PNG를 권장합니다. 결과의 `transparency`는 픽셀의 투명도 유무를 검사합니다. 테두리나 배경 분리 품질은 이미지를 직접 확인하세요. WebP는 `unverified`로 표시합니다.
 - API에서만 `image_edit`의 `mask`로 첫 PNG와 같은 크기의 알파 채널 PNG 경로를 보낼 수 있습니다. 완전히 투명한 영역이 수정 대상입니다. 경계를 픽셀 단위로 보장하지 않으므로 보존할 부분을 프롬프트에 적고 결과도 검수합니다.
 - API 기본 모델은 `gpt-image-2.6-flare`입니다. **이미지 · API 키**에 저장한 버전은 API 계정이 선택된 경우에만 적용됩니다. **이미지 · 로그인**은 Codex의 도구 호출 모델과 추론 강도를 지정합니다. 단건 요청에 `model`을 명시하거나 출력 형식을 JPEG 또는 WebP로 정하면 API 계정이 필요합니다. 로그인 계정과의 폴백을 허용하려면 `model`을 생략하고 PNG를 사용합니다.
 - Codex 로그인 방식의 크기와 품질은 생성 지시입니다. `width`, `height`, `format`, `bytes`와 `sha256`은 실제 결과 기준입니다. `requestedSize`, `warning`도 확인하세요. 원본의 크기를 강제로 변환하지 않습니다.
-- 기본 응답은 호스트의 `imagePath`와 메타데이터입니다. `includeImage:true`는 읽기 검증을 통과한 이미지를 MCP 이미지 콘텐츠로 함께 반환합니다. 클라이언트의 첨부 크기 제한에 유의하세요.
+- 공급자 지정 없이 파츠 분리를 요청하면 기본 OpenAI 경로에서 `background: "transparent"`와 편집 프롬프트로 분리할 대상과 유지할 위치를 설명합니다. 이때 `extractPart`는 생략합니다.
+
+### Gemini와 나노바나나
+
+MCP 호스트에 Antigravity CLI를 설치하고 허브에서 Antigravity 계정으로 로그인하세요. **호출 순서 → Antigravity → Nano Banana · 이미지 생성·편집**에서 계정 순서를 정합니다. **모델 · CLI → Antigravity → Nano Banana**에서 선택한 Gemini 모델이 [내장 `image-generator`](https://antigravity.google/docs/subagents/)에 생성·편집을 맡깁니다. 허브는 Nano Banana의 세부 버전을 고정하지 않으며 Google API 키를 사용하지 않습니다.
+
+“나노바나나로 참고 사진 색상을 살려 새 찻잔 일러스트를 그려 줘”라는 요청에는 `image_generate`를 사용합니다.
+
+```json
+{
+  "provider": "gemini",
+  "referenceImages": ["/srv/approved/palette.png"],
+  "prompt": "이미지 1의 청록색과 살구색을 사용해 새 찻잔과 받침을 정사각형 구도의 수채화로 그려 주세요.",
+  "idempotencyKey": "cup-gemini-01",
+  "includeImage": true
+}
+```
+
+- 참고 이미지 또는 편집 원본과 참고 이미지를 합쳐 **최대 3개**까지 입력합니다. 일반 편집은 위 예시의 `referenceImages`를 `images`로 바꾸고 원본을 첫 번째에 둔 뒤 `image_edit`로 요청하세요.
+- `model`과 `mask`는 생략합니다. `size`와 `quality`는 생략하거나 `auto`로만 지정합니다. `format`은 생략하거나 `png`를 선호 형식으로 지정합니다. 반환된 PNG 또는 JPEG의 실제 `format`, `width`, `height`를 확인하세요. 투명 배경은 `background: "transparent"`로 요청합니다.
+- 응답의 `provider`는 `antigravity`, `source`는 `agy.image-generator.generate_image`입니다. 허브는 생성 한 번을 요청하고 호출 기록에서 입력 순서와 결과 파일을 대조합니다. 내장 도구가 자체 검수 중 다시 생성하거나 기록을 확인할 수 없으면 성공으로 처리하지 않습니다. 사용량이 발생했을 수 있으므로 새 요청 전에 `image_status`로 조회하세요.
+
+#### 파츠별 투명 PNG 분리
+
+Google은 [나노바나나의 투명 배경과 피사체 분리](https://antigravity.google/blog/nano-banana-3/)를 지원합니다. 허브에서는 `image_edit`에 **원본 한 장**과 분리할 **파츠 하나**를 `extractPart`로 지정합니다. 허브가 원본 캔버스 크기와 위치를 유지한 투명 PNG를 요청합니다.
+
+```json
+{
+  "provider": "gemini",
+  "images": ["/srv/approved/avatar.png"],
+  "extractPart": "화면에서 왼쪽에 보이는 눈 하나와 위쪽 속눈썹",
+  "prompt": "보이는 눈의 위치와 크기, 선과 반사광을 유지해 주세요. 앞머리, 눈썹과 피부를 제외하고 나머지는 모두 투명하게 처리하세요.",
+  "idempotencyKey": "avatar-eye-left-01",
+  "includeImage": true
+}
+```
+
+예를 들어 버튜버 캐릭터의 앞머리, 눈 한쪽, 가슴 장식을 나누려면 **같은 원본으로 세 번** 요청합니다. 파츠마다 `extractPart`, 프롬프트와 작업 키를 바꾸고 앞 작업의 분리 결과를 다음 입력으로 사용하지 마세요. 결과물은 파츠별 개별 이미지이며 PSD 내보내기는 지원하지 않습니다.
+
+`transparency: "verified"`와 `canvasAlphaVerified: true`를 함께 확인하세요. 검증 범위는 투명한 픽셀의 존재와 원본 캔버스 크기 일치까지입니다. 각 결과를 원본에 겹쳐 위치와 경계가 맞는지, 머리카락에 가려진 눈처럼 원래 보이지 않던 부분이 누락되거나 새로 그려졌는지 살펴보세요. 픽셀 단위 일치는 보장되지 않습니다. 확인 값이 없거나 검증에 실패하면 `warning`과 결과 파일을 먼저 확인하고 자동으로 재생성하지 마세요.
 
 ## 재조회와 중복 방지
 
@@ -120,4 +171,4 @@ MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-
 
 ## 하네스에서 스킬 사용
 
-[영상 분석 스킬](../skills/hub-video-understanding/SKILL.md)과 [이미지 스킬](../skills/hub-imagegen/SKILL.md)은 각 도구의 선택, 재조회와 결과 해석을 안내합니다. 대상 하네스의 스킬 폴더에 원하는 디렉터리를 등록하고 MCP를 연결합니다. 계정 선택과 재시도 정책은 서버가 관리합니다. 스킬 안에는 키가 필요하지 않습니다. 기존 개인 스킬을 덮어쓰거나 아직 개발 중인 클라이언트 구성을 바꾸지 않습니다.
+[영상 분석 스킬](../skills/hub-video-understanding/SKILL.md)과 [이미지 스킬](../skills/hub-imagegen/SKILL.md)은 각 도구의 선택, 재조회와 결과 해석을 안내합니다. 대상 하네스의 스킬 폴더에 원하는 디렉터리를 등록하고 MCP를 연결합니다. 이미지 스킬은 `hub-imagegen` 이름을 그대로 사용하고 기존 `imagegen` 폴더는 유지하세요. 계정 선택과 재시도 정책은 서버가 관리합니다. 스킬 안에는 키가 필요하지 않습니다.

@@ -17,7 +17,7 @@ const purposes = {
 const per = {
   codex: ["chat", "analysis", "image"],
   claude: ["chat"],
-  antigravity: ["chat"],
+  antigravity: ["chat", "image"],
   grok: ["chat", "search", "video"],
   muse: ["chat", "video"],
 };
@@ -285,7 +285,7 @@ function render() {
       row.append(
         node("span", new Date(e.at).toLocaleString("ko-KR")),
         who,
-        node("span", purposes[e.purpose] || e.purpose),
+        node("span", purposeName(a?.provider, e.purpose)),
         node("b", states[e.status] || e.status, "badge " + e.status),
         node("span", e.elapsed + " ms"),
       );
@@ -1029,10 +1029,15 @@ $("checkLogin").onclick = async () => {
     if (version === dialogVersion) $("checkLogin").disabled = false;
   }
 };
+function purposeName(provider, purpose) {
+  if (provider === "antigravity" && purpose === "image") return "Nano Banana · 이미지 생성·편집";
+  return purposes[purpose] || purpose;
+}
 function setPurpose() {
+  const provider = $("service").value;
   options(
     $("purpose"),
-    per[$("service").value].map((k) => [k, purposes[k]]),
+    per[provider].map((k) => [k, purposeName(provider, k)]),
   );
   loadOrder();
 }
@@ -1046,8 +1051,9 @@ function loadOrder() {
   cancelOrderDrag?.();
   const p = $("service").value,
     t = $("purpose").value;
+  const agyImage = p === "antigravity" && t === "image";
   const list = (view?.accounts || []).filter(
-    (a) => a.provider === p && (t !== "analysis" || ["profile", "system"].includes(a.mode)),
+    (a) => a.provider === p && ((!agyImage && t !== "analysis") || ["profile", "system"].includes(a.mode)),
   );
   const group = view?.defaultBilling?.[p]?.[t];
   const manual = selectedRoute();
@@ -1081,6 +1087,9 @@ function loadOrder() {
   billing.classList.toggle("paid", groups.has(true));
   if (manual && order.length > 128) billing.textContent = "직접 지정할 수 있는 계정은 최대 128개입니다.";
   else if (t === "analysis") billing.textContent = "영상 분석은 Codex 로그인 계정만 사용합니다.";
+  else if (agyImage)
+    billing.textContent =
+      "Gemini 또는 Nano Banana를 지정한 요청에만 이 순서를 적용합니다. agy 로그인 계정만 사용합니다.";
   else if (groups.size > 1)
     billing.textContent =
       "로그인 계정과 API 키를 함께 사용합니다. API 키로 전환하면 별도 요금이 발생할 수 있습니다.";

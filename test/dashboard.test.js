@@ -82,6 +82,30 @@ if (executablePath) {
     assert.deepEqual(errors, []);
   });
 
+  test("agy exposes a Nano Banana login order separately from chat and OpenAI", async (t) => {
+    const { page, hub, errors, url } = await dashboard(t);
+    hub.add({ id: "primary", provider: "antigravity", mode: "profile", priority: 5 });
+    hub.add({ id: "backup", provider: "antigravity", mode: "system" });
+    hub.add({ id: "openai", provider: "codex" });
+    await page.route("**/api/identity", (route) => route.fulfill({ json: { identity: null } }));
+    await page.goto(url);
+    await page.click("[data-tab=routes]");
+    await page.selectOption("#service", "antigravity");
+    await page.selectOption("#purpose", "image");
+    assert.match(await page.textContent("#purpose option:checked"), /Nano Banana/);
+    assert.match(await page.textContent("#billing"), /agy 로그인 계정만/);
+    assert.equal(await page.locator('.orderRow[data-id="openai"]').count(), 0);
+    await page.getByRole("button", { name: "primary 아래로", exact: true }).click();
+    await page.click("#save");
+    await page.getByText("호출 순서를 저장했습니다.").waitFor();
+    assert.deepEqual(hub.routes(), [
+      { provider: "antigravity", purpose: "image", order: ["backup", "primary"] },
+    ]);
+    await page.selectOption("#purpose", "chat");
+    assert.equal(await page.locator("#order .orderRow").first().getAttribute("data-id"), "primary");
+    assert.deepEqual(errors, []);
+  });
+
   test("default routes support arrows, exclusion, adding back, dragging, saving and resetting", async (t) => {
     const { page, hub, errors, url } = await dashboard(t);
     const defaults = ["primary", "backup", "travel"];

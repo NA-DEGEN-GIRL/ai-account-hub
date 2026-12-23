@@ -162,7 +162,8 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
   function featureRow(draft, feature, changed) {
     const { provider, catalog, values } = draft;
     const { purpose, inherited, efforts } = feature;
-    const label = labels[purpose];
+    const agyImage = provider === "antigravity" && purpose === "image";
+    const label = agyImage ? "Nano Banana" : labels[purpose];
     const row = node("div", undefined, "featureRow");
     row.dataset.purpose = purpose;
     const choice = (values[purpose] ??= {});
@@ -175,7 +176,7 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
     manual.maxLength = 128;
     manual.spellcheck = false;
     const ids =
-      purpose === "imageApi"
+      purpose === "imageApi" || agyImage
         ? catalog.imageModels
         : purpose === "analysis"
           ? ["gpt-6.3-astra"]
@@ -213,7 +214,9 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
         ? family.map((m) => m.efforts[0])
         : implied
           ? [implied]
-          : catalog.models.find((m) => m.id === selected)?.efforts;
+          : agyImage && selected === inherited.model
+            ? catalog.imageEfforts
+            : catalog.models.find((m) => m.id === selected)?.efforts;
       const valid = efforts.filter((e) => !supported || supported.includes(e));
       if (reset && choice.effort && !valid.includes(choice.effort)) delete choice.effort;
       const fixed = suffix(choice.model);
@@ -331,6 +334,14 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
         node(
           "p",
           "영상 분석은 Codex 로그인 계정으로만 실행합니다. 이미지 API 모델을 고정해도 계정 호출 순서는 유지됩니다.",
+          "tip note",
+        ),
+      );
+    if (provider === "antigravity")
+      panel.append(
+        node(
+          "p",
+          "기본 이미지 서비스는 OpenAI입니다. Gemini 또는 Nano Banana를 지정할 때만 이 설정을 사용합니다. 여기서는 요청을 전달할 Gemini 모델과 추론 강도를 고릅니다. 이미지 모델 버전은 agy가 선택합니다.",
           "tip note",
         ),
       );

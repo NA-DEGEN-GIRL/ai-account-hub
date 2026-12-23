@@ -9,7 +9,8 @@ import { imageSize } from "image-size";
 import { validateMask, checkTransparency } from "./image-alpha.js";
 import { current } from "./context.js";
 import { codexModel, codexNative } from "./codex.js";
-import { imageModels, imageModelPattern } from "./model-catalog.js";
+import { imageModels, imageModelPattern, agyImageModel, agyImageModelPattern } from "./model-catalog.js";
+import { agyImage, agyArtifact, agySource } from "./agy-image.js";
 import {
   digest,
   fingerprint,
@@ -50,7 +51,31 @@ function validSize(size) {
 }
 const sizeHelp =
   "auto or WIDTHxHEIGHT, multiples of 16, max edge 3840, ratio up to 3:1, 655360–8294400 pixels. Custom sizes require the Images API.";
+const imageProviders = z.enum([
+  "openai",
+  "codex",
+  "gemini",
+  "Gemini",
+  "Nano Banana",
+  "NanoBanana",
+  "antigravity",
+  "agy",
+  "nano-banana",
+  "nanobanana",
+  "nano banana",
+  "제미나이",
+  "나노바나나",
+  "나노 바나나",
+]);
+export function imageProvider(value = "openai") {
+  return ["openai", "codex"].includes(imageProviders.parse(value)) ? "codex" : "antigravity";
+}
 const commonSchema = {
+  provider: imageProviders
+    .optional()
+    .describe(
+      "Omit for OpenAI. Only for explicit Gemini or Nano Banana requests, use gemini (agy login only). Use auto size/quality, omit model and format. Native output may be JPEG or PNG.",
+    ),
   prompt: z.string().trim().min(1).max(32000),
   size: z.string().refine(validSize, sizeHelp).default("auto").describe(sizeHelp),
   quality: z
@@ -61,12 +86,12 @@ const commonSchema = {
     .enum(["auto", "opaque", "transparent"])
     .optional()
     .describe(
-      "Transparent output requires PNG or WebP. Use Codex login or GPT Image 2.5/2.6 Flare or Sunburst on the API.",
+      "Transparent output requires PNG or WebP. Use Codex login, an eligible Images API model, or explicitly requested Gemini via agy.",
     ),
   format: z
     .enum(["png", "jpeg", "webp"])
-    .default("png")
-    .describe("JPEG and WebP require an Images API account."),
+    .optional()
+    .describe("Explicit JPEG and WebP require an Images API account. With agy, PNG is a preference."),
   model: z
     .string()
     .regex(imageModelPattern)
@@ -92,6 +117,15 @@ export const imageSchema = {
 };
 export const editSchema = {
   ...commonSchema,
+  extractPart: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe(
+      "Gemini via agy only. Name one part to extract as a transparent layer on the original canvas. Pass exactly one input. Use a distinct key per part. Inspect canvasAlphaVerified and visual alignment.",
+    ),
   images: z
     .array(imagePath)
     .min(1)
@@ -143,9 +177,31 @@ async function fileImage(filename) {
   }
 }
 export async function prepareImage(input, edit) {
-  if (edit ? input.referenceImages !== undefined : input.images !== undefined || input.mask !== undefined)
+  if (
+    edit
+      ? input.referenceImages !== undefined
+      : input.images !== undefined || input.mask !== undefined || input.extractPart !== undefined
+  )
     throw Error("Use referenceImages for generation and images with an optional mask for editing");
   const o = z.object(edit ? editSchema : imageSchema).parse(input);
+  const agy = imageProvider(o.provider) === "antigravity";
+  const nativeFormat = agy && !o.format && !o.extractPart && o.background !== "transparent";
+  o.format ??= "png";
+  if (o.extractPart) {
+    if (!agy || o.images.length !== 1 || o.background === "opaque")
+      throw Error(
+        "extractPart requires provider=gemini, exactly one original image and a transparent background",
+      );
+    o.background = "transparent";
+  }
+  if (agy) {
+    if (o.mask || o.model || o.size !== "auto" || o.quality !== "auto" || o.format !== "png")
+      throw Error(
+        "Gemini via agy requires auto size and quality. Omit mask, model and explicit output format.",
+      );
+    if ((o.images ?? o.referenceImages)?.length > 3)
+      throw Error("Gemini via agy accepts at most three images including the edit target");
+  }
   if (o.background === "transparent" && o.format === "jpeg")
     throw Error("Transparent backgrounds require PNG or WebP output");
   if (o.model) validateApiOptions(o, o.model);
@@ -174,8 +230,10 @@ export async function prepareImage(input, edit) {
     // Undefined fields are omitted, retaining pre-upgrade fingerprints.
     background: o.background === "auto" ? undefined : o.background,
     mask: mask && digest(mask.data),
+    provider: agy ? "antigravity" : undefined,
+    extractPart: o.extractPart,
   });
-  return { o, images, mask, apiPrompt, hash, edit };
+  return { o, images, mask, apiPrompt, hash, edit, agy, nativeFormat };
 }
 function referenceInstruction(count) {
   return (
@@ -426,15 +484,21 @@ async function nativeFile(env, threadId, started) {
 }
 export async function generateImage(input, edit = false, transport = {}) {
   const { hub, account } = current();
-  if (account?.provider !== "codex") throw Error("Expected an OpenAI account");
   const prepared = await prepareImage(input, edit);
-  const { o, hash } = prepared;
+  const { o, hash, agy } = prepared;
+  if (account?.provider !== imageProvider(o.provider)) throw Error("Wrong image account provider");
   if (
     account.mode !== "key" &&
     (o.format !== "png" || o.model || o.mask || !standardSizes.has(o.size) || advancedQuality.has(o.quality))
   )
     throw new NotSubmitted("Request requires an OpenAI Images API key");
-  if (account.mode === "key") {
+  if (agy) {
+    if (!["system", "profile"].includes(account.mode)) throw Error("Gemini requires an agy login");
+    prepared.model = input.modelDefaults?.model ?? agyImageModel;
+    if (!agyImageModelPattern.test(prepared.model))
+      throw Error("Select a Gemini orchestrator for agy images");
+    prepared.effort = input.modelDefaults?.effort;
+  } else if (account.mode === "key") {
     prepared.model = o.model ?? input.imageApiModel ?? imageModels[0];
     validateApiOptions(o, prepared.model);
   } else {
@@ -451,9 +515,13 @@ export async function generateImage(input, edit = false, transport = {}) {
     o.timeoutMs,
     async (nonce) => {
       checkpoint(hub, nonce, {
+        ...(agy ? { provider: "antigravity" } : {}),
+        ...(o.extractPart
+          ? { layerCanvas: { width: prepared.images[0].width, height: prepared.images[0].height } }
+          : {}),
         size: o.size,
         quality: o.quality,
-        format: o.format,
+        format: prepared.nativeFormat ? "native" : o.format,
         background: o.background,
         maskHash: prepared.mask && digest(prepared.mask.data),
         model: prepared.model,
@@ -463,8 +531,16 @@ export async function generateImage(input, edit = false, transport = {}) {
       const root = privateDir(path.join(hub.state, "images"));
       const dir = path.join(root, nonce);
       await fs.mkdir(dir, { mode: 0o700 });
-      const result =
-        account.mode === "key"
+      const result = agy
+        ? await agyImage(
+            prepared,
+            nonce,
+            signal,
+            (agyProof) => checkpoint(hub, nonce, { agyProof }),
+            fileImage,
+            transport.run,
+          )
+        : account.mode === "key"
           ? await apiImage(prepared, signal, transport.fetch)
           : await oauthImage(prepared, nonce, dir, signal, transport.run);
       const { data, ...details } = result;
@@ -496,17 +572,29 @@ function checkpoint(hub, nonce, fields) {
 }
 function outputSummary(imagePath, data, info, proof) {
   const warnings = [];
-  const alpha = proof.background === "transparent" ? checkTransparency(data, info) : null;
+  const layer = proof.layerCanvas;
+  const alpha = proof.background === "transparent" ? checkTransparency(data, info, { layer: !!layer }) : null;
+  const canvasAlphaVerified =
+    layer &&
+    info.format === "png" &&
+    alpha?.transparency === "verified" &&
+    info.width === layer.width &&
+    info.height === layer.height;
+  if (layer && !canvasAlphaVerified)
+    warnings.push(
+      "Part extraction did not verify as a transparent PNG on the original canvas. Inspect the preserved output.",
+    );
   if (alpha?.warning) warnings.push(alpha.warning);
   if (proof.size !== "auto" && proof.size !== info.width + "x" + info.height)
     warnings.push("Output dimensions differ from the request.");
-  if (proof.format !== info.format)
+  if (proof.format !== "native" && proof.format !== info.format)
     warnings.push("The returned format differs from the request. The original was preserved.");
   if (proof.threadId && proof.quality !== "auto")
     warnings.push("Codex quality was requested but cannot be independently verified.");
   return {
     ...info,
-    provider: "codex",
+    provider: proof.provider ?? "codex",
+    ...(layer ? { canvasAlphaVerified, layerCanvas: layer } : {}),
     imagePath,
     bytes: data.length,
     sha256: digest(data),
@@ -541,6 +629,17 @@ export async function imageStatus(hub, query) {
       const candidates = (await fs.readdir(dir)).filter((n) => /^image\.(png|webp|jpeg|pending)$/.test(n));
       if (candidates.length > 1) throw Error("Ambiguous output");
       let file = candidates.length ? path.join(dir, candidates[0]) : null;
+      if (proof.provider === "antigravity") {
+        if (!proof.agyProof) throw Error("Missing native agy receipt");
+        if (!file || !(job.sha256 || proof.sha256)) {
+          const account = hub.get(job.accountId);
+          if (account.provider !== "antigravity" || account.mode === "key") throw Error("Unexpected account");
+          const native = await agyArtifact(environment(hub, account), proof.agyProof);
+          if (file && !(await fileImage(native)).data.equals((await fileImage(file)).data))
+            throw Error("Output changed");
+          file ??= native;
+        }
+      }
       if (!file && proof.threadId) {
         const account = hub.get(job.accountId);
         if (account.mode === "key" || account.provider !== "codex") throw Error("Unexpected account");
@@ -549,6 +648,7 @@ export async function imageStatus(hub, query) {
       if (!file) throw Error("No output");
       const { data, ...info } = await fileImage(file);
       const expected = job.sha256 || proof.sha256;
+      if (proof.agyProof && proof.referenceHashes.includes(digest(data))) throw Error("Unchanged input");
       if (expected && digest(data) !== expected) throw Error("Output changed");
       const target = path.join(dir, "image." + info.format);
       if (job.status === "completed" && job.imagePath === target && file === target) return job;
@@ -563,7 +663,7 @@ export async function imageStatus(hub, query) {
       }
       const updated = {
         ...outputSummary(target, data, info, proof),
-        source: proof.threadId ? "codex.image_generation" : "openai.images",
+        source: proof.agyProof ? agySource : proof.threadId ? "codex.image_generation" : "openai.images",
         model: proof.model,
         ...(proof.effort ? { effort: proof.effort } : {}),
         recovered: true,

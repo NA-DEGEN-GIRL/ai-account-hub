@@ -122,6 +122,37 @@ function upgradeAnalysisRoute(hub, order) {
     .run(provider, "analysis", JSON.stringify(order));
   new Hub(hub.home).close();
 }
+test("matched agy logins transfer a distinct Nano Banana order and Gemini defaults", async (t) => {
+  const { pc, server } = await pair(t, false);
+  const provider = "antigravity";
+  const inv = (hub, prefix) => ({
+    accounts: ["profile", "system"].map((mode, i) => ({
+      ...hub.add({ provider, id: prefix + i, mode }),
+      settingsId: String(i).repeat(64),
+      key: String(i + 2).repeat(64),
+    })),
+  });
+  const source = inv(pc, "win");
+  const target = inv(server, "linux");
+  const image = { model: "gemini-4-carbon-high", effort: "high" };
+  const selection = settings("a".repeat(64), { providers: [provider] });
+  pc.setRoute({ provider, purpose: "image", order: ["win1", "win0"] });
+  saveDefaults(pc, { provider, defaults: { image }, expectedRevision: 0 });
+  const wire = exportSettings(pc, source, selection);
+  const counts = importSettings(server, target, selection, wire, summarizeSettings(pc));
+  assert.deepEqual(counts, { results: [], routes: 2, defaults: 1, skipped: 0 });
+  assert.deepEqual(readDefaults(server, provider), { image });
+  const order = (purpose) => server.candidates(provider, purpose).map((a) => a.id);
+  assert.deepEqual(order("chat"), ["linux0", "linux1"]);
+  assert.deepEqual(order("image"), ["linux1", "linux0"]);
+  server.update("linux1", { enabled: false });
+  assert.deepEqual(order("image"), ["linux0"]);
+  server.add({ provider: "codex", id: "openai" });
+  assert.throws(() => server.setRoute({ provider, purpose: "image", order: ["openai"] }), /Incompatible/);
+  server.setRoute({ provider, purpose: "image", order: [], excludeAll: true });
+  assert.throws(() => order("image"), /excluded/);
+});
+
 test("matched settings remap login and key IDs, upgraded analysis routes, exclusions and defaults without copying accounts", async (t) => {
   const { pc, server, plan, run } = await pair(t);
   upgradeAnalysisRoute(pc, ["b", "local-key", "a"]);

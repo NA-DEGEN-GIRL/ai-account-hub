@@ -1,7 +1,14 @@
 import { z } from "zod";
 import { EFFORT_LEVELS, agyEffortSuffix, resolveModel, resolveEffort } from "../providers.js";
 import { providers, purposes, supports } from "./store.js";
-import { analysisModel, imageModelPattern, imageModels, modelEfforts } from "./model-catalog.js";
+import {
+  agyImageModel,
+  agyImageModelPattern,
+  analysisModel,
+  imageModelPattern,
+  imageModels,
+  modelEfforts,
+} from "./model-catalog.js";
 import { codexModel } from "./codex.js";
 
 const choice = z
@@ -52,6 +59,8 @@ function validate(hub, provider, defaults) {
         }
         if (provider === "codex" && /^(gpt-image-|chatgpt-image-)/i.test(model))
           throw new SettingsError("GPT Image 모델은 Images API 항목에서 지정하세요.");
+        if (provider === "antigravity" && purpose === "image" && !agyImageModelPattern.test(model))
+          throw new SettingsError("Nano Banana를 호출할 agy의 Gemini 모델을 선택하세요.");
         const suffix = provider === "antigravity" && agyEffortSuffix(model);
         if (suffix) {
           const variants = modelEfforts(provider, model.slice(0, suffix.index), hub);
@@ -96,6 +105,7 @@ export function readDefaults(hub, provider) {
 // invalid legacy environment setting by keeping the editor accessible.
 function inherited(provider, purpose) {
   if (purpose === "imageApi") return { model: imageModels[0] };
+  if (provider === "antigravity" && purpose === "image") return { model: agyImageModel };
   if (purpose === "analysis" || purpose === "image") return { model: codexModel() };
   try {
     const model = resolveModel(provider);

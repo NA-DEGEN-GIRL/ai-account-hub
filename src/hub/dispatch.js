@@ -1,6 +1,6 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { prepareImage, imageReplay, imageStatus } from "./images.js";
+import { prepareImage, imageProvider, imageReplay, imageStatus } from "./images.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
 import { callIdView } from "./call-id-view.js";
@@ -30,9 +30,12 @@ const media = {
   llm_grok_video: ["grok", "video"],
   llm_x_search: ["grok", "search"],
   video_understand: ["codex", "analysis"],
-  image_generate: ["codex", "image"],
-  image_edit: ["codex", "image"],
 };
+
+function destination(name, input) {
+  if (name === "image_generate" || name === "image_edit") return [imageProvider(input.provider), "image"];
+  return media[name] || [normalizeProvider(input.provider), "chat"];
+}
 
 // A suffixed agy ID is also an explicit effort selection. Only rewrite a
 // saved ID, and only if the catalog actually contains that variant.
@@ -66,7 +69,7 @@ function applyDefaults(hub, name, provider, purpose, args) {
     // Keep implicit choices separate from caller input for replay and for
     // mixed Images API / login routes. An explicit image model is API-only.
     args.modelDefaults = saved;
-    if (purpose === "image") args.imageApiModel = defaults.imageApi?.model;
+    if (purpose === "image" && provider === "codex") args.imageApiModel = defaults.imageApi?.model;
   } else if (name.startsWith("llm_tmux_")) {
     // Resolve only after checking the live pane, under the session lock.
     args.launchDefaults = () => launchOptions(hub, provider, args, saved);
@@ -114,8 +117,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   // and slow preflight checks visible to their stop/restart guard.
   const release = http && !direct.has(name) ? acquire(hub, "request:" + randomUUID()) : null;
   const run = () => dispatchRequest(hub, name, input, extra, handler, http, paid);
-  const guarded = async () =>
-    direct.has(name) ? run() : withCliUse(hub, media[name]?.[0] || normalizeProvider(input.provider), run);
+  const guarded = async () => (direct.has(name) ? run() : withCliUse(hub, destination(name, input)[0], run));
   const request = guarded().then((result) => {
     if (name === "llm_requests") return { ...result, requests: result.requests.map(callIdView(hub).record) };
     return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
@@ -155,7 +157,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
         : extra,
     );
   if (direct.has(name)) return withHub(hub, call);
-  const [provider, purpose] = media[name] || [normalizeProvider(args.provider), "chat"];
+  const [provider, purpose] = destination(name, args);
   applyDefaults(hub, name, provider, purpose, args);
   if (purpose === "image") {
     const prior = imageReplay(hub, await prepareImage(args, name === "image_edit"), args);
