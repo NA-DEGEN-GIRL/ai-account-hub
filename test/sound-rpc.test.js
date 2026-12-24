@@ -13,6 +13,11 @@ import { openSound } from "../src/hub/sound-rpc.js";
 
 const generate = "sound.generate_audio";
 const lookup = "sound.get_audio_result";
+const extend = "sound.extend_audio";
+const list = "sound.list_voices";
+const get = "sound.get_voice";
+const create = "sound.create_voice";
+const speech = [extend, list, get, create, lookup];
 const args = { caption: { description: "confidential cue" }, seconds: 3, seed: 0, sections: [] };
 const task_id = "ag_" + "1".repeat(32);
 
@@ -21,7 +26,11 @@ function fakeServer(mode, cwd, calls) {
   const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
   const send = (obj) => child.stdout.write(JSON.stringify(obj) + "\n");
   let initialized = false;
-  const tool = (name) => ({ name, _meta: { connector_id: "connector_openai_audiogen" } });
+  const tool = (name, props = []) => ({
+    name,
+    _meta: { connector_id: "connector_openai_audiogen" },
+    inputSchema: { properties: Object.fromEntries(props.map((key) => [key, {}])) },
+  });
   createInterface({ input: child.stdin }).on("line", (line) => {
     const { id, method, params } = JSON.parse(line);
     const ok = (result) => send({ id, result });
@@ -57,11 +66,22 @@ function fakeServer(mode, cwd, calls) {
     }
     if (method === "mcpServerStatus/list") {
       assert.equal(params.detail, "toolsAndAuthOnly");
-      const tools = { [generate]: tool(generate), [lookup]: tool(lookup) };
+      const tools = {
+        [generate]: tool(generate),
+        [lookup]: tool(lookup),
+        [extend]: tool(extend, ["voice_id", "caption", "seconds", "transcript", "source_state"]),
+        [list]: tool(list, ["source", "after", "limit"]),
+        [get]: tool(get, ["voice_id", "include_preview"]),
+        [create]: tool(create, ["description", "script_hint"]),
+      };
       if (!params.cursor) return ok({ data: [{ name: "other", tools }], nextCursor: "next" });
       assert.equal(params.cursor, "next");
       if (mode === "missing") delete tools[lookup];
       if (mode === "wrong") tools[generate]._meta.connector_id = "other";
+      if (mode === "no-create") delete tools[create];
+      if (mode === "bad-get") tools[get]._meta.connector_id = "another_connector";
+      if (mode === "no-voice") delete tools[extend].inputSchema.properties.voice_id;
+      if (mode === "no-preview") delete tools[get].inputSchema.properties.include_preview;
       return ok({ data: [{ name: "codex_apps", tools }] });
     }
     assert.equal(method, "mcpServer/tool/call");
@@ -98,12 +118,12 @@ async function fixture(t) {
     syncBuiltinESMExports();
     delete process.env.LLM_ROUTER_MCP_PATH_PREFIX;
   });
-  const open = async (mode, signal) => {
+  const open = async (mode, signal, requiredTools) => {
     scenario = mode;
     const session = await withAccount(
       { profiles: cwd },
       { provider: "codex", mode: "profile", id: "profile" },
-      () => openSound({ cwd, signal }),
+      () => openSound({ cwd, signal, requiredTools }),
     );
     t.after(() => session.close());
     return session;
@@ -151,6 +171,56 @@ test("Sound binds recovery to the ChatGPT user and workspace", async (t) => {
   }
   assert.equal(identities[0], identities[1]);
   assert.equal(new Set(identities).size, 3);
+});
+
+test("Sound verifies exactly the requested voice capabilities before any RPC", async (t) => {
+  const { open, calls } = await fixture(t);
+  for (const mode of ["no-create", "bad-get", "no-voice", "no-preview"]) {
+    const standard = await open(mode);
+    await standard.close();
+    await assert.rejects(open(mode, undefined, speech), /Official Sound tools/);
+  }
+  for (const invalid of [[], ["account/read"], ["sound.other"], list])
+    await assert.rejects(open("ready", undefined, invalid), /Invalid Sound capabilities/);
+  const allow = [list];
+  const catalog = await open("missing", undefined, allow);
+  allow.push(create);
+  await assert.rejects(catalog.call(create, { description: "test", script_hint: "test" }), /Invalid Sound/);
+  await catalog.call(list, { source: "voicecaster" });
+  assert.deepEqual(calls, [list]);
+});
+
+test("Sound permits catalog, private voice and speech inputs but never direct file continuation", async (t) => {
+  const { open, calls } = await fixture(t);
+  const session = await open("ready", undefined, speech);
+  const voice_id = "voice_example";
+  const script = { ...args, voice_id, transcript: [{ start: 0, end: 2, text: "Welcome." }] };
+  for (const [name, input] of [
+    [list, { source: "voicecaster", limit: 15 }],
+    [list, { source: "secret" }],
+    [get, { voice_id, include_preview: "true" }],
+    [create, { description: "test" }],
+    [create, { description: "test", script_hint: "test", arbitrary: true }],
+    [extend, { ...args, voice_id }],
+    [extend, { ...script, source_state: "private.dat" }],
+    [extend, { ...script, voice_id: undefined, source_state: "private.dat" }],
+    [extend, { ...script, retry_task_id: "bad" }],
+    [generate, args],
+  ])
+    await assert.rejects(session.call(name, input), /Invalid Sound/);
+  assert.deepEqual(calls, []);
+  for (const [name, input] of [
+    [list, { source: "voicecaster" }],
+    [list, {}],
+    [list, { source: "personal", after: "next", limit: 10 }],
+    [get, { voice_id, include_preview: true }],
+    [create, { description: "fictional", script_hint: "example" }],
+    [extend, script],
+    [extend, { ...script, retry_task_id: task_id }],
+    [lookup, { task_id }],
+  ])
+    assert.deepEqual((await session.call(name, input)).structuredContent, input);
+  assert.deepEqual(calls, [list, list, list, get, create, extend, extend, lookup]);
 });
 
 test("Sound fails closed when the login, official plugin or connector is missing", async (t) => {

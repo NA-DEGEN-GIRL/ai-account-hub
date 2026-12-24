@@ -7,7 +7,7 @@
 | [hub-imagegen](../skills/hub-imagegen/SKILL.md) | GPT의 ImageGen 또는 Gemini의 Nano Banana | 기본 OpenAI. Gemini를 지정하면 Antigravity(`agy`) 로그인 사용 |
 | [hub-videogen](../skills/hub-videogen/SKILL.md) | Muse 또는 Grok의 자체 영상 생성 | 기본 Muse. 제출 전 사용 불가가 확인될 때만 Grok으로 전환 |
 | [hub-video-understanding](../skills/hub-video-understanding/SKILL.md) | 현재 모델과 같은 공급자의 영상 분석 도구. 소리를 물으면 실제 오디오도 읽어야 함 | ChatGPT로 로그인한 Codex의 Video Understanding 전용 |
-| [hub-soundgen](../skills/hub-soundgen/SKILL.md) | GPT에서 사용 가능한 공식 OpenAI Sound | Codex 로그인으로 OpenAI Sound에 효과음·환경음·오리지널 연주곡 요청 |
+| [hub-soundgen](../skills/hub-soundgen/SKILL.md) | GPT에서 사용 가능한 공식 OpenAI Sound | Codex 로그인으로 목소리 선택·저장, 대사·효과음·환경음·오리지널 연주곡 생성 |
 
 ## 실행 경로 고르기
 
@@ -24,6 +24,9 @@
 | `$hub-video-understanding` **Gemini와 GPT 둘 다** 확인해 줘. | Gemini의 자체 영상 도구가 있는 환경이라면 Gemini는 그 도구로, GPT는 Hub의 Codex로 분석할 수 있습니다. Hub에서만 두 공급자를 쓰는 조합은 지원하지 않습니다. |
 | `$hub-soundgen` 어두운 RPG 던전용 배경음악을 40초 만들어 줘. | GPT와 공식 Sound가 함께 있으면 현재 세션에서 생성합니다. DeepSeek에서는 클라이언트가 Hub를 통해 OpenAI Sound에 음악을 요청합니다. |
 | `$hub-soundgen` **Hub MCP로** 금화가 돌바닥에 떨어지는 짧은 효과음을 만들어 줘. | GPT에서도 허브의 사운드 계정 순서를 사용합니다. [입력과 출력 파일](media.md#사운드-생성) |
+| `$hub-soundgen` 저장해 둔 두 목소리로 같은 한국어 대사를 한 번씩 읽어 줘. | 같은 계정의 두 목소리로 대사와 연기 지시를 맞춰 두 번 녹음합니다. 미리 듣기만 요청하면 기존 샘플을 사용합니다. |
+| `$hub-soundgen` 이 경비병 목소리로 “문을 닫아라!”를 녹음해 줘. | 이전에 선택한 목소리를 같은 계정에서 다시 사용합니다. 추가 저장이 필요하면 [저장 범위와 개수](media.md#목소리-선택과-대사-생성)를 먼저 확인합니다. |
+| `$hub-soundgen` 방금 만든 숲의 환경음을 8초 더 이어 줘. | 기존 작업의 마지막 소리부터 이어 만듭니다. 허브 작업에는 [같은 컴퓨터의 공식 Sound 파일 전송 기능](media.md#기존-녹음-이어-만들기)도 필요합니다. |
 
 - **“허브로 실행”, Hub 호출 ID, Hub 호출 순서, 특정 Hub 도구 지정**은 모두 Hub를 선택합니다. 앱에서 설정한 계정 순서와 모델 기본값은 Hub 경로에 적용됩니다. 네이티브 로그인과 Hub 계정은 다를 수 있습니다.
 - **“네이티브로만”, 특정 공급자·계정, 비용이나 외부 전송 제한**은 그대로 지킵니다. 자체 도구도 파일을 외부로 보낼 수 있습니다. 조건을 동시에 만족할 수 없으면 실행 전에 멈춥니다.
@@ -76,7 +79,7 @@ node scripts/install-skills.js --target "$HOME/.agents/skills"
 
 Windows 클라이언트에서 Ubuntu의 MCP를 SSH 터널로 사용하면 Windows에 스킬을 설치합니다. Ubuntu에서 직접 실행하는 클라이언트에는 Ubuntu 쪽에 설치합니다. Hub로 실행할 때는 MCP 서버가 입력 영상과 참고 이미지에 접근할 수 있어야 합니다.
 
-- 대상 폴더 안에 위 표의 네 디렉터리만 관리합니다. 기존 설치에서 같은 명령을 실행하면 `hub-soundgen`이 추가됩니다. 기본 `imagegen`과 공식 Sound 등 다른 스킬, MCP 연결 설정, 로그인 정보는 그대로 둡니다. `--target`을 생략하면 설치하지 않습니다.
+- 대상 폴더 안에 위 표의 네 디렉터리만 관리합니다. 기존 설치에서 같은 명령을 실행하면 `hub-soundgen`과 목소리 선택 지침이 추가됩니다. 기본 `imagegen`과 공식 Sound 등 다른 스킬, MCP 연결 설정, 로그인 정보는 그대로 둡니다. `--target`을 생략하면 설치하지 않습니다.
 - 서버를 업데이트한 후 같은 버전의 프로젝트에서 명령을 다시 실행하세요. 설치된 파일과 각 디렉터리의 `.account-hub.json`에 기록된 체크섬을 대조합니다. 변경이 없으면 파일을 다시 쓰지 않습니다.
 - 같은 이름의 기존 디렉터리, 별도 편집, 추가 파일, 링크 등으로 안전한 교체를 확인할 수 없으면 설치를 중단합니다. 보존할 버전은 스킬 검색 경로 밖에 따로 보관한 뒤 다시 실행하세요.
 - 클라이언트에서 스킬 목록을 새로 고치거나 새 세션을 여세요. 이름을 명시하려면 `$hub-videogen`처럼 클라이언트가 지원하는 호출 문법을 사용합니다. 스킬 이름을 생략했을 때 어떤 스킬을 불러오는지는 클라이언트에 따라 다릅니다.
@@ -87,4 +90,8 @@ Windows 클라이언트에서 Ubuntu의 MCP를 SSH 터널로 사용하면 Window
 
 리소스 목록은 배포된 네 스킬과 Markdown 참고 자료만 포함합니다. 리소스를 읽으면 지침이 반환되며 생성이나 분석은 실행되지 않습니다. 기존 독립 실행형 `llm-router-mcp`에는 이 리소스가 없습니다.
 
-로컬 모델을 연결한 클라이언트는 `account-hub://skills/hub-soundgen/SKILL.md`를 모델에 제공하고 `sound_generate`와 `sound_status` 호출을 실행할 수 있어야 합니다. 계정을 지정하려면 `hub_accounts`도 연결하세요. 일반 `llm_headless_ask` 한 번으로는 도구가 실행되지 않습니다. 사운드 생성 시 프롬프트가 OpenAI로 전송되고 해당 로그인 계정의 사용량이 차감될 수 있습니다.
+로컬 모델을 연결한 클라이언트는 `account-hub://skills/hub-soundgen/SKILL.md`를 모델에 제공하고 실제 MCP 호출을 실행할 수 있어야 합니다. 일반 `llm_headless_ask` 한 번으로는 도구가 실행되지 않습니다. 사운드 생성 시 프롬프트와 대사가 OpenAI로 전송되고 해당 로그인 계정의 사용량이 차감될 수 있습니다.
+
+- 효과음·환경음·연주곡에는 `sound_generate`, 녹음 조회에는 `sound_status`, 계정 선택에는 `hub_accounts`를 사용합니다.
+- 음성 작업에는 `account-hub://skills/hub-soundgen/references/voices.md`를 함께 읽고 `sound_voices`와 `sound_speech`를 연결합니다. 새 목소리 저장이 필요한 경우에만 `sound_voice_create`를 추가하세요. 클라이언트가 사용자 동의를 확인한 후 요청을 실행해야 합니다.
+- 기존 녹음을 이어 만들 때는 `account-hub://skills/hub-soundgen/references/continuations.md`를 먼저 읽으세요. `sound_extend`는 이어 만들 작업을 예약합니다. 녹음을 만든 허브와 같은 컴퓨터에서 네이티브 Sound로 전송하는 절차도 지원해야 합니다.

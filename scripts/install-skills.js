@@ -9,8 +9,8 @@ const marker = ".account-hub.json";
 const stat = (p) => fs.lstatSync(p, { throwIfNoEntry: false });
 const usage = "Usage: node scripts/install-skills.js --target <client-skills-directory>";
 
-// Keep complete inventories here when a published release drops or renames
-// paths. A receipt may attest to old bytes, but cannot authorize new paths.
+// Keep complete inventories here when a published release changes its files.
+// A receipt may attest to old bytes, but cannot authorize new paths.
 const shared = ["SKILL.md", "agents/openai.yaml"];
 const originalLayouts = {
   "hub-videogen": shared,
@@ -21,6 +21,7 @@ const originalLayouts = {
     "references/sample-prompts.md",
   ],
   "hub-video-understanding": shared,
+  "hub-soundgen": shared,
 };
 
 function targetDirectory(input) {

@@ -7,6 +7,20 @@ import { current } from "./context.js";
 
 const generate = "sound.generate_audio";
 const lookup = "sound.get_audio_result";
+const extend = "sound.extend_audio";
+const listVoices = "sound.list_voices";
+const getVoice = "sound.get_voice";
+const createVoice = "sound.create_voice";
+const capabilities = new Map([
+  [generate, []],
+  [lookup, []],
+  [extend, ["voice_id", "caption", "seconds", "transcript"]],
+  [listVoices, ["source"]],
+  [getVoice, ["voice_id", "include_preview"]],
+  [createVoice, ["description", "script_hint"]],
+]);
+const commonAudio = ["caption", "seconds", "sections", "seed", "retry_task_id"];
+const speechAudio = [...commonAudio, "voice_id", "transcript", "transcript_mode"];
 const plugin = "audiogen@openai-curated-remote";
 const taskId = /^(?:ag|audiogen)_[a-f0-9]{32}$/;
 
@@ -22,14 +36,49 @@ function argumentsFor(tool, input) {
   if (args && typeof args === "object" && !Array.isArray(args)) {
     const keys = Object.keys(args);
     if (tool === lookup && keys.length === 1 && validId(args.task_id)) return args;
+    const only = (fields) => keys.every((key) => fields.includes(key));
+    const text = (v) => typeof v === "string" && !!v.trim();
     if (
-      tool === generate &&
-      keys.every((key) => ["caption", "seconds", "sections", "seed", "retry_task_id"].includes(key)) &&
-      typeof args.caption?.description === "string" &&
-      typeof args.seconds === "number" &&
-      (!Object.hasOwn(args, "retry_task_id") || validId(args.retry_task_id))
+      tool === listVoices &&
+      only(["source", "limit", "after"]) &&
+      [undefined, "personal", "voicecaster"].includes(args.source) &&
+      (args.source !== "voicecaster" || keys.length === 1) &&
+      (args.limit === undefined || (Number.isSafeInteger(args.limit) && args.limit > 0)) &&
+      (args.after == null || text(args.after))
     )
       return args;
+    if (
+      tool === getVoice &&
+      only(["voice_id", "include_preview"]) &&
+      text(args.voice_id) &&
+      (args.include_preview === undefined || typeof args.include_preview === "boolean")
+    )
+      return args;
+    if (
+      tool === createVoice &&
+      only(["description", "script_hint"]) &&
+      text(args.description) &&
+      text(args.script_hint)
+    )
+      return args;
+    if (
+      text(args.caption?.description) &&
+      typeof args.seconds === "number" &&
+      (!Object.hasOwn(args, "retry_task_id") || validId(args.retry_task_id))
+    ) {
+      if (tool === generate && only(commonAudio)) return args;
+      // The direct MCP RPC does not upload signed continuation files. Never
+      // forward source_state, paths or encoded file contents to this method.
+      if (
+        tool === extend &&
+        only(speechAudio) &&
+        text(args.voice_id) &&
+        Array.isArray(args.transcript) &&
+        args.transcript.length > 0 &&
+        [undefined, "transcript", "description"].includes(args.transcript_mode)
+      )
+        return args;
+    }
   }
   throw Error("Invalid Sound operation");
 }
@@ -46,7 +95,7 @@ function identityOf(login) {
     .digest("hex");
 }
 
-async function verifyTools(rpc) {
+async function verifyTools(rpc, required) {
   let cursor;
   for (let i = 0; i < 50; i++) {
     const page = await rpc("mcpServerStatus/list", {
@@ -57,9 +106,13 @@ async function verifyTools(rpc) {
     const apps = page?.data?.find((row) => row?.name === "codex_apps");
     if (apps) {
       if (
-        [generate, lookup].every((key) => {
+        required.every((key) => {
           const tool = apps.tools?.[key];
-          return tool?.name === key && tool._meta?.connector_id === "connector_openai_audiogen";
+          return (
+            tool?.name === key &&
+            tool._meta?.connector_id === "connector_openai_audiogen" &&
+            capabilities.get(key).every((field) => Object.hasOwn(tool.inputSchema?.properties ?? {}, field))
+          );
         })
       )
         return;
@@ -74,7 +127,14 @@ async function verifyTools(rpc) {
 // No prompt, task ID or response goes on the command line or into diagnostics.
 // Only one RPC can be in flight. A timeout or broken pipe ends this connection
 // without replaying anything, even if a tool call's outcome is ambiguous.
-export async function openSound({ cwd, signal }) {
+export async function openSound({ cwd, signal, requiredTools = [generate, lookup] }) {
+  if (
+    !Array.isArray(requiredTools) ||
+    !requiredTools.length ||
+    !requiredTools.every((key) => capabilities.has(key))
+  )
+    throw Error("Invalid Sound capabilities");
+  const required = [...new Set(requiredTools)];
   const account = current()?.account;
   if (account?.provider !== "codex" || !["profile", "system"].includes(account.mode))
     throw Error("Sound requires a Codex login profile");
@@ -195,10 +255,11 @@ export async function openSound({ cwd, signal }) {
       approvalPolicy: "never",
     });
     if (typeof thread?.id !== "string" || !thread.id) throw Error("Sound thread unavailable");
-    await verifyTools(rpc);
+    await verifyTools(rpc, required);
     return {
       identity,
       async call(tool, args) {
+        if (!required.includes(tool)) throw Error("Invalid Sound operation");
         return rpc(
           "mcpServer/tool/call",
           {
@@ -207,7 +268,7 @@ export async function openSound({ cwd, signal }) {
             arguments: argumentsFor(tool, args),
             threadId: thread.id,
           },
-          tool === generate ? 16 * 60000 : 120000,
+          [generate, extend, createVoice].includes(tool) ? 16 * 60000 : 120000,
         );
       },
       close: failed,

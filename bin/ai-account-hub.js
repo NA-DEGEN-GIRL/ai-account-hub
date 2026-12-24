@@ -172,6 +172,12 @@ async function start() {
         running = true;
         break;
       }
+      case "sound-bridge": {
+        if (Object.keys(v).some((key) => key !== "home")) throw Error("Unexpected bridge option");
+        const { runSoundBridge } = await import("../src/hub/sound-bridge-cli.js");
+        await runSoundBridge(h, args);
+        break;
+      }
       case "call": {
         const { invoke, jsonInput } = await import("../src/hub/invoke.js");
         const interrupt = () => {
@@ -198,6 +204,13 @@ async function start() {
   }
 }
 start().catch((e) => {
+  // Even failures during option parsing or opening the state directory must
+  // not echo a private bridge parameter or local path.
+  if (process.argv.slice(2).includes("sound-bridge")) {
+    console.error("Sound bridge operation failed.");
+    process.exitCode = 1;
+    return;
+  }
   console.error(
     e.name === "ZodError" ? "Invalid input. Check account ID, provider, mode and priority." : e.message,
   );

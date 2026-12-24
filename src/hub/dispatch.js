@@ -1,6 +1,8 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { prepareImage, imageProvider, imageReplay, imageStatus } from "./images.js";
+import { pinVoice } from "./sound-voices.js";
+import { pinExtension } from "./sound-extension.js";
 import { soundReplay } from "./sound.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
@@ -37,8 +39,13 @@ const media = {
   llm_x_search: ["grok", "search"],
   video_understand: ["codex", "analysis"],
   sound_generate: ["codex", "sound"],
+  sound_voices: ["codex", "sound"],
+  sound_voice_create: ["codex", "sound"],
+  sound_speech: ["codex", "sound"],
+  sound_extend: ["codex", "sound"],
 };
 
+const purposeSound = (name) => name.startsWith("sound_");
 function destination(name, input) {
   if (name === "llm_headless_ask" && input.provider === "local") return ["local", "chat"];
   if (name === "image_generate" || name === "image_edit") return [imageProvider(input.provider), "image"];
@@ -107,13 +114,18 @@ export function managedSchema(name, spec) {
       : {}),
     inputSchema: {
       ...spec.inputSchema,
-      account: accountId
-        .optional()
-        .describe(
-          ["video_understand", "sound_generate"].includes(name)
-            ? "Pin a Codex login call ID from hub_accounts. Omit it to use the configured login order."
-            : "Pin a call ID from hub_accounts. Omit it to use the configured route.",
-        ),
+      account:
+        name === "sound_voice_create"
+          ? accountId.describe(
+              "Required Codex login call ID for the approved private workspace. Never fall back when saving.",
+            )
+          : accountId
+              .optional()
+              .describe(
+                name === "video_understand" || purposeSound(name)
+                  ? "Pin a Codex login call ID from hub_accounts. Omit it to use the configured login order."
+                  : "Pin a call ID from hub_accounts. Omit it to use the configured route.",
+              ),
     },
   };
 }
@@ -184,8 +196,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
   });
   // Let cancelled analysis jobs and local requests finish recording status before closing SQLite.
-  if (!http && !paid && !["video_understand", "sound_generate", "sound_status"].includes(name) && !localChat)
-    return request;
+  if (!http && !paid && name !== "video_understand" && !purposeSound(name) && !localChat) return request;
   hub.activeRequests.add(request);
   try {
     return await request;
@@ -234,8 +245,12 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     }
     if (args.model !== undefined) args.model = normalizeLocalModel(args.model);
   } else if (purpose === "sound") {
-    const prior = soundReplay(hub, args);
-    if (prior) return prior;
+    if (name !== "sound_voices") {
+      const prior = soundReplay(hub, args);
+      if (prior) return prior;
+    }
+    if (name === "sound_extend") pinExtension(hub, args);
+    if (name === "sound_speech" || name === "sound_voices") pinVoice(hub, args);
   } else applyDefaults(hub, name, provider, purpose, args);
   if (purpose === "image") {
     const prior = imageReplay(hub, await prepareImage(args, name === "image_edit"), args);

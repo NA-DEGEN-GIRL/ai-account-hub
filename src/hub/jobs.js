@@ -15,6 +15,10 @@ export const fingerprint = (data) => digest(JSON.stringify(data));
 const claimKey = (kind, key) => digest(kind + "\0" + requestKey.parse(key));
 
 export function createJournal(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS sound_voice(
+    ref TEXT PRIMARY KEY, accountId TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    identity TEXT NOT NULL, providerId TEXT NOT NULL, name TEXT, source TEXT NOT NULL
+  ) STRICT`);
   db.exec("CREATE TABLE IF NOT EXISTS recovery(nonce TEXT PRIMARY KEY, details TEXT NOT NULL) STRICT");
   db.exec(
     "CREATE TABLE IF NOT EXISTS job (nonce TEXT PRIMARY KEY, kind TEXT NOT NULL, claim TEXT UNIQUE, fingerprint TEXT NOT NULL, accountId TEXT NOT NULL REFERENCES account(id), state TEXT NOT NULL, owner INTEGER NOT NULL, started INTEGER NOT NULL, deadline INTEGER NOT NULL, finished INTEGER, result TEXT) STRICT",
@@ -23,7 +27,7 @@ export function createJournal(db) {
     "CREATE TABLE IF NOT EXISTS job_alias(claim TEXT PRIMARY KEY, nonce TEXT NOT NULL REFERENCES job(nonce)) STRICT",
   );
   db.exec(
-    "CREATE INDEX IF NOT EXISTS sound_incomplete ON job(fingerprint) WHERE kind='sound' AND state IN ('running','pending','unknown','unconfirmed')",
+    "CREATE INDEX IF NOT EXISTS sound_incomplete_v2 ON job(fingerprint) WHERE kind='sound' AND state IN ('running','pending','unknown','unconfirmed','requires_native_sound')",
   );
 }
 function byClaim(hub, kind, key) {
@@ -50,7 +54,7 @@ function describe(row) {
     kind: row.kind,
     accountId: row.accountId,
     status,
-    ok: ["running", "pending", "completed"].includes(status),
+    ok: ["running", "pending", "completed", "requires_native_sound"].includes(status),
     retryable: status === "rejected",
     startedAt: new Date(row.started).toISOString(),
     finishedAt: row.finished ? new Date(row.finished).toISOString() : null,
@@ -95,7 +99,7 @@ export function bindSoundJob(hub, key, hash, options = {}) {
 
   const prior = db
     .prepare(
-      "SELECT * FROM job WHERE kind='sound' AND fingerprint=? AND state IN ('running','pending','unknown','unconfirmed') LIMIT 1",
+      "SELECT * FROM job WHERE kind='sound' AND fingerprint=? AND state IN ('running','pending','unknown','unconfirmed','requires_native_sound') LIMIT 1",
     )
     .get(hash);
   if (prior) {

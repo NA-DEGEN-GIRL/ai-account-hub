@@ -31,8 +31,8 @@ export const hubSkills = [
   {
     name: "hub-soundgen",
     description:
-      "Generate effects, ambience and original instrumental music with OpenAI Sound or Account Hub MCP.",
-    files: standard,
+      "Make speech, effects, ambience and original instrumental music with OpenAI Sound or Account Hub MCP.",
+    files: [...standard, "references/voices.md", "references/continuations.md"],
   },
 ];
 

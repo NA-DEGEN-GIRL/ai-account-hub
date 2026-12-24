@@ -15,6 +15,9 @@ import {
 import { openSound } from "./sound-rpc.js";
 import { preflightSoundFiles, saveSoundFiles, soundFileState, exportSoundFiles } from "./sound-files.js";
 
+import { speechArgs, speechPlan, voicePlan } from "./sound-voices.js";
+import { extensionPlan } from "./sound-extension.js";
+
 const defaults = {
   open: openSound,
   prepare: preflightSoundFiles,
@@ -76,6 +79,9 @@ const instructions = {
   ambience: "Environmental ambience only. No music, intelligible words or narration.",
 };
 export function soundPlan(input) {
+  if (input.voice !== undefined) return speechPlan(input);
+  if (input.confirmed !== undefined) return voicePlan(input);
+  if (input.sourceNonce !== undefined) return extensionPlan(input);
   const { kind, prompt, seconds, genres, instruments, keywords, sections, seed } = parse.parse(input);
   let last = 0;
   for (const row of sections ?? []) {
@@ -105,12 +111,12 @@ export function soundReplay(hub, input) {
 
 // Never persist the raw plugin response. Its links grant temporary download
 // access. A recovery checkpoint is private and separate from MCP job output.
-function checkpoint(hub, nonce, data) {
+export function checkpoint(hub, nonce, data) {
   hub.db
     .prepare("INSERT OR REPLACE INTO recovery(nonce,details) VALUES(?,?)")
     .run(nonce, JSON.stringify(data));
 }
-function loginStamp(hub, id) {
+export function loginStamp(hub, id) {
   return fingerprint(
     hub.db
       .prepare(
@@ -124,7 +130,7 @@ const generate = "sound.generate_audio",
 const unresolved = "Sound completion could not be confirmed. Do not generate a replacement.";
 const states =
   /\b(moderation_blocked|content_policy_violation|duration_exceeded|resource_exhausted|unconfirmed|unknown|pending|failed|completed|task_not_found)\b/i;
-function receipt(raw) {
+export function receipt(raw) {
   const data = raw?.structuredContent ?? {};
   const content = Array.isArray(raw?.content) ? raw.content : [];
   const text = content
@@ -169,11 +175,17 @@ function pending(seconds) {
 async function deliver(ctx, files, warning) {
   const { io, hub, nonce, signal, proof } = ctx;
   if (!files.wav) throw failure("The original Sound WAV could not be saved. Do not regenerate.");
-  const output = await io.export(hub, nonce, { signal });
+  const output = await io.export(hub, nonce, {
+    signal,
+    sourceNonce: proof.sourceNonce,
+    extensionClip: proof.extensionClip,
+  });
+  if (proof.sourceNonce && !proof.extensionClip)
+    warning = "No extension-only marker was confirmed. This WAV was left separate.";
   const warnings = new Set(output.warnings ?? []);
   if (!files.state && !output.warnings?.some((w) => w.includes("continuation")))
     warnings.add("The continuation file could not be saved.");
-  if (Math.abs(output.seconds - proof.seconds) > 0.15)
+  if (Math.abs((output.clipSeconds ?? output.seconds) - proof.seconds) > 0.15)
     warnings.add("The measured duration differs from the requested duration.");
   if (warning) warnings.add(warning);
   return { ...output, warnings: [...warnings] };
@@ -204,13 +216,42 @@ async function consume(ctx, raw, original) {
   }
   proof.id ??= r.id;
   proof.state = r.status;
+  if (
+    proof.sourceNonce &&
+    r.status === "completed" &&
+    proof.nativeExtensionClip &&
+    r.id &&
+    r.id === proof.id &&
+    !r.conflict
+  )
+    proof.extensionClip = true;
+  if (
+    proof.sourceNonce &&
+    r.status === "completed" &&
+    Array.isArray(raw?.content) &&
+    raw.content.some(
+      (b) =>
+        b.type === "text" &&
+        typeof b.text === "string" &&
+        b.text
+          .split(/\r?\n/)
+          .some((line) =>
+            line
+              .trim()
+              .startsWith(
+                "This WAV contains only the extension. Append it to the previous recording for full playback.",
+              ),
+          ),
+    )
+  )
+    proof.extensionClip = true;
   proof.nextCheck = Date.now() + r.wait * 1000;
   checkpoint(hub, nonce, proof);
   if (r.status === "unconfirmed") {
     if (original && proof.id && !proof.resumed && Date.now() - proof.started < 600000) {
       proof.resumed = true;
       checkpoint(hub, nonce, proof);
-      return consume(ctx, await rpc.call(generate, { ...original, retry_task_id: proof.id }));
+      return consume(ctx, await rpc.call(ctx.method ?? generate, { ...original, retry_task_id: proof.id }));
     }
     throw failure("Sound has not confirmed this request. Do not resubmit.", "unconfirmed");
   }
@@ -277,6 +318,8 @@ export async function soundReply(hub, input, work, waitMs = 30000) {
 export async function generateSound(input, signal, io = defaults) {
   const { hub, account } = current();
   const plan = soundPlan(input);
+  if (plan.sourceNonce || plan.script_hint) throw Error("Invalid Sound render operation");
+  const method = plan.voice ? "sound.extend_audio" : generate;
   const timeout = 20 * 60000;
   return performJob(
     "sound",
@@ -292,20 +335,24 @@ export async function generateSound(input, signal, io = defaults) {
       const cancel = () => setup.abort();
       signal?.addEventListener("abort", cancel, { once: true });
       try {
-        let proof;
+        let proof,
+          payload = plan;
         try {
           signal?.throwIfAborted();
           await io.prepare(hub, nonce);
           rpc = await io.open({
             cwd: hub.exchange,
             signal: AbortSignal.any([limit, setup.signal]),
+            ...(plan.voice && { requiredTools: [method, lookup, "sound.get_voice"] }),
           });
           if (!rpc.identity) throw Error();
+          if (plan.voice) payload = await speechArgs(hub, account, rpc, plan);
           proof = {
             identity: rpc.identity,
             login: loginStamp(hub, account.id),
             started: Date.now(),
             seconds: plan.seconds,
+            ...(plan.voice && { speech: true, voice: plan.voice }),
           };
           checkpoint(hub, nonce, proof);
           signal?.throwIfAborted();
@@ -317,8 +364,12 @@ export async function generateSound(input, signal, io = defaults) {
           signal?.removeEventListener("abort", cancel);
         }
         try {
-          const raw = await rpc.call(generate, plan);
-          return await consume({ hub, nonce, rpc, io, proof, signal: limit, original: plan }, raw, plan);
+          const raw = await rpc.call(method, payload);
+          return await consume(
+            { hub, nonce, rpc, io, proof, signal: limit, original: payload, method },
+            raw,
+            payload,
+          );
         } catch (e) {
           if (e instanceof IncompleteJob) throw e;
           throw failure();
@@ -358,7 +409,7 @@ async function restore(hub, job, signal, io) {
   return withCliUse(hub, "codex", () =>
     withStableLogin(hub, account, () =>
       withAccount(hub, account, async () => {
-        const rpc = await io.open({ cwd: hub.exchange, signal });
+        const rpc = await io.open({ cwd: hub.exchange, signal, requiredTools: [lookup] });
         try {
           if (rpc.identity !== proof.identity || proof.login !== loginStamp(hub, accountId))
             throw failure("The original Sound login or workspace has changed.");

@@ -55,7 +55,7 @@ try {
     }),
   );
   const names = (await client.listTools()).tools.map((t) => t.name);
-  assert.equal(names.length, 27);
+  assert.equal(names.length, 31);
   const { resources } = await client.listResources();
   // A process can still advertise the old descriptions after a skill upgrade.
   for (const { name, description, files } of hubSkills) {
@@ -78,6 +78,10 @@ try {
     "video_status",
     "video_understand",
     "sound_generate",
+    "sound_voices",
+    "sound_voice_create",
+    "sound_speech",
+    "sound_extend",
     "sound_status",
     "llm_muse_video",
     "image_edit",

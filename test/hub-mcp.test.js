@@ -57,6 +57,7 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   assert.deepEqual(sound.inputSchema.required, ["kind", "prompt", "seconds", "idempotencyKey"]);
   assert.match(sound.description, /sent to OpenAI/);
   assert.match(sound.inputSchema.properties.account.description, /Codex login/);
+  assert.ok(tools.find((x) => x.name === "sound_voice_create").inputSchema.required.includes("account"));
   assert.equal(tools.find((x) => x.name === "sound_status").inputSchema.properties.account, undefined);
   const generate = tools.find((x) => x.name === "image_generate").inputSchema.properties;
   const edit = tools.find((x) => x.name === "image_edit").inputSchema.properties;
@@ -70,6 +71,19 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   for (const [name, args] of [
     ["sound_generate", { kind: "music", prompt: "fixture", seconds: 1, source_state: "file" }],
     ["sound_status", { task_id: "denied" }],
+    [
+      "sound_voice_create",
+      { name: "x", description: "x", scriptHint: "x", confirmed: true, voice_id: "private" },
+    ],
+    ["sound_voices", { voice_id: "private" }],
+    [
+      "sound_speech",
+      { voice: "v_" + "a".repeat(64), seconds: 5, prompt: "x", text: "hi", source_state: "file" },
+    ],
+    [
+      "sound_extend",
+      { sourceNonce: "5a91c5c3-8f97-46b7-8a9c-43bb5bebe498", seconds: 5, prompt: "x", source_state: "file" },
+    ],
     ["image_generate", { mask: "ignored.png" }],
     ["image_generate", { images: ["original.png"] }],
     ["image_generate", { provider: "unknown" }],
@@ -345,7 +359,7 @@ test("MCP rejects a pinned key even for metadata without resolving credentials o
   assert.equal(h.get("api").status, "unchecked");
 });
 
-test("managed stdio binary exposes all 27 tools and serves account routing in a new process", async (t) => {
+test("managed stdio binary exposes all 31 tools and serves account routing in a new process", async (t) => {
   const h = await setup(t);
   h.add({ id: "local-test", provider: "codex" });
   h.setRoute({ provider: "codex", purpose: "analysis", order: ["local-test"] });
@@ -360,7 +374,7 @@ test("managed stdio binary exposes all 27 tools and serves account routing in a 
   try {
     await client.connect(transport);
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    assert.equal(names.length, 27);
+    assert.equal(names.length, 31);
     for (const name of [
       "video_generate",
       "video_status",
@@ -371,6 +385,10 @@ test("managed stdio binary exposes all 27 tools and serves account routing in a 
       "video_understand",
       "analysis_status",
       "sound_generate",
+      "sound_voices",
+      "sound_voice_create",
+      "sound_speech",
+      "sound_extend",
       "sound_status",
     ])
       assert.ok(names.includes(name));

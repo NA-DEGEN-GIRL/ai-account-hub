@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { runCommand } from "../process.js";
+import { joinWav, measure, verifyPreview } from "./sound-join.js";
 
 // Mirror Sound's save_track.py validation in-process. Neither the original
 // resource links nor the signed URLs ever leave memory or go to a subprocess.
@@ -30,13 +31,13 @@ function check(condition) {
   if (!condition) throw Error("Invalid Sound file");
 }
 const ownerOnly = (st) => process.platform === "win32" || (st.uid === process.getuid() && !(st.mode & 0o077));
-function folder(home, ...parts) {
+function folder(home, parts, create = true) {
   let dir = home;
   // Inspect each parent before creating the next. Never follow a preexisting
   // link or apply permissions to an unfamiliar target.
   for (const part of ["", ...parts]) {
     dir = path.join(dir, part);
-    if (part) {
+    if (part && create) {
       try {
         fs.mkdirSync(dir, { mode: 0o700 });
       } catch (e) {
@@ -48,12 +49,18 @@ function folder(home, ...parts) {
   }
   return dir;
 }
-function locations(hub, nonce) {
-  check(typeof nonce === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(nonce));
+function safeHome(hub) {
   check(path.isAbsolute(hub.home) && path.relative(path.join(hub.home, "state"), hub.state) === "");
+  return hub.home;
+}
+function originalDir(hub, nonce, create = false) {
+  check(typeof nonce === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(nonce));
+  return folder(safeHome(hub), [".private", "sound", nonce], create);
+}
+function locations(hub, nonce) {
   return {
-    original: folder(hub.home, ".private", "sound", nonce),
-    output: folder(hub.home, "state", "media", "sound", nonce),
+    original: originalDir(hub, nonce, true),
+    output: folder(hub.home, ["state", "media", "sound", nonce]),
   };
 }
 function regular(file, limit) {
@@ -105,75 +112,145 @@ export function soundFileState(hub, nonce) {
   }
 }
 
-// Validate all RIFF boundaries, including metadata after the audio data.
-// Levels are measured on PCM16 samples, without making any changes to the WAV.
-function measure(b) {
-  check(
-    b.toString("latin1", 0, 4) === "RIFF" &&
-      b.readUInt32LE(4) + 8 === b.length &&
-      b.toString("latin1", 8, 12) === "WAVE",
+// Open only verified WAV paths. Continuation data is opaque to the Hub.
+function openVerified(file, expected) {
+  const fd = fs.openSync(
+    file,
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0),
   );
-  let rate, channels, start, length;
-  for (let p = 12; p < b.length;) {
-    const name = b.toString("latin1", p, p + 4);
-    const size = b.readUInt32LE(p + 4);
-    p += 8;
-    check(p + size + (size & 1) <= b.length);
-    if (name === "fmt ") {
-      check(!rate && size >= 16);
-      const type = b.readUInt16LE(p);
-      channels = b.readUInt16LE(p + 2);
-      rate = b.readUInt32LE(p + 4);
-      check(
-        type === 1 ||
-          (type === 0xfffe &&
-            size >= 40 &&
-            b.readUInt16LE(p + 16) === 22 &&
-            [0, 16].includes(b.readUInt16LE(p + 18)) &&
-            b.toString("hex", p + 24, p + 40) === "0100000000001000800000aa00389b71"),
-      );
-      check(
-        [1, 2].includes(channels) &&
-          rate > 0 &&
-          rate <= 384000 &&
-          b.readUInt32LE(p + 8) === rate * channels * 2 &&
-          b.readUInt16LE(p + 12) === channels * 2 &&
-          b.readUInt16LE(p + 14) === 16,
-      );
-    } else if (name === "data") {
-      check(rate && !start && size > 0 && size % (2 * channels) === 0);
-      start = p;
-      length = size;
-    }
-    p += size + (size & 1);
+  try {
+    const actual = fs.fstatSync(fd);
+    check(
+      actual.isFile() &&
+        actual.nlink === 1 &&
+        ownerOnly(actual) &&
+        actual.dev === expected.dev &&
+        actual.ino === expected.ino &&
+        actual.size === expected.size,
+    );
+    return fd;
+  } catch (e) {
+    fs.closeSync(fd);
+    throw e;
   }
-  check(start);
-  const window = Math.max(1, Math.floor(rate / 10)) * channels * 2;
-  let peak = 0,
-    energy = 0,
-    quiet = 0;
-  for (let offset = start; offset < start + length; offset += window) {
-    const end = Math.min(offset + window, start + length);
-    let local = 0;
-    for (let i = offset; i < end; i += 2) {
-      const v = b.readInt16LE(i);
-      peak = Math.max(peak, Math.abs(v));
-      local += v * v;
-    }
-    energy += local;
-    quiet = local < ((end - offset) / 2) * 32768 ** 2 * 1e-5 ? quiet + end - offset : 0;
+}
+function readWav(file) {
+  const before = regular(file, limits.wav);
+  check(before);
+  const fd = openVerified(file, before);
+  try {
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
   }
-  const seconds = (bytes) => +(bytes / (2 * channels * rate)).toFixed(4);
-  const db = (v) => (v ? +(20 * Math.log10(v / 32768)).toFixed(2) : null);
-  return {
-    seconds: seconds(length),
-    sampleRate: rate,
-    channels,
-    peakDbfs: db(peak),
-    rmsDbfs: db(Math.sqrt(energy / (length / 2))),
-    nearSilent: peak < 32768 * 10 ** (-70 / 20),
-    quietTailSeconds: seconds(quiet),
-  };
+}
+
+// Internal only. The caller separately checks the original job, login and
+// workspace. The 180-second input budget counts THIS clip, not a playback mix.
+export function resolveSoundSource(hub, nonce) {
+  try {
+    const saved = originals(originalDir(hub, nonce));
+    check(saved.wav && saved.state?.endsWith(".dat"));
+    const { seconds } = measure(readWav(saved.wav));
+    check(seconds > 0 && seconds <= 180);
+    return { statePath: saved.state, seconds, wavPath: saved.wav };
+  } catch {
+    throw Error("A verified original Sound recording and its matching continuation are required");
+  }
+}
+
+function publish(file, limit, writeOrVerify) {
+  const existing = regular(file, limit);
+  const stage = path.join(path.dirname(file), randomUUID() + ".part");
+  const fd = existing ? openVerified(file, existing) : fs.openSync(stage, "wx", 0o600);
+  try {
+    let result;
+    try {
+      result = writeOrVerify(fd, existing?.size);
+      if (!existing) fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!existing) fs.linkSync(stage, file);
+    return result;
+  } finally {
+    if (!existing) fs.unlinkSync(stage);
+  }
+}
+function publishOriginal(file, bytes) {
+  publish(file, limits.wav, (fd, size) => {
+    if (size) check(size === bytes.length && fs.readFileSync(fd).equals(bytes));
+    else fs.writeFileSync(fd, bytes);
+  });
+}
+
+// VoiceCaster returns one inline WAV. Do not accept a URL, caller-provided
+// filename, path, state or another format as a public voice audition.
+export async function saveVoicePreview(hub, ref, raw, { signal } = {}) {
+  try {
+    signal?.throwIfAborted();
+    check(
+      typeof ref === "string" && /^[a-f0-9]{64}$/.test(ref) && !raw?.isError && Array.isArray(raw?.content),
+    );
+    const clips = raw.content.filter((x) => x?.type === "audio");
+    check(clips.length === 1 && clips[0].mimeType === "audio/wav");
+    const { data } = clips[0];
+    check(
+      typeof data === "string" &&
+        data.length > 0 &&
+        data.length <= Math.ceil(limits.wav / 3) * 4 &&
+        data.length % 4 === 0 &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(data),
+    );
+    const bytes = Buffer.from(data, "base64");
+    check(bytes.length <= limits.wav && bytes.toString("base64") === data);
+    verifyPreview(bytes);
+    const directory = folder(safeHome(hub), ["state", "media", "sound-voices"]);
+    const wavPath = path.join(directory, ref + ".wav");
+    publishOriginal(wavPath, bytes);
+    return wavPath;
+  } catch {
+    throw Error("Could not save a verified Sound voice preview");
+  }
+}
+
+// Only a trusted receipt identifying the returned WAV as an extension permits
+// appending it. Walk backwards to the last standalone take. Never concatenate
+// a previous public mix or another account's originals.
+function* playbackParts(hub, nonce, sourceNonce) {
+  const read = hub.db.prepare(
+    "SELECT j.accountId,j.state,r.details FROM job j JOIN recovery r USING(nonce) WHERE j.kind='sound' AND j.nonce=?",
+  );
+  const seen = new Set();
+  let account, identity, login;
+  for (let id = nonce; ;) {
+    check(typeof id === "string" && !seen.has(id));
+    const row = read.get(id);
+    check(row);
+    const proof = JSON.parse(row.details);
+    if (id === nonce) {
+      check(
+        proof.extensionClip === true && proof.sourceNonce === sourceNonce && proof.identity && proof.login,
+      );
+      account = row.accountId;
+      ({ identity, login } = proof);
+    } else {
+      check(
+        row.state === "completed" &&
+          row.accountId === account &&
+          identity === proof.identity &&
+          login === proof.login,
+      );
+    }
+    seen.add(id);
+    if (proof.extensionClip !== true) break;
+    id = proof.sourceNonce;
+  }
+  for (const id of [...seen].reverse()) {
+    const files = originals(originalDir(hub, id));
+    check(files.wav);
+    yield readWav(files.wav);
+  }
 }
 
 async function download(dir, item, signal, fetchImpl) {
@@ -295,23 +372,26 @@ async function encode(output, seconds, signal, run) {
   }
 }
 
-export async function exportSoundFiles(hub, nonce, { signal, run = runCommand } = {}) {
+export async function exportSoundFiles(
+  hub,
+  nonce,
+  { signal, run = runCommand, sourceNonce, extensionClip } = {},
+) {
   try {
     const { original, output } = locations(hub, nonce);
     const saved = originals(original);
     check(saved.wav);
-    const bytes = fs.readFileSync(saved.wav);
-    const stats = measure(bytes);
     const wavPath = path.join(output, "audio.wav");
-    if (regular(wavPath, limits.wav)) check(fs.readFileSync(wavPath).equals(bytes));
-    else {
-      const temp = path.join(output, randomUUID() + ".part");
-      fs.writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
-      try {
-        fs.linkSync(temp, wavPath);
-      } finally {
-        fs.unlinkSync(temp);
-      }
+    let stats;
+    if (extensionClip === true) {
+      check(sourceNonce);
+      stats = publish(wavPath, 0xffffffff + 8, (fd, size) =>
+        joinWav(playbackParts(hub, nonce, sourceNonce), fd, size),
+      );
+    } else {
+      const bytes = readWav(saved.wav);
+      stats = measure(bytes);
+      publishOriginal(wavPath, bytes);
     }
     const warnings = [];
     if (!saved.state) warnings.push("The continuation file was unavailable.");
