@@ -1,13 +1,13 @@
 import { createSettings } from "./settings.js";
 const $ = (id) => document.getElementById(id);
-const cliProviders = {
+const providers = {
   codex: "Codex",
   claude: "Claude",
   antigravity: "Antigravity",
   grok: "Grok",
   muse: "Muse Code",
+  local: "로컬 모델",
 };
-const providers = { ...cliProviders, local: "로컬 모델" };
 const purposes = {
   chat: "대화",
   image: "이미지 생성·편집",
@@ -310,6 +310,7 @@ function render() {
   });
   $("stats").replaceChildren(active, stats);
   renderGroups();
+  renderLocalModels();
   $("recent").replaceChildren(
     ...view.recent.map((e) => {
       const row = node("div", undefined, "row activity");
@@ -329,6 +330,25 @@ function render() {
   );
   if (!view.recent.length) $("recent").append(node("p", "첫 호출이 완료되면 여기에 기록됩니다.", "empty"));
   loadOrder();
+}
+function renderLocalModels() {
+  const focused = document.activeElement?.id;
+  const rows = view.accounts
+    .filter((a) => a.mode === "local")
+    .map((a) => {
+      const row = node("div", undefined, "localModelRow");
+      const info = accountInfo(a, true);
+      const edit = button("편집", () => openManager(a.id));
+      edit.id = "editModel-" + a.id;
+      edit.setAttribute("aria-label", callId(a) + " 로컬 모델 편집");
+      edit.setAttribute("aria-haspopup", "dialog");
+      row.append(info, a.enabled ? statusBadge(a) : node("span", "꺼짐", "badge"), edit);
+      return row;
+    });
+  if (!rows.length)
+    rows.push(node("p", "등록된 로컬 모델이 없습니다. 서버 주소와 모델 ID로 추가하세요.", "tip note"));
+  $("localModels").replaceChildren(...rows);
+  restoreFocus(focused);
 }
 const collapsed = new Set();
 const providerSymbols = {
@@ -787,7 +807,8 @@ $("manager").onclose = () => {
   if ($("manager").open) return;
   $("replacementKey").value = "";
   // Saving an alias can replace the original opener while the dialog is open.
-  $("manage-" + managedId)?.focus();
+  const fromSettings = !$("settings").hidden && !$("localPanel").hidden;
+  $((fromSettings ? "editModel-" : "manage-") + managedId)?.focus();
   managedId = undefined;
   dialogVersion++;
   clearSteps();
@@ -1527,14 +1548,16 @@ $("provider").onchange = () => {
   mode();
   suggestId();
 };
-$("add").onclick = () => {
+function openAdd(provider) {
   $("create").reset();
-  if (filter !== "all") $("provider").value = filter;
+  if (provider !== "all") $("provider").value = provider;
   suggestId();
   $("formError").textContent = "";
   mode();
   $("dialog").showModal();
-};
+}
+$("add").onclick = () => openAdd(filter);
+$("addLocal").onclick = () => openAdd("local");
 $("cancel").onclick = () => $("dialog").close();
 $("create").onsubmit = async (e) => {
   e.preventDefault();
@@ -1555,7 +1578,7 @@ $("create").onsubmit = async (e) => {
     collapsed.delete(data.provider);
     renderGroups();
     $("dialog").close();
-    document.querySelector('[data-tab="accounts"]').click();
+    if (data.mode !== "local" || $("settings").hidden || $("localPanel").hidden) openTab("accounts");
     notice(
       data.mode === "profile"
         ? "계정을 등록했습니다. 목록에서 ‘로그인 · 관리’를 누르세요."
@@ -1568,7 +1591,7 @@ $("create").onsubmit = async (e) => {
   }
 };
 const settings = createSettings({
-  providers: cliProviders,
+  providers,
   api,
   notice,
   node,

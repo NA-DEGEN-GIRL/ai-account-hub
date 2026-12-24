@@ -708,7 +708,6 @@ export async function waitForResponse(options = {}) {
   let lastPane = "";
   let lastChangeAt = Date.now();
   let nextPaneCheckAt = Date.now() + PROGRESS_INTERVAL_MS;
-  let promptSince = null;
   let previousAnswer = null;
   let stableSince = 0;
   let captureErrors = 0;
@@ -716,6 +715,7 @@ export async function waitForResponse(options = {}) {
   validateSessionName(sessionName);
   const sessionInfo = await paneInfo(sessionName);
   const readyPattern = readyPatternFor(config, isCustomSession(sessionInfo, config));
+  const promptIsStable = createPromptDetector(readyPattern);
   const requestDir = sessionInfo?.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir());
   if (sessionInfo?.provider && sessionInfo.provider !== provider) {
     throw new LlmRouterError("This session belongs to a different provider", { sessionName, provider: sessionInfo.provider });
@@ -937,16 +937,11 @@ export async function waitForResponse(options = {}) {
     // A question on the screen would hold the request until the timeout; hand
     // it back to the caller instead. Streaming text keeps changing, a question
     // waits.
-    if (quietMs >= 2000 && hasPendingPrompt(pane, readyPattern)) {
-      promptSince ??= Date.now();
-      if (Date.now() - promptSince >= 1000) {
-        return await incomplete(
-          { blocked: "prompt", attachCommand: attachCommand(sessionName) },
-          "is waiting for an answer on its screen before done marker"
-        );
-      }
-    } else {
-      promptSince = null;
+    if (promptIsStable(pane, quietMs)) {
+      return await incomplete(
+        { blocked: "prompt", attachCommand: attachCommand(sessionName) },
+        "is waiting for an answer on its screen before done marker"
+      );
     }
 
     // A working TUI animates a spinner or a timer; a screen frozen this long
@@ -1299,6 +1294,18 @@ export async function status(options = {}) {
     attachCommand: attachCommand(sessionName),
     markerStatus,
     paneTail
+  };
+}
+
+export function createPromptDetector(readyPattern) {
+  let since = null;
+  return (pane, quietMs, now = Date.now()) => {
+    if (quietMs < 2000 || !hasPendingPrompt(pane, readyPattern)) {
+      since = null;
+      return false;
+    }
+    since ??= now;
+    return now - since >= 1000;
   };
 }
 

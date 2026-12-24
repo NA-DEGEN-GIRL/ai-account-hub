@@ -171,6 +171,70 @@ test(
 );
 
 test(
+  "model settings offer local add and edit without CLI operations or losing a CLI draft",
+  { skip: !executablePath },
+  async (t) => {
+    const { page, checks, hub } = await dashboard(t);
+    const local = page.locator("#serviceList [data-provider=local]");
+    const panel = page.locator("#localPanel");
+    const url = "http://localhost:8000/v1";
+    const model = "long-model-".repeat(18) + "test";
+    const invalid = [];
+    page.on("request", (request) => {
+      if (/\/api\/(cli|settings)\b/.test(request.url()) && request.postDataJSON()?.provider === "local")
+        invalid.push(request.url());
+    });
+    await page.route("**/api/local/models", (route) =>
+      route.fulfill({
+        json: {
+          models: [model],
+          modelDetails: [{ id: model, efforts: ["low", "max"], defaultEffort: "max" }],
+        },
+      }),
+    );
+    await page.selectOption("#effort-chat", "high");
+    await local.click();
+    assert.match(await panel.textContent(), /등록된 로컬 모델이 없습니다/);
+    assert.ok(await page.isHidden("#cliPanel"));
+    assert.ok(await page.isHidden("#modelPanel"));
+    await page.click("#addLocal");
+    assert.equal(await page.inputValue("#provider"), "local");
+    await page.fill("#create [name=id]", "desk");
+    await page.fill("#newLocal [name=baseUrl]", url);
+    await page.fill("#newLocal [name=model]", model);
+    await page.click("#register");
+    await panel.getByText(model, { exact: true }).waitFor();
+    assert.ok((await panel.textContent()).includes(url));
+    assert.match(await panel.textContent(), /추론 강도 서버 기본값/);
+    for (const width of [320, 390, 720, 805, 889, 1280]) {
+      await page.setViewportSize({ width, height: 850 });
+      assert.equal(await page.locator("body").evaluate((el) => el.scrollWidth), width);
+      await local.click({ trial: true });
+    }
+    await page.click("#editModel-desk");
+    await page
+      .locator("#editLocal [name=effort] option", {
+        hasText: "서버 기본값 (max)",
+      })
+      .waitFor({ state: "attached" });
+    await page.selectOption("#editLocal [name=effort]", "low");
+    await page.click("#saveLocal");
+    await panel.getByText("추론 강도 low").waitFor();
+    await page.click("#closeManager");
+    assert.equal(hub.get("desk").effort, "low");
+    await page.click("#reload");
+    await page.click("#allVersions");
+    await page.waitForSelector("#allVersions:enabled");
+    assert.equal(checks.filter((c) => c.latest).length, 5);
+    assert.deepEqual(invalid, []);
+    await page.click(".serviceChoice[data-provider=codex]");
+    assert.equal(await page.inputValue("#effort-chat"), "high");
+    assert.ok(await page.isVisible("#cliPanel"));
+    assert.ok(await panel.isHidden());
+  },
+);
+
+test(
   "UI checks local and latest versions separately, confirms updates, resumes status on reload",
   { skip: !executablePath },
   async (t) => {

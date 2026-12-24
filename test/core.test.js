@@ -20,6 +20,7 @@ import {
 import {
   buildTmuxArgv,
   buildTmuxCommand,
+  createPromptDetector,
   ensureSession,
   findExecutable,
   headlessAsk,
@@ -511,6 +512,24 @@ tmuxTest("sessions without the router's record are treated as the built-in CLI",
   assert.equal(second.answer, "still here");
 });
 
+test("questions on the screen need 2s of quiet followed by 1s of confirmation", () => {
+  const pending = createPromptDetector(null);
+  const menu = "Need permission to continue\n> 1. Yes, allow\n  2. No";
+  assert.equal(pending(menu, 1999, 1999), false);
+  assert.equal(pending(menu, 2000, 2000), false);
+  assert.equal(pending(menu, 2999, 2999), false);
+  assert.equal(pending(menu, 3000, 3000), true);
+
+  // New output resets confirmation even if the menu remains visible.
+  const changed = "New output\n" + menu;
+  assert.equal(pending(changed, 0, 4000), false);
+  assert.equal(pending(changed, 2000, 6000), false);
+  assert.equal(pending(changed, 2999, 6999), false);
+  assert.equal(pending(changed, 3000, 7000), true);
+  assert.equal(pending("Working", 3000, 10000), false);
+  assert.equal(pending(menu, 2000, 12000), false);
+});
+
 tmuxTest("questions on the screen stop a send or a wait", async (t) => {
   const menu = uniqueName("menu");
   cleanupSession(t, "grok", menu);
@@ -535,6 +554,7 @@ tmuxTest("questions on the screen stop a send or a wait", async (t) => {
   cleanupSession(t, "grok", permission);
   const asked = await input(t, "grok", "PROMPT_MENU");
   const startedAt = Date.now();
+  let sentAt;
   const result = await tmuxAsk({
     provider: "grok",
     inputPath: asked.inputPath,
@@ -544,11 +564,20 @@ tmuxTest("questions on the screen stop a send or a wait", async (t) => {
     cwd: process.cwd(),
     stateDir: asked.stateDir,
     timeoutMs: 60000,
+    maxWaitMs: 60000,
+    onSent: () => { sentAt = Date.now(); },
     pollMs: 50
   });
+  assert.ok(sentAt);
+  t.diagnostic(`Setup and send: ${sentAt - startedAt} ms, response wait: ${result.elapsedMs} ms`);
+  assert.equal(result.started, true);
   assert.equal(result.completed, false);
+  assert.equal(result.status, "blocked");
   assert.equal(result.blocked, "prompt");
-  assert.ok(Date.now() - startedAt < 30000);
+  assert.equal(result.timedOut, false);
+  assert.equal(result.extensions, 0);
+  assert.match(result.paneTail, /Need permission to continue/);
+  assert.ok(result.elapsedMs < 30000, `Prompt detection took ${result.elapsedMs} ms after sending`);
 });
 
 tmuxTest("a cancelled send types nothing", async (t) => {

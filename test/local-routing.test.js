@@ -35,7 +35,7 @@ async function fixture(t) {
   async function add(
     id,
     model,
-    { models = [model], enabled = true, status = 200, hang = false, onProbe, appliedEffort } = {},
+    { models = [model], enabled = true, status = 200, hang = false, onProbe, appliedEffort, response } = {},
   ) {
     const posts = [];
     let probes = 0;
@@ -57,10 +57,12 @@ async function fixture(t) {
       if (hang) return;
       if (appliedEffort) res.setHeader("x-local-llm-reasoning-effort", appliedEffort);
       res.writeHead(status).end(
-        JSON.stringify({
-          choices: [{ message: { role: "assistant", content: "Local answer" } }],
-          usage: { total_tokens: 19 },
-        }),
+        JSON.stringify(
+          response ?? {
+            choices: [{ message: { role: "assistant", content: "Local answer" } }],
+            usage: { total_tokens: 19 },
+          },
+        ),
       );
     });
     sockets.push(socket);
@@ -190,9 +192,52 @@ test("local effort follows the selected account, a one-off override and reset to
   hub.update("second", { effort: null });
   const reply = await ask({ markdown: "server" });
   assert.equal(Object.hasOwn(reply, "requestedEffort"), false);
-  assert.deepEqual(second.posts.map((p) => p.reasoning_effort), ["max", "none", undefined]);
+  assert.deepEqual(
+    second.posts.map((p) => p.reasoning_effort),
+    ["max", "none", undefined],
+  );
   assert.equal(Object.hasOwn(second.posts[2], "reasoning_effort"), false);
   assert.equal(first.posts.length, 0);
+});
+
+test("local length errors retain safe MCP diagnostics and never publish or resubmit an incomplete answer", async (t) => {
+  const { hub, add, call, client } = await fixture(t);
+  const usage = { prompt_tokens: 120, completion_tokens: 99, total_tokens: 219 };
+  const first = await add("first", "one", {
+    appliedEffort: "max",
+    response: {
+      choices: [{ finish_reason: "length", message: { role: "assistant", content: "private partial" } }],
+      usage: { ...usage, completion_tokens_details: { reasoning_tokens: "private" }, secret: "private" },
+    },
+  });
+  const second = await add("second", "two");
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["first", "second"] });
+  const nonce = "local-truncated";
+  const result = await client.callTool({
+    name: "llm_headless_ask",
+    arguments: { provider: "local", markdown: "private question", effort: "max", nonce },
+  });
+  assert.equal(result.isError, true);
+  const body = JSON.parse(result.content[0].text);
+  assert.equal(body.code, "LOCAL_RESPONSE_TRUNCATED");
+  assert.equal(body.retryable, false);
+  const history = await call("llm_requests", { provider: "local", nonce });
+  assert.equal(history.total, 1);
+  const [record] = history.requests;
+  for (const info of [record, body.details]) {
+    assert.equal(info.finishReason, "length");
+    assert.equal(info.maxTokens, null);
+    assert.equal(info.requestedEffort, "max");
+    assert.equal(info.appliedEffort, "max");
+    assert.deepEqual(info.usage, usage);
+  }
+  assert.equal(record.status, "failed");
+  assert.equal(record.responsePath, undefined);
+  assert.doesNotMatch(JSON.stringify([body, record]), /private|127\.0\.0\.1/);
+  assert.equal(first.posts.length, 1);
+  assert.equal(Object.hasOwn(first.posts[0], "max_tokens"), false);
+  assert.equal(second.probes(), 0);
+  assert.equal(hub.activeRequests.size, 0);
 });
 
 test("local explicit models, pins and unsupported options fail closed before contacting other accounts", async (t) => {

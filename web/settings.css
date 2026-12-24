@@ -131,6 +131,27 @@
 #settings .result {
   color: var(--leaf);
 }
+#addLocal {
+  padding: 8px 12px;
+  font-size: 14px;
+}
+#localModels {
+  margin-top: 18px;
+}
+.localModelRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid #e7edef;
+  padding: 16px 0;
+}
+.localModelRow:last-child {
+  padding-bottom: 0;
+}
+.localModelRow .accountMeta {
+  gap: 4px 8px;
+}
 .modelTable {
   margin: 22px 0 12px;
 }
@@ -195,7 +216,7 @@
     gap: 12px;
   }
   #serviceList {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
   .serviceChoice {
     gap: 7px;
@@ -230,8 +251,7 @@
     gap: 14px;
   }
   #serviceList {
-    overflow: auto;
-    grid-template-columns: repeat(5, minmax(130px, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .serviceChoice {
     white-space: normal;
@@ -260,12 +280,7 @@
   #settings .panel:not(.services) {
     padding: 16px;
   }
-  #serviceList {
-    overflow: visible;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
   #settings .services {
-    position: relative;
     padding: 6px;
   }
   .serviceChoice {
@@ -277,16 +292,14 @@
   .serviceChoice span {
     font-size: 11px;
   }
-  #allVersions {
-    position: absolute;
-    right: 6px;
-    bottom: 6px;
-    width: calc(33% - 6px);
-    height: 44%;
-    white-space: normal;
-    word-break: keep-all;
-    font-size: 12px;
-    margin: 0;
+  .localModelRow {
+    grid-template-columns: 1fr auto;
+    justify-items: start;
+    gap: 8px;
+  }
+  .localModelRow .accountInfo {
+    grid-column: 1 / -1;
+    width: 100%;
   }
   #settings h2 {
     font-size: 17px;
@@ -336,10 +349,6 @@
 @media (max-width: 360px) {
   #serviceList {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  #allVersions {
-    width: calc(50% - 8px);
-    height: 29%;
   }
   nav {
     gap: 4px;

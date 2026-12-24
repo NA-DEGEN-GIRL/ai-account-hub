@@ -1,4 +1,5 @@
 import { current } from "./hub/context.js";
+import { localTokenUsage } from "./hub/local-config.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -18,7 +19,16 @@ const fields = [
 ];
 
 export function summary(value) {
-  return Object.fromEntries(fields.filter((key) => value[key] !== undefined).map((key) => [key, value[key]]));
+  const record = Object.fromEntries(fields.filter((key) => value[key] !== undefined).map((key) => [key, value[key]]));
+  if (value.provider === "local") {
+    if (value.usage) record.usage = localTokenUsage(value.usage);
+    if (["length", "stop", "tool_calls"].includes(value.finishReason))
+      record.finishReason = value.finishReason;
+    if (value.finishReason === "length" &&
+        (value.maxTokens === null || (Number.isSafeInteger(value.maxTokens) && value.maxTokens > 0)))
+      record.maxTokens = value.maxTokens;
+  }
+  return record;
 }
 
 export function outcome(value) {

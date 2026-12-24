@@ -1,6 +1,7 @@
 import http from "node:http";
 import https from "node:https";
-import { localEffort, normalizeLocalBaseUrl, normalizeLocalModel } from "./local-config.js";
+import { LlmRouterError } from "../runtime.js";
+import { localEffort, localTokenUsage, normalizeLocalBaseUrl, normalizeLocalModel } from "./local-config.js";
 
 // Talk only to the registered loopback server. In particular, never inherit
 // proxy settings, send Hub credentials or follow a redirect from the model.
@@ -141,6 +142,8 @@ export async function completeLocal(
   if (account?.provider !== "local" || account.mode !== "local" || account.enabled === false)
     throw Error("An enabled local model is required");
   const model = normalizeLocalModel(account.model);
+  if (maxTokens != null && (!Number.isSafeInteger(maxTokens) || maxTokens < 1))
+    throw Error("maxTokens must be a positive integer");
   const requestedEffort = localEffort.optional().parse(effort ?? account.effort ?? undefined);
   const { body: result, appliedEffort } = await request(
     account.baseUrl,
@@ -157,7 +160,23 @@ export async function completeLocal(
     timeoutMs,
   );
   const choice = result?.choices?.[0];
-  if (choice?.finish_reason === "length") throw Error("Local model response truncated");
+  const info = {
+    model,
+    usage: localTokenUsage(result?.usage),
+    ...(requestedEffort ? { requestedEffort } : {}),
+    ...(appliedEffort ? { appliedEffort } : {}),
+  };
+  // A length stop may contain unfinished tool arguments. Never publish them,
+  // resubmit the request or silently change the model's reasoning mode.
+  if (choice?.finish_reason === "length")
+    throw new LlmRouterError("Local model response truncated (finish_reason=length)", {
+      ...info,
+      provider: "local",
+      code: "LOCAL_RESPONSE_TRUNCATED",
+      finishReason: "length",
+      maxTokens: maxTokens ?? null,
+      retryable: false,
+    });
   const message = choice?.message;
   if (
     message?.role !== "assistant" ||
@@ -167,17 +186,11 @@ export async function completeLocal(
     )
   )
     throw Error("Missing assistant answer from local model");
-  const usage = {};
-  for (const key of ["prompt_tokens", "completion_tokens", "total_tokens"]) {
-    const value = result?.usage?.[key];
-    if (Number.isSafeInteger(value) && value >= 0) usage[key] = value;
-  }
+  const finish = choice.finish_reason;
   return {
-    model,
+    ...info,
     message,
-    usage,
-    ...(requestedEffort ? { requestedEffort } : {}),
-    ...(appliedEffort ? { appliedEffort } : {}),
+    ...(["stop", "tool_calls"].includes(finish) ? { finishReason: finish } : {}),
   };
 }
 

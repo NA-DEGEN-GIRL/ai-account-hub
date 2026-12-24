@@ -31,16 +31,16 @@ function options(el, entries, value) {
 export function createSettings({ providers, api, notice, node, providerIcon }) {
   let current = "codex",
     opened = false;
-  const services = Object.keys(providers);
+  const cliServices = Object.keys(providers).filter((provider) => provider !== "local");
   const versions = new Map(),
     drafts = new Map(),
     loading = new Set();
   const rows = new Map();
-  for (const provider of services) {
+  for (const provider of Object.keys(providers)) {
     const row = action("", () => show(provider), "serviceChoice");
     row.dataset.provider = provider;
     row.setAttribute("aria-label", providers[provider]);
-    const version = node("span", "확인 중");
+    const version = node("span", provider === "local" ? "OpenAI 호환" : "확인 중");
     const name = node("div");
     const dot = node("i");
     dot.hidden = true;
@@ -147,7 +147,7 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
     const button = $("allVersions");
     if (button.disabled) return;
     button.disabled = true;
-    const queue = [...services];
+    const queue = [...cliServices];
     async function next() {
       while (queue.length) await versionRequest(queue.shift(), "check", { latest });
     }
@@ -405,6 +405,10 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
   function show(provider = current) {
     current = provider;
     for (const [p, { row }] of rows) row.setAttribute("aria-pressed", String(p === provider));
+    const local = provider === "local";
+    $("localPanel").hidden = !local;
+    $("cliPanel").hidden = $("modelPanel").hidden = local;
+    if (local) return;
     versionView(provider);
     editor(provider);
     load(provider);
@@ -414,6 +418,7 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
     }
   }
   function reload() {
+    if (current === "local") return;
     load(current);
     allVersions(false);
   }

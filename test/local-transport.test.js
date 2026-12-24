@@ -194,6 +194,63 @@ test("local transport never follows redirects, reflects response bodies or accep
   await assert.rejects(() => askLocal(a, { prompt: "d" }), /Missing assistant/);
 });
 
+test("a truncated tool call exposes only validated counts, effort and the caller's explicit limit", async (t) => {
+  const sent = [];
+  const a = await endpoint(t, (_, res, body) => {
+    sent.push(body);
+    res.setHeader("x-local-llm-reasoning-effort", "high");
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: "length",
+            message: {
+              role: "assistant",
+              content: "private",
+              reasoning_content: "private",
+              tool_calls: [{ function: { name: "private", arguments: "partially written" } }],
+            },
+          },
+        ],
+        usage: {
+          prompt_tokens: -1,
+          total_tokens: "private",
+          completion_tokens: 24576,
+          extra: "private",
+          completion_tokens_details: { reasoning_tokens: 21987, other: "private" },
+        },
+      }),
+    );
+  });
+  const input = {
+    messages: [{ role: "user", content: "private" }],
+    tools: [{ type: "function" }],
+    effort: "xhigh",
+    maxTokens: 24576,
+  };
+  await assert.rejects(completeLocal(a, input), (e) => {
+    assert.deepEqual(e.details, {
+      provider: "local",
+      code: "LOCAL_RESPONSE_TRUNCATED",
+      finishReason: "length",
+      retryable: false,
+      model: a.model,
+      requestedEffort: "xhigh",
+      appliedEffort: "high",
+      maxTokens: 24576,
+      usage: { completion_tokens: 24576, completion_tokens_details: { reasoning_tokens: 21987 } },
+    });
+    assert.doesNotMatch(e.message, /private|partially/);
+    return true;
+  });
+  for (const maxTokens of [-1, 0, 0.25, "65536", Infinity, Number.MAX_SAFE_INTEGER + 1])
+    await assert.rejects(completeLocal(a, { ...input, maxTokens }), /maxTokens/);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].max_tokens, 24576);
+  assert.equal(sent[0].reasoning_effort, "xhigh");
+  assert.equal(sent[0].chat_template_kwargs, undefined);
+});
+
 test("local client tool calls are handed to the calling harness and never executed by the transport", async (t) => {
   const action = {
     id: "call_one",
@@ -217,6 +274,7 @@ test("local client tool calls are handed to the calling harness and never execut
         choices: [
           {
             message: { role: "assistant", content: null, tool_calls: [action] },
+            finish_reason: "tool_calls",
           },
         ],
       }),
@@ -227,4 +285,5 @@ test("local client tool calls are handed to the calling harness and never execut
     tools,
   });
   assert.deepEqual(reply.message.tool_calls, [action]);
+  assert.equal(reply.finishReason, "tool_calls");
 });

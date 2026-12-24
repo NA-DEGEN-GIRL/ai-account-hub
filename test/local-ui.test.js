@@ -88,7 +88,7 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   assert.equal(hub.get("desk").baseUrl, baseUrl);
   assert.equal(hub.get("desk").model, "test-b");
   assert.ok(!(await page.textContent("#accounts-local")).includes("CLI"));
-  assert.equal(await page.locator("#serviceList [data-provider=local]").count(), 0);
+  assert.equal(await page.locator("#serviceList [data-provider=local]").count(), 1);
   await page.click("#probe-desk");
   await page.locator("#accounts-local .ready").waitFor();
   await Promise.all([page.waitForResponse("**/api/local/models"), page.click("#manage-desk")]);
