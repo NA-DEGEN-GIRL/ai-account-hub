@@ -1,12 +1,12 @@
 # AI Account Hub
 
-Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI 계정을 관리하는 로컬 앱입니다. Node.js 22.13 이상이 필요하고, 로그인 방식으로 사용할 공급자의 CLI를 설치합니다. Hub 서버의 영상 분석에는 Codex CLI와 ChatGPT 로그인이 필요합니다. OpenAI API 키로 이미지 생성·편집만 사용한다면 Codex CLI 없이 실행할 수 있습니다. 저장소에는 관리자 화면, 계정 CLI, stdio 및 Streamable HTTP MCP 서버가 함께 들어 있습니다. 이전 계정 관리 프로그램이나 별도 라우터 프로세스에 의존하지 않습니다.
+Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI 계정을 관리하는 로컬 앱입니다. Node.js 22.13 이상이 필요하고, 로그인 방식으로 사용할 공급자의 CLI를 설치합니다. Hub 서버의 영상 분석과 사운드 생성에는 Codex CLI와 ChatGPT 로그인이 필요합니다. OpenAI API 키로 이미지 생성·편집만 사용한다면 Codex CLI 없이 실행할 수 있습니다. 저장소에는 관리자 화면, 계정 CLI, stdio 및 Streamable HTTP MCP 서버가 함께 들어 있습니다. 이전 계정 관리 프로그램이나 별도 라우터 프로세스에 의존하지 않습니다.
 
 | 바로가기 | 내용 |
 | --- | --- |
 | [Windows 데스크톱 앱](docs/desktop.md) | 아이콘으로 실행, 로컬 허브 자동 시작, SSH 서버 연결과 개인 설정 |
 | [설치와 운영](docs/operations.md) | Windows 실행, Ubuntu 사용자 서비스, SSH, 프로필과 API 키 |
-| [미디어 도구](docs/media.md) | 영상 생성·분석, 이미지 생성·편집, 참고 이미지 지정과 작업 복구 |
+| [미디어 도구](docs/media.md) | 사운드 생성, 영상 생성·분석, 이미지 생성·편집, 참고 이미지 지정과 작업 복구 |
 | [스킬 사용 설명서](docs/skills.md) | 네이티브 자동 선택, Hub MCP 지정, 요청 예시와 설치·업데이트 |
 | [기존 라우터](docs/router.md) | 호환 도구 17개, tmux, headless, Grok·Muse·X 검색 |
 | [검증 기록](docs/verification.md) | 두 OS의 테스트, 실제 과금 요청, 독립 코드 검토와 제한 |
@@ -81,6 +81,7 @@ MCP의 `llm_headless_ask`에 다음 인자를 전달하면 매번 새 대화로 
 node bin/ai-account-hub.js add codex codex-02 --priority 10
 node bin/ai-account-hub.js login codex-02 --device
 node bin/ai-account-hub.js route codex analysis codex-02 codex-local
+node bin/ai-account-hub.js route codex sound codex-02 codex-local
 node bin/ai-account-hub.js add codex openai-api --key-ref HUB_KEY_OPENAI
 node bin/ai-account-hub.js route codex image openai-api codex-02 codex-local
 node bin/ai-account-hub.js accounts
@@ -88,7 +89,7 @@ node bin/ai-account-hub.js status
 ```
 
 - `codex`, `claude`, `antigravity`, `grok`, `muse`마다 여러 프로필을 등록할 수 있습니다. CLI에서도 `login ID [--device]`, `relogin ID [--device]`, `logout ID`를 지원합니다. 재로그인은 먼저 로그아웃하며, 중간에 취소해도 기존 로그인이 복구되지 않습니다.
-- `chat`, `analysis`, `image`, `video`, `search`별 순서는 화면 또는 `route`로 지정합니다. 명시적 순서는 지정된 계정만 사용합니다. 기본 순서는 우선순위 숫자가 작은 계정부터입니다. 동률이면 로그인을 우선하고 같은 과금 방식 안에서는 최초 등록 ID 순으로 정렬합니다. 두 방식을 지원하는 기능에서 로그인과 API 키를 섞어 폴백하려면 순서를 직접 지정하세요. 영상 분석에는 Codex 로그인 계정만 등록할 수 있습니다.
+- `chat`, `analysis`, `image`, `video`, `sound`, `search`별 순서는 화면 또는 `route`로 지정합니다. 명시적 순서는 지정된 계정만 사용합니다. 기본 순서는 우선순위 숫자가 작은 계정부터입니다. 동률이면 로그인을 우선하고 같은 과금 방식 안에서는 최초 등록 ID 순으로 정렬합니다. 두 방식을 지원하는 기능에서 로그인과 API 키를 섞어 폴백하려면 순서를 직접 지정하세요. 영상 분석과 사운드 생성에는 Codex 로그인 계정만 등록할 수 있습니다.
 - `enable ID`, `disable ID`, `priority ID N`으로 관리합니다. 도구 인수 `account`는 한 계정에 고정합니다. 실행 중인 tmux 세션도 시작 계정에 고정됩니다. 프로필 폴더를 재사용해 다른 사람의 로그인으로 바꾸지 마세요.
 - 직접 입력한 API 키는 각 허브 데이터 폴더의 `.private`에 사용자 권한으로 보호된 평문 파일로 저장합니다. 기존 `HUB_KEY_*` 환경 변수 이름으로도 등록할 수 있습니다. 키나 인증 파일의 존재만 확인된 상태는 원격 인증 성공을 의미하지 않습니다. 사용량은 허브의 실행 기록이며 실제 제공사 요금이나 잔여량은 아닙니다.
 - 별도 프로필은 사용자의 로그인 구성을 분리합니다. 같은 OS 사용자가 실행하는 CLI에서 적대적인 코드를 격리하는 보안 경계는 아닙니다. 신뢰할 수 있는 로컬 사용자와 MCP 클라이언트 전용입니다.
@@ -114,9 +115,15 @@ node bin/ai-account-hub.js status
 
 **스킬 이름만 부르면 현재 대화에서 쓸 수 있는 자체 도구를 우선합니다.** 현재 모델과 도구의 공급자가 일치하고 요청한 기능을 모두 지원해야 합니다. 조건이 맞지 않으면 실행 전에 Hub MCP를 선택합니다. **“Hub MCP로”** 또는 **“허브의 호출 순서대로”**라고 지정하면 처음부터 허브에서 실행합니다. MCP 도구를 직접 호출해도 허브에서 실행합니다.
 
-예를 들어 Antigravity의 Gemini에서 `$hub-imagegen`으로 그림을 요청하면 자체 Nano Banana를 우선합니다. “GPT로”를 붙이면 Hub의 OpenAI를, “Hub MCP로 Gemini를 써 줘”라고 하면 허브에 등록한 Antigravity 계정을 사용합니다. [세 스킬의 요청 예시와 설치 방법](docs/skills.md)
+예를 들어 Antigravity의 Gemini에서 `$hub-imagegen`으로 그림을 요청하면 자체 Nano Banana를 우선합니다. “GPT로”를 붙이면 Hub의 OpenAI를, “Hub MCP로 Gemini를 써 줘”라고 하면 허브에 등록한 Antigravity 계정을 사용합니다. [스킬별 요청 예시와 설치 방법](docs/skills.md)
 
 “Muse와 Grok 둘 다” 또는 “GPT와 나노바나나 각각 한 장씩”이라고 요청하면 결과마다 실행 경로를 따로 정합니다. 두 작업에 각각 사용량이나 비용이 발생할 수 있습니다. 한쪽이 실패해도 성공한 결과는 유지합니다.
+
+## 효과음과 배경음악
+
+[hub-soundgen](skills/hub-soundgen/SKILL.md)에 “어두운 던전을 탐험할 때 쓸 40초짜리 연주곡을 만들어 줘”처럼 요청하세요. GPT에서 공식 Sound 도구를 쓸 수 있으면 현재 로그인을 우선합니다. DeepSeek 등 다른 모델에서는 클라이언트가 요청을 정리해 Hub의 `sound_generate`로 보냅니다. 실제 오디오는 OpenAI Sound가 생성합니다.
+
+Hub에서 사용할 Codex 로그인에 Sound 플러그인을 활성화하고 **호출 순서 → Codex → 사운드 생성**에서 계정 순서를 정합니다. 연결이 끊기면 같은 허브에서 `sound_status`로 조회하세요. [효과음·환경음·음악 요청과 결과 받기](docs/media.md#사운드-생성)
 
 ## 영상 생성
 

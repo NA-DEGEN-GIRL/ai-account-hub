@@ -28,6 +28,12 @@ export const hubSkills = [
     description: "Inspect footage, timestamps and audio with matching native tools or Account Hub MCP.",
     files: standard,
   },
+  {
+    name: "hub-soundgen",
+    description:
+      "Generate effects, ambience and original instrumental music with OpenAI Sound or Account Hub MCP.",
+    files: standard,
+  },
 ];
 
 export function readSkillFile(name, file) {

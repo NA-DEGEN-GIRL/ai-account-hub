@@ -1,8 +1,8 @@
-# 영상 생성·분석과 이미지 도구
+# 사운드, 영상과 이미지 도구
 
 이 문서는 **Hub MCP에서 실행하는 작업**의 입력과 복구 방법을 설명합니다. [Hub 스킬 사용 설명서](skills.md)에서 현재 대화의 자체 도구를 우선하는 조건과 허브를 직접 지정하는 방법을 확인하세요. 네이티브 작업에는 해당 도구의 입력 형식과 작업 기록을 사용합니다.
 
-관리 서버는 기존 라우터 도구 17개와 계정·미디어 도구 8개를 제공합니다. MCP의 `tools/list`가 실제 설치본의 입력 스키마입니다. 서버가 실행 중인 컴퓨터의 로컬 경로를 사용합니다. 영상과 이미지를 해당 공급자에게 전송할 수 있으므로, 외부 반출을 허용한 파일만 사용합니다.
+관리 서버는 기존 라우터 도구 17개와 계정·미디어 도구 10개를 제공합니다. MCP의 `tools/list`가 실제 설치본의 입력 스키마입니다. 파일 경로는 서버가 실행 중인 컴퓨터 기준입니다. 프롬프트와 입력 자료가 해당 공급자에게 전송되므로 외부 전송을 허용한 자료만 사용하세요.
 
 ## MCP 연결
 
@@ -22,6 +22,69 @@ stdio를 지원하는 클라이언트에서는 아래처럼 설정합니다. 예
 Streamable HTTP를 쓰려면 Windows에는 `http://127.0.0.1:4765/mcp`, Ubuntu 사용자 서비스에는 `http://127.0.0.1:4766/mcp`를 설정합니다. 클라이언트의 비밀 저장소에서 `Authorization: Bearer <MCP_KEY>` 헤더를 주입합니다. 이 값은 `node bin/ai-account-hub.js token mcp`로 해당 호스트에서만 확인하세요. POST 기반의 무상태 연결이며 동영상이나 이미지 작업은 수 분이 걸릴 수 있습니다. 도구 호출 제한 시간을 생성 제한보다 길게 설정합니다. 키가 다른 두 서버를 연결할 때는 서버 이름을 달리 지정하세요.
 
 MCP가 아직 연결되지 않은 경우 프로젝트 루트에서 `node bin/ai-account-hub.js call TOOL`로 같은 입력 스키마를 시험합니다. Linux는 `node bin/ai-account-hub.js call hub_accounts < args.json`, PowerShell 7은 `Get-Content -Raw -Encoding utf8 args.json | node bin/ai-account-hub.js call hub_accounts`처럼 사용합니다. `hub_accounts`의 입력은 `{}`입니다. CLI 단건 호출은 응답의 JSON 부분만 출력합니다.
+
+## 사운드 생성
+
+[hub-soundgen](../skills/hub-soundgen/SKILL.md)이 Hub에서 실행될 때는 **ChatGPT로 로그인한 Codex CLI와 공식 Sound 플러그인**이 필요합니다. 선택한 프로필에서 Sound를 활성화하세요. Hub는 Codex 앱 서버를 통해 OpenAI Sound를 호출합니다. API 키, 별도의 대화 모델과 추론 강도 설정은 사용하지 않습니다. 로컬 모델이 요청을 작성해도 프롬프트는 OpenAI로 전송됩니다.
+
+**호출 순서 → Codex → 사운드 생성**에서 계정 순서를 정하거나 `route codex sound`를 사용합니다. 특정 로그인만 쓰려면 `hub_accounts`에서 확인한 호출 ID를 `account`에 지정합니다. 생성에는 해당 로그인 계정의 사용량이 필요할 수 있습니다.
+
+### 효과음·환경음·연주곡 요청
+
+한 녹음마다 `sound_generate`를 한 번 호출합니다. `kind`, `prompt`, `seconds`, `idempotencyKey`는 필수입니다. 길이는 0.1초 단위로 0.1초에서 180초까지 지정합니다. 예시 키는 새 작업마다 고유한 값으로 바꾸고, 조회를 위해 서버 이름과 함께 보관하세요.
+
+| `kind` | 용도 | 프롬프트에 담을 내용 |
+| --- | --- | --- |
+| `sfx` | 게임 효과음 | 소리의 재질, 청취 거리, 발생 순간과 잔향 |
+| `ambience` | 환경음 | 듣는 위치, 지속되는 배경 소리, 간헐적으로 들리는 가까운 소리 |
+| `music` | 오리지널 연주곡 | 게임 장면, 분위기, 빠르기, 악기와 전개 |
+
+예를 들어 돌문이 열리는 소리에 시간 순서를 지정할 수 있습니다.
+
+```json
+{
+  "kind": "sfx",
+  "prompt": "석실 안에서 듣는 무거운 돌문 소리. 대화와 음악 없이 짧은 동굴 잔향을 남겨 줘.",
+  "seconds": 4.5,
+  "sections": [
+    { "start": 0, "end": 0.7, "description": "녹슨 걸쇠가 철컥 풀린다." },
+    { "start": 0.7, "end": 4.5, "description": "돌문이 바닥을 긁으며 밀려나 둔탁하게 멈춘다." }
+  ],
+  "idempotencyKey": "ruins-gate-take-01"
+}
+```
+
+배경음악은 원하는 악기와 장르도 지정할 수 있습니다.
+
+```json
+{
+  "kind": "music",
+  "prompt": "고요한 유적을 탐험하는 게임의 느리고 불안한 연주곡. 발소리가 잘 들리게 중간 음역에 여백을 두고, 끝에서 첫 장면의 긴장감으로 돌아와 줘.",
+  "seconds": 40,
+  "instruments": ["cello", "bass clarinet"],
+  "genres": ["dark fantasy", "ambient"],
+  "idempotencyKey": "ruins-exploration-take-01"
+}
+```
+
+- `genres`, `instruments`, `keywords`는 각각 문자열을 최대 5개까지 받습니다. `seed`는 0~4294967295 정수입니다. 같은 시드로 결과가 완전히 같아지지는 않을 수 있습니다.
+- `sections`의 각 구간에는 `description`이 필요하고 `label`도 붙일 수 있습니다. `0 ≤ start < end ≤ seconds`를 만족하도록 겹치지 않게 시간순으로 지정합니다. 전체에 적용할 때는 한 항목에만 `throughout: true`와 설명을 넣고 시작·종료 시각은 생략하세요.
+- 지정한 시점과 반복 재생 지점은 생성 지시입니다. 중요한 효과음의 시작점이나 반복 구간의 이음새는 실제 파일로 확인하세요. 현재 Hub에서는 대사, 가창, 목소리 복제와 기존 녹음 이어 만들기를 지원하지 않습니다.
+
+### 사운드 조회와 파일 받기
+
+연결이 끊겼거나 진행 상황을 확인하려면 같은 허브의 `sound_status`에 원래 키 하나를 보냅니다. 응답에서 받은 `nonce`만 사용해도 됩니다.
+
+```json
+{"idempotencyKey":"ruins-exploration-take-01"}
+```
+
+- `running` 또는 `pending`이면 `pollAfterSeconds`에 표시된 시간(초)만큼 기다린 뒤 같은 작업을 조회하세요. 조회가 성공해도 생성은 진행 중일 수 있습니다.
+- `completed`이면 `wavPath`에서 WAV를 받습니다. `mp3Path`가 있으면 MP3도 받을 수 있습니다. 실제 길이 `seconds`와 `warnings`를 확인하세요. Ubuntu 서버에 저장한 경로는 Windows에서 바로 열리지 않습니다. 필요한 오디오 파일만 SSH로 복사하세요.
+- `unconfirmed`의 경우 Hub가 최초 요청과 같은 세션에서 원래 작업의 재개를 최대 한 번 처리합니다. 여전히 미확정이거나 `unknown`이면 새로 생성하지 마세요. 원래 계정의 기록을 확인하세요. 실패나 거절(`failed`, `rejected`)에도 다른 계정으로 자동 재제출하지 않습니다.
+- 파일이 누락되면 원래 작업을 조회합니다. 새 키로 생성하면 사용량이 중복 차감될 수 있습니다. 공급자 작업 ID, 서명된 다운로드 주소와 이어 만들기용 파일은 공유하지 마세요.
+
+MP3를 받으려면 Hub 서버에서 `ffmpeg`와 `libmp3lame` 인코더를 사용할 수 있어야 합니다. MP3 변환 또는 검증에 실패해도 원본 WAV는 유지됩니다. `peakDbfs`, `rmsDbfs`, `quietTailSeconds`는 음량과 끝부분의 무음을 점검하는 참고값입니다. 원하는 악기와 소리가 정확히 나오는지는 직접 들어 보세요.
 
 ## 영상 생성
 
@@ -196,6 +259,7 @@ Google은 [나노바나나의 투명 배경과 피사체 분리](https://antigra
 | 영상 분석 | `analysis_status` |
 | 이미지 생성·편집 | `image_status` |
 | Muse·Grok 영상 생성 | `video_status` 또는 기존 `llm_video_status` |
+| OpenAI Sound 사운드 생성 | `sound_status` |
 
 ```json
 {"idempotencyKey":"ceramic-product-01"}
@@ -212,4 +276,4 @@ Google은 [나노바나나의 투명 배경과 피사체 분리](https://antigra
 
 ## 하네스에서 스킬 사용
 
-[영상 생성](../skills/hub-videogen/SKILL.md), [영상 분석](../skills/hub-video-understanding/SKILL.md), [이미지 생성·편집](../skills/hub-imagegen/SKILL.md) 지침을 관리형 MCP 리소스로 제공합니다. 로컬 스킬 자동 선택이 필요한 클라이언트는 [스킬 설치와 업데이트](skills.md#클라이언트에-설치하거나-업데이트하기)를 참고하세요. 기본 `imagegen`은 그대로 유지합니다. 스킬 설치에는 키가 필요하지 않습니다.
+[사운드 생성](../skills/hub-soundgen/SKILL.md), [영상 생성](../skills/hub-videogen/SKILL.md), [영상 분석](../skills/hub-video-understanding/SKILL.md), [이미지 생성·편집](../skills/hub-imagegen/SKILL.md) 지침을 관리형 MCP 리소스로 제공합니다. 로컬 스킬 자동 선택이 필요한 클라이언트는 [스킬 설치와 업데이트](skills.md#클라이언트에-설치하거나-업데이트하기)를 참고하세요. 기본 `imagegen`과 공식 Sound는 그대로 유지합니다. 스킬 설치에는 키가 필요하지 않습니다.

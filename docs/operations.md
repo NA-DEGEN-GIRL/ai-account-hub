@@ -5,7 +5,7 @@ Windows와 Ubuntu Server는 각자의 계정 목록, 폴백 순서, 키, 파일�
 ## 준비
 
 - Node.js 22.13 이상과 npm이 필요합니다. Node 22에서는 내장 SQLite의 실험 기능 안내가 표준 오류로 출력될 수 있습니다. MCP의 표준 출력은 프로토콜용입니다.
-- 필요한 공급자 CLI를 같은 OS 사용자로 설치합니다. 명령 이름은 `codex`, `claude`, `agy`, `grok`, `muse`입니다. tmux 세션 기능은 `tmux`가 필요합니다. Windows에서는 tmux-windows로 시험했습니다. 영상 분석에는 ChatGPT로 로그인한 Codex CLI와 Video Understanding 플러그인이 필요합니다. Images API만 사용할 때는 Codex CLI를 설치할 필요가 없습니다.
+- 필요한 공급자 CLI를 같은 OS 사용자로 설치합니다. 명령 이름은 `codex`, `claude`, `agy`, `grok`, `muse`입니다. tmux 세션 기능은 `tmux`가 필요합니다. Windows에서는 tmux-windows로 시험했습니다. 영상 분석과 사운드 생성에는 ChatGPT로 로그인한 Codex CLI가 필요합니다. 해당 로그인에서 각각 Video Understanding과 Sound 플러그인을 활성화하세요. Images API만 사용할 때는 Codex CLI를 설치할 필요가 없습니다.
 - 한 관리 폴더에는 한 OS 사용자의 계정만 둡니다. 공유 드라이브, 동기화 폴더, 홈 디렉터리 전체를 관리 폴더로 사용하지 마세요.
 
 ## 모델과 CLI 관리
@@ -54,7 +54,7 @@ Set-Location -LiteralPath 'C:\src\ai-account-hub'
 Node.js로 직접 실행할 때는 프로젝트 디렉터리에서 `node bin/ai-account-hub.js serve`를 사용합니다. 새 설치라면 먼저 README의 설치와 초기화를 마치세요. 직접 실행한 창은 열어 두고, 종료할 때는 그 창에서 Ctrl+C를 누릅니다. 실행 중인 관리 서버와 같은 포트를 중복 사용하지 마세요.
 
 - `.\scripts\windows.ps1 Probe`는 각 CLI의 인증 상태를 검사합니다.
-- `node scripts/check-service.js --probe`는 계정 상태, 관리 화면의 API 접근, HTTP MCP 인증, 도구 25개와 스킬 3개 및 실제 MCP 조회를 확인합니다. 유료 생성을 실행하지 않습니다.
+- `node scripts/check-service.js --probe`는 계정 상태, 관리 화면의 API 접근, HTTP MCP 인증, 도구 27개와 스킬 4개 및 실제 MCP 조회를 확인합니다. 유료 생성을 실행하지 않습니다.
 - `.\scripts\windows.ps1 Stop`은 해당 설치 경로, 프로세스 ID와 생성 시각이 일치하는 인스턴스에 종료를 요청합니다. 실행 중인 미디어 작업이 있으면 완료 후 다시 실행합니다.
 - 기본 포트를 바꾸려면 `Start -Port 4770`처럼 지정합니다. 데이터 폴더 변경은 `-DataDir C:\AIHubData` 또는 `AI_HUB_HOME`으로 합니다. CLI와 MCP 양쪽에 같은 경로를 지정합니다.
 - 강제 종료나 로그인 시 자동 시작 등록을 수행하지 않습니다. Windows를 다시 시작한 뒤에는 `Start`로 실행합니다.
@@ -164,6 +164,10 @@ Codex 로그인 후보가 여러 개면 공식 app-server의 사용 한도를 �
 환경 변수로 등록한 계정도 **계정 관리 → 직접 저장으로 전환**에서 키를 입력하고 **저장하고 전환**을 누르면 됩니다. 표시 이름, 호출 ID, 호출 순서는 유지됩니다. 기존 환경 변수 값은 자동으로 가져오거나 삭제하지 않습니다. 전환 후에는 해당 계정의 저장된 키를 지워도 환경 변수로 돌아가지 않습니다.
 
 Windows 앱의 [계정 전송](desktop.md#api-키-복사)에서 사용할 키를 직접 선택해 SSH로 서버에 저장할 수 있습니다. 복사된 키 계정은 서버에서 개별적으로 켜야 합니다. 키를 교체하거나 삭제해도 다른 장치의 복사본은 그대로 남습니다.
+
+### 사운드 계정 선택
+
+[사운드 생성](media.md#사운드-생성)은 Codex 로그인 계정만 사용합니다. **호출 순서 → Codex → 사운드 생성**에서 설정하거나 `node bin/ai-account-hub.js route codex sound codex-02 codex-local`처럼 호출 ID를 순서대로 나열하세요. 각 계정에서 공식 Sound 플러그인을 사용할 수 있어야 합니다. 오디오는 Sound 도구에 직접 요청하므로 대화 모델과 추론 강도 설정을 적용하지 않습니다. 제출 후 결과가 불분명하면 같은 허브에 `sound_status`로 조회하세요.
 
 ### 영상 분석 계정 선택
 

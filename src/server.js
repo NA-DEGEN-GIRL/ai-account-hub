@@ -1,4 +1,5 @@
 import { imageSchema, editSchema, generateImage, imageStatus, inlineImage } from "./hub/images.js";
+import { soundSchema, generateSound, soundStatus, soundReply } from "./hub/sound.js";
 import { analysisSchema, analyze } from "./hub/analysis.js";
 import { jobQuery, lookupJob } from "./hub/jobs.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
@@ -180,7 +181,15 @@ export function createServer(hub, { http = false } = {}) {
     // A silently stripped mask, reference or interval could change a paid request.
     if (
       hub &&
-      ["image_generate", "image_edit", "video_understand", "video_generate", "video_status"].includes(name)
+      [
+        "image_generate",
+        "image_edit",
+        "video_understand",
+        "video_generate",
+        "video_status",
+        "sound_generate",
+        "sound_status",
+      ].includes(name)
     )
       managed.inputSchema = z.strictObject(managed.inputSchema);
     if (hub && name === "llm_headless_ask") {
@@ -414,7 +423,9 @@ export function createServer(hub, { http = false } = {}) {
         provider: headlessProvider,
         ...promptInput,
         effort: hub
-          ? effort.describe("Optional reasoning effort. For local models, overrides the account via reasoning_effort. Available levels depend on the model server.")
+          ? effort.describe(
+              "Optional reasoning effort. For local models, overrides the account via reasoning_effort. Available levels depend on the model server.",
+            )
           : effort,
         inputMode: z
           .enum(AGY_INPUT_MODES)
@@ -634,7 +645,11 @@ export function createServer(hub, { http = false } = {}) {
       },
       (args, extra) => {
         const generate = args.provider === "muse" ? generateMuseVideo : generateGrokVideo;
-        return generate({ ...args, signal: extra.signal, onProgress: progressSender(extra) });
+        return generate({
+          ...args,
+          signal: extra.signal,
+          onProgress: progressSender(extra),
+        });
       },
     );
     register(
@@ -681,6 +696,26 @@ export function createServer(hub, { http = false } = {}) {
         inputSchema: { ...jobQuery, includeImage: z.boolean().optional() },
       },
       (args) => imageStatus(hub, args),
+    );
+    register(
+      "sound_generate",
+      {
+        title: "Generate one Sound clip",
+        description:
+          "Generate one original instrumental track, sound effect or ambience through the official Sound plugin on a Codex login. Even from a local model, the description is sent to OpenAI and usage may be charged. No speech, singing, artist imitation, copyrighted recreation, or extensions. Choose a unique stable idempotencyKey for this take. After an interruption or while pending, use sound_status with that key. Do not resubmit. Returns local WAV and optional MP3 paths on the Hub host.",
+        inputSchema: soundSchema,
+      },
+      (args, extra) => generateSound(args, extra.signal),
+    );
+    register(
+      "sound_status",
+      {
+        title: "Check or recover one Sound clip",
+        description:
+          "Use exactly one Hub nonce or original idempotencyKey. Check the existing task and recover files with the original login, without generating again. Respect pollAfterSeconds while pending. Stop on other unresolved states.",
+        inputSchema: jobQuery,
+      },
+      (args, extra) => soundStatus(hub, args, extra.signal),
     );
     register(
       "video_understand",
@@ -751,7 +786,15 @@ export async function main(hub) {
 function tool(handler, hub, name) {
   return async (args, extra) => {
     const report =
-      hub && ["image_generate", "image_edit", "video_understand", "video_generate"].includes(name)
+      hub &&
+      [
+        "image_generate",
+        "image_edit",
+        "video_understand",
+        "video_generate",
+        "sound_generate",
+        "sound_status",
+      ].includes(name)
         ? progressSender(extra)
         : null;
     const ping = () => {
@@ -760,7 +803,8 @@ function tool(handler, hub, name) {
     const heartbeat = report ? setInterval(ping, 15000).unref() : null;
     if (report) ping();
     try {
-      const body = publicResult(await handler(args, extra));
+      const work = handler(args, extra);
+      const body = publicResult(await (name === "sound_generate" ? soundReply(hub, args, work) : work));
       // A wait can stop while the underlying tmux turn is still running.
       const recoverableWait =
         (body.completed === false && !body.sessionEnded) || (body.ready === false && body.running !== false);

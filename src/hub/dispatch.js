@@ -1,6 +1,7 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { prepareImage, imageProvider, imageReplay, imageStatus } from "./images.js";
+import { soundReplay } from "./sound.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
 import { callIdView } from "./call-id-view.js";
@@ -26,6 +27,7 @@ const direct = new Set([
   "llm_video_status",
   "video_status",
   "analysis_status",
+  "sound_status",
   "image_status",
   "hub_accounts",
 ]);
@@ -34,6 +36,7 @@ const media = {
   llm_grok_video: ["grok", "video"],
   llm_x_search: ["grok", "search"],
   video_understand: ["codex", "analysis"],
+  sound_generate: ["codex", "sound"],
 };
 
 function destination(name, input) {
@@ -107,7 +110,7 @@ export function managedSchema(name, spec) {
       account: accountId
         .optional()
         .describe(
-          name === "video_understand"
+          ["video_understand", "sound_generate"].includes(name)
             ? "Pin a Codex login call ID from hub_accounts. Omit it to use the configured login order."
             : "Pin a call ID from hub_accounts. Omit it to use the configured route.",
         ),
@@ -155,7 +158,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   }
   const paid = name === "image_generate" || name === "image_edit" || media[name]?.[1] === "video";
   const localChat = name === "llm_headless_ask" && input.provider === "local";
-  if (http || !direct.has(name)) {
+  if (http || !direct.has(name) || name === "sound_status") {
     const signals = [hub.stopping.signal, extra?.signal].filter(Boolean);
     // Cover queued probes and fallback as well as the chat request itself.
     if (localChat && input.timeoutMs !== undefined)
@@ -164,7 +167,8 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   }
   // Controllers run outside this process. Make headless work, searches
   // and slow preflight checks visible to their stop/restart guard.
-  const release = http && !direct.has(name) ? acquire(hub, "request:" + randomUUID()) : null;
+  const release =
+    http && (!direct.has(name) || name === "sound_status") ? acquire(hub, "request:" + randomUUID()) : null;
   const run = () => dispatchRequest(hub, name, input, extra, handler, http, paid);
   const guarded = async () => {
     if (direct.has(name)) return run();
@@ -180,7 +184,8 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
   });
   // Let cancelled analysis jobs and local requests finish recording status before closing SQLite.
-  if (!http && !paid && name !== "video_understand" && !localChat) return request;
+  if (!http && !paid && !["video_understand", "sound_generate", "sound_status"].includes(name) && !localChat)
+    return request;
   hub.activeRequests.add(request);
   try {
     return await request;
@@ -228,6 +233,9 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
       if (args[key] !== undefined) throw Error(key + " is not supported for local text chat");
     }
     if (args.model !== undefined) args.model = normalizeLocalModel(args.model);
+  } else if (purpose === "sound") {
+    const prior = soundReplay(hub, args);
+    if (prior) return prior;
   } else applyDefaults(hub, name, provider, purpose, args);
   if (purpose === "image") {
     const prior = imageReplay(hub, await prepareImage(args, name === "image_edit"), args);

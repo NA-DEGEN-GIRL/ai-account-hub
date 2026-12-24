@@ -49,7 +49,13 @@ test("unsupported login files and conflicting remote billing are flagged before 
   writeFileSync(file, JSON.stringify(data));
   const source = await inventory(from, true);
   assert.equal(source.accounts[0].portable, false);
-  to.add({ id: "target-api", provider: "codex", mode: "key", keyRef: "HUB_KEY_BILLING", priority: 9999 });
+  to.add({
+    id: "target-api",
+    provider: "codex",
+    mode: "key",
+    keyRef: "HUB_KEY_BILLING",
+    priority: 9999,
+  });
   assert.equal(preview(source, await inventory(to), destination).rows[0].status, "billing");
 });
 async function setup(t) {
@@ -117,7 +123,11 @@ function add(hub, id, provider = "codex", name = id) {
       },
     });
     json(".claude.json", {
-      oauthAccount: { emailAddress: email, accountUuid: randomUUID(), organizationUuid: randomUUID() },
+      oauthAccount: {
+        emailAddress: email,
+        accountUuid: randomUUID(),
+        organizationUuid: randomUUID(),
+      },
       projects: { notes: "do-not-copy" },
     });
   }
@@ -169,7 +179,7 @@ test("two-party transfer keeps duplicate logins, skips missing keys and disambig
     r.results.map((x) => x.status),
     ["copied", "copied"],
   );
-  assert.equal(r.routes, 4);
+  assert.equal(r.routes, 5);
   assert.equal(to.get("two").enabled, true);
   assert.equal(to.get("display-3").status, "ready");
   assert.deepEqual(
@@ -195,7 +205,12 @@ test("a mixed transfer keeps login settings without activating a copied key or i
   add(from, "login");
   const provider = "codex",
     key = "fake-mixed-transfer-key";
-  await managePrivateKey(from, "add", { provider, id: "metered", mode: "key", key });
+  await managePrivateKey(from, "add", {
+    provider,
+    id: "metered",
+    mode: "key",
+    key,
+  });
   from.setRoute({ provider, purpose: "chat", order: ["login", "metered"] });
   from.setRoute({ provider, purpose: "image", order: ["metered"] });
   from.setRoute({ provider, purpose: "analysis", order: ["login"] });
@@ -218,7 +233,7 @@ test("a mixed transfer keeps login settings without activating a copied key or i
   assert.equal(from.get("metered").enabled, true);
   assert.deepEqual(readSettings(to, provider).defaults, defaults);
   assert.deepEqual(to.routes(), [{ provider, purpose: "analysis", order: ["login"] }]);
-  for (const purpose of ["chat", "image", "analysis"])
+  for (const purpose of ["chat", "image", "analysis", "sound"])
     assert.deepEqual(
       to.candidates(provider, purpose).map((a) => a.id),
       ["login"],

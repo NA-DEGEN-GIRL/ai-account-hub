@@ -22,14 +22,20 @@ function pair(t) {
 const provider = "codex";
 const both = { routes: true, defaults: true };
 const snapshot = (hub) => JSON.parse(JSON.stringify(snapshotTransferSettings(hub, [provider])));
-const paid = { provider, id: "paid", mode: "key", keyRef: "HUB_KEY_TRANSFER", priority: 1 };
+const paid = {
+  provider,
+  id: "paid",
+  mode: "key",
+  keyRef: "HUB_KEY_TRANSFER",
+  priority: 1,
+};
 const chat = { model: "gpt-6.3-astra", effort: "xhigh" };
 test("empty automatic order never becomes an explicit exclusion on the destination", (t) => {
   const { source, target } = pair(t);
   source.add({ provider, id: "disabled", enabled: false });
   target.add({ provider, id: "enabled" });
   const report = applyTransferSettings(target, snapshot(source), new Map([["disabled", "enabled"]]), both);
-  assert.equal(report.skipped, 3);
+  assert.equal(report.skipped, 4);
   assert.deepEqual(target.routes(), []);
 });
 
@@ -45,14 +51,23 @@ test("manual order, explicit exclusions and resets use immutable mapped IDs for 
   target.add({ provider, id: "two" });
   target.add({ provider: "claude", id: "third" });
   target.setRoute({ provider: "claude", purpose: "chat", order: ["third"] });
-  target.setRoute({ provider, purpose: "analysis", order: [], excludeAll: true });
+  target.setRoute({
+    provider,
+    purpose: "analysis",
+    order: [],
+    excludeAll: true,
+  });
   const data = snapshot(source);
   assert.doesNotMatch(JSON.stringify(data), /nickname|private label|other|claude/);
   const ids = new Map([
     ["first", "one"],
     ["second", "two"],
   ]);
-  assert.deepEqual(applyTransferSettings(target, data, ids, both), { routes: 3, defaults: 0, skipped: 0 });
+  assert.deepEqual(applyTransferSettings(target, data, ids, both), {
+    routes: 4,
+    defaults: 0,
+    skipped: 0,
+  });
   assert.deepEqual(target.routes(), [
     { provider: "claude", purpose: "chat", order: ["third"] },
     { provider, purpose: "chat", order: ["two", "one"] },
@@ -79,8 +94,8 @@ test("automatic login order stays intact across different priorities and extra a
     ["second", "second"],
   ]);
   assert.equal(target.defaultBilling(provider).image, "login");
-  assert.equal(applyTransferSettings(target, snapshot(source), ids, both).routes, 3);
-  for (const purpose of ["chat", "analysis", "image"])
+  assert.equal(applyTransferSettings(target, snapshot(source), ids, both).routes, 4);
+  for (const purpose of ["chat", "analysis", "image", "sound"])
     assert.deepEqual(
       target.candidates(provider, purpose).map((a) => a.id),
       ["second", "first"],
@@ -101,7 +116,7 @@ test("existing paid, mixed and automatic API routes are preserved on the destina
     target.setRoute({ provider, purpose: "chat", order });
     const before = target.routes();
     assert.deepEqual(applyTransferSettings(target, snapshot(source), ids, both), {
-      routes: 1,
+      routes: 2,
       defaults: 0,
       skipped: 2,
     });
@@ -132,7 +147,11 @@ test("paid and mixed routes are skipped as a unit and key metadata never enters 
     ["login", "login"],
     ["paid", "login"],
   ]);
-  assert.deepEqual(applyTransferSettings(target, data, ids, both), { routes: 1, defaults: 0, skipped: 2 });
+  assert.deepEqual(applyTransferSettings(target, data, ids, both), {
+    routes: 2,
+    defaults: 0,
+    skipped: 2,
+  });
   assert.deepEqual(target.routes(), before);
 });
 
@@ -154,7 +173,7 @@ test("missing or ambiguous mappings cannot silently shorten a route or target an
     assert.deepEqual(applyTransferSettings(target, snapshot(source), ids, both), {
       routes: 0,
       defaults: 0,
-      skipped: 3,
+      skipped: 4,
     });
     assert.deepEqual(target.routes(), before);
   }
@@ -167,7 +186,7 @@ test("missing or ambiguous mappings cannot silently shorten a route or target an
   assert.deepEqual(applyTransferSettings(target, snapshot(source), invalid, both), {
     routes: 0,
     defaults: 0,
-    skipped: 4,
+    skipped: 5,
   });
   assert.deepEqual(target.routes(), before);
   assert.equal(readSettings(target, provider).revision, 0);
@@ -180,8 +199,16 @@ test("settings are opt-in, preserve destination-only choices and never import in
   source.setRoute({ provider, purpose: "image", order: [], excludeAll: true });
   const imageApi = { model: "gpt-image-2" };
   const analysis = { model: "gpt-6.3-astra", effort: "high" };
-  saveDefaults(source, { provider, defaults: { chat, imageApi }, expectedRevision: 0 });
-  saveDefaults(target, { provider, defaults: { analysis }, expectedRevision: 0 });
+  saveDefaults(source, {
+    provider,
+    defaults: { chat, imageApi },
+    expectedRevision: 0,
+  });
+  saveDefaults(target, {
+    provider,
+    defaults: { analysis },
+    expectedRevision: 0,
+  });
   const ids = new Map([["local", "remote"]]);
   const data = snapshot(source);
   assert.deepEqual(data[0].defaults, { chat, imageApi });
@@ -199,9 +226,13 @@ test("settings are opt-in, preserve destination-only choices and never import in
       skipped: 0,
     });
   assert.equal(readSettings(target, provider).revision, 2);
-  assert.deepEqual(readSettings(target, provider).defaults, { analysis, chat, imageApi });
+  assert.deepEqual(readSettings(target, provider).defaults, {
+    analysis,
+    chat,
+    imageApi,
+  });
   assert.deepEqual(target.routes(), []);
-  assert.equal(applyTransferSettings(target, data, ids, { routes: true }).routes, 3);
+  assert.equal(applyTransferSettings(target, data, ids, { routes: true }).routes, 4);
   assert.deepEqual(target.routes(), [{ provider, purpose: "image", order: [] }]);
 });
 

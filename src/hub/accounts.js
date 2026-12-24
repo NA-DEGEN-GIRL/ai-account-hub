@@ -41,7 +41,7 @@ export function probe(hub, a, purpose = "chat", signal) {
   );
 }
 export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = false) {
-  if (purpose === "analysis" && !supports(a, purpose)) return "login-required";
+  if (["analysis", "sound"].includes(purpose) && !supports(a, purpose)) return "login-required";
   if (a.provider === "local") {
     // This candidate may have been reconfigured while an earlier one was
     // being probed. Check it again under the use lease before any HTTP call.
@@ -112,8 +112,8 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimi
         const auth = stripVTControlCharacters(run.stdout + "\n" + run.stderr);
         if (/api[ _-]?key/i.test(auth)) return "api-login";
         // A profile can have been signed in again outside the Hub. Require a
-        // positive ChatGPT status before starting any video plugin operation.
-        if (purpose === "analysis" && !/^\s*Logged in (?:using|with) ChatGPT\b/im.test(auth))
+        // positive ChatGPT status before starting any login-only plugin operation.
+        if (["analysis", "sound"].includes(purpose) && !/^\s*Logged in (?:using|with) ChatGPT\b/im.test(auth))
           return "probe-error";
         if (checkLimits) await probeRoutingLimits(hub, a, signal);
         if (exhausted(hub.limits(a.id))) return "quota-exhausted";
@@ -293,7 +293,11 @@ export async function route(
         if (e.cause) lastRejection = e.cause;
         if (e.cooldown > 0) hub.cool(a.id, Math.min(3600000, e.cooldown));
         const reason =
-          e.message === "Request requires an OpenAI Images API key" ? "api-key-required" : "rejected";
+          e.message === "Request requires an OpenAI Images API key"
+            ? "api-key-required"
+            : e.safeCode === "SOUND_NOT_READY"
+              ? "sound-plugin-unavailable"
+              : "rejected";
         reasons.push(hub.callId(a.id) + "=" + reason);
         continue;
       }

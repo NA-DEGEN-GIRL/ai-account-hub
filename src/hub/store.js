@@ -11,7 +11,7 @@ import { z } from "zod";
 
 export const cliProviders = ["codex", "claude", "antigravity", "grok", "muse"];
 export const providers = [...cliProviders, "local"];
-export const purposes = ["chat", "image", "analysis", "video", "search"];
+export const purposes = ["chat", "image", "analysis", "sound", "video", "search"];
 export const accountId = z
   .string()
   .regex(/^[a-z][a-z0-9_-]{0,47}$/)
@@ -50,7 +50,11 @@ export const accountInput = z
   .superRefine((a, ctx) => {
     const local = a.provider === "local";
     if (!local && a.effort !== undefined)
-      ctx.addIssue({ code: "custom", path: ["effort"], message: "Use model defaults for CLI accounts" });
+      ctx.addIssue({
+        code: "custom",
+        path: ["effort"],
+        message: "Use model defaults for CLI accounts",
+      });
     if (local !== (a.mode === "local") || local !== !!a.baseUrl || local !== !!a.model)
       ctx.addIssue({
         code: "custom",
@@ -100,6 +104,7 @@ export function privateDir(dir) {
 
 export function supports(a, purpose) {
   switch (purpose) {
+    case "sound":
     case "analysis":
       return a.provider === "codex" && ["profile", "system"].includes(a.mode);
     case "image":
@@ -347,7 +352,11 @@ export class Hub {
     return this.db
       .prepare("SELECT * FROM route ORDER BY provider,purpose")
       .all()
-      .map((r) => ({ provider: r.provider, purpose: r.purpose, order: JSON.parse(r.ids) }));
+      .map((r) => ({
+        provider: r.provider,
+        purpose: r.purpose,
+        order: JSON.parse(r.ids),
+      }));
   }
   defaultBilling(provider, accounts = this.list()) {
     const own = accounts.filter((a) => a.provider === provider);
@@ -381,6 +390,8 @@ export class Hub {
     const compatible = selected.filter((a) => a.provider === provider && supports(a, purpose));
     if (purpose === "analysis" && !compatible.length)
       throw new NoAvailableAccount(provider, "Video analysis requires a Codex login");
+    if (purpose === "sound" && !compatible.length)
+      throw new NoAvailableAccount(provider, "Sound requires a Codex login with the official Sound plugin");
     let ready = compatible.filter((a) => a.enabled);
     // An implicit provider switch must never opt into key billing. Filter
     // before applying defaultGroup, even if a key normally ranks first.
@@ -461,7 +472,11 @@ export class Hub {
       jobs,
       home: this.home,
       platform: process.platform,
-      accounts: accounts.map((a) => ({ ...a, limits: this.limits(a.id), cooling: this.cooling(a.id) })),
+      accounts: accounts.map((a) => ({
+        ...a,
+        limits: this.limits(a.id),
+        cooling: this.cooling(a.id),
+      })),
       defaultBilling: Object.fromEntries(providers.map((p) => [p, this.defaultBilling(p, accounts)])),
       routes: this.routes(),
       stats,

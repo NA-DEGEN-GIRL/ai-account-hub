@@ -6,8 +6,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { z } from "zod";
 import { createServer } from "../src/server.js";
 import { hubSkills, readSkillFile } from "../src/hub/skills.js";
+import { soundPlan, soundSchema } from "../src/hub/sound.js";
 import { tempDir } from "./helpers.js";
 
 async function clientFor(t, hub, http = false) {
@@ -23,11 +25,11 @@ async function clientFor(t, hub, http = false) {
   return client;
 }
 
-test("only managed MCP exposes the three Hub skills and their Markdown references", async (t) => {
+test("only managed MCP exposes the four Hub skills and their Markdown references", async (t) => {
   const legacy = await clientFor(t);
   assert.equal(legacy.getServerCapabilities()?.resources, undefined);
   const base = "account-hub://skills/";
-  const names = ["hub-imagegen", "hub-videogen", "hub-video-understanding"];
+  const names = ["hub-imagegen", "hub-videogen", "hub-video-understanding", "hub-soundgen"];
   assert.deepEqual(hubSkills.map((s) => s.name).sort(), names.sort());
   const expected = [];
   for (const name of names) {
@@ -55,6 +57,23 @@ test("only managed MCP exposes the three Hub skills and their Markdown reference
     }
     for (const rel of ["hub-imagegen/agents/openai.yaml", "../package.json", "hub-videogen/SKILL.md?path=x"])
       await assert.rejects(client.readResource({ uri: base + rel }));
+  }
+});
+
+test("published Sound examples preserve the requested timing in the native plan", async () => {
+  for (const file of ["skills/hub-soundgen/SKILL.md", "docs/media.md"]) {
+    const markdown = await fs.readFile(file, "utf8");
+    let count = 0;
+    for (const [, block] of markdown.matchAll(/^```json\r?\n([\s\S]*?)^```/gm)) {
+      if (!block.includes('"kind"')) continue;
+      const input = z.strictObject(soundSchema).parse(JSON.parse(block));
+      const plan = soundPlan(input);
+      assert.equal(plan.seconds, input.seconds);
+      assert.deepEqual(plan.sections, input.sections);
+      assert.ok(plan.caption.description.includes(input.prompt));
+      count++;
+    }
+    assert.ok(count > 0, "Missing a sound_generate example in " + file);
   }
 });
 
@@ -104,7 +123,30 @@ test("explicit skill installs are idempotent, update release files and leave bui
   assert.match(update.stdout, /Updated hub-imagegen/);
   assert.equal(await fs.readFile(path.join(target, changed), "utf8"), "release 2");
   assert.equal(await fs.readFile(builtin, "utf8"), "system");
-  assert.equal((await fs.readdir(target)).length, 4);
+  assert.equal((await fs.readdir(target)).length, hubSkills.length + 1);
+});
+
+test("upgrading a three-skill client adds Sound without replacing its native plugin", async (t) => {
+  const { cwd, target, install } = await fixture(t);
+  const inventory = path.join(cwd, "src/hub/skills.js");
+  const current = await fs.readFile(inventory, "utf8");
+  await fs.appendFile(
+    inventory,
+    '\nhubSkills.splice(hubSkills.findIndex(s => s.name === "hub-soundgen"), 1);\n',
+  );
+  const native = path.join(target, "generate-audio", "SKILL.md");
+  await fs.mkdir(path.dirname(native), { recursive: true });
+  await fs.writeFile(native, "native Sound");
+  assert.equal(install().status, 0);
+  const sound = path.join(target, "hub-soundgen");
+  await assert.rejects(fs.stat(sound), { code: "ENOENT" });
+  await fs.writeFile(inventory, current);
+  const upgrade = install();
+  assert.equal(upgrade.status, 0, upgrade.stderr);
+  assert.equal(upgrade.stdout.trim(), "Installed hub-soundgen");
+  assert.equal(await fs.readFile(path.join(sound, "SKILL.md"), "utf8"), "hub-soundgen/SKILL.md");
+  assert.equal(await fs.readFile(native, "utf8"), "native Sound");
+  assert.match(install().stdout, /up to date/);
 });
 
 // Simulate a future installer with a new release inventory. The test operates

@@ -53,6 +53,11 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   assert.match(analysis.inputSchema.properties.videoPath.description, /upload the original/);
   assert.doesNotMatch(JSON.stringify(analysis), /video_read|paid OpenAI|API key|Responses API/i);
   assert.ok(analysis.inputSchema.properties.mode.enum.includes("metadata"));
+  const sound = tools.find((x) => x.name === "sound_generate");
+  assert.deepEqual(sound.inputSchema.required, ["kind", "prompt", "seconds", "idempotencyKey"]);
+  assert.match(sound.description, /sent to OpenAI/);
+  assert.match(sound.inputSchema.properties.account.description, /Codex login/);
+  assert.equal(tools.find((x) => x.name === "sound_status").inputSchema.properties.account, undefined);
   const generate = tools.find((x) => x.name === "image_generate").inputSchema.properties;
   const edit = tools.find((x) => x.name === "image_edit").inputSchema.properties;
   assert.ok(generate.provider.enum.includes("gemini"));
@@ -63,6 +68,8 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   assert.equal(edit.mask.type, "string");
   assert.ok(edit.background.enum.includes("transparent"));
   for (const [name, args] of [
+    ["sound_generate", { kind: "music", prompt: "fixture", seconds: 1, source_state: "file" }],
+    ["sound_status", { task_id: "denied" }],
     ["image_generate", { mask: "ignored.png" }],
     ["image_generate", { images: ["original.png"] }],
     ["image_generate", { provider: "unknown" }],
@@ -90,6 +97,15 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
     for (const input of [{ mask: denied }, { referenceImages: [denied] }])
       assert.throws(() => scopedInput(h, input, http), /outside permitted/);
   for (const [name, args] of [
+    [
+      "sound_generate",
+      {
+        kind: "ambience",
+        prompt: "fixture",
+        seconds: 1,
+        idempotencyKey: "progress-only",
+      },
+    ],
     ["image_generate", { prompt: "fixture", idempotencyKey: "progress-only" }],
     ["video_understand", { videoPath: path.join(h.exchange, "missing.mp4"), mode: "summary" }],
   ]) {
@@ -296,7 +312,12 @@ test("managed paid video replay requires no enabled account and does not submit 
 
 test("MCP rejects a pinned key even for metadata without resolving credentials or submitting a job", async (t) => {
   const h = await setup(t);
-  h.add({ id: "api", provider: "codex", mode: "key", keyRef: "HUB_KEY_UNUSED" });
+  h.add({
+    id: "api",
+    provider: "codex",
+    mode: "key",
+    keyRef: "HUB_KEY_UNUSED",
+  });
   h.add({ id: "login", provider: "codex" });
   const videoPath = path.join(h.exchange, "test.mp4");
   await fs.writeFile(videoPath, "fixture");
@@ -311,7 +332,12 @@ test("MCP rejects a pinned key even for metadata without resolving credentials o
   });
   const reply = await client.callTool({
     name: "video_understand",
-    arguments: { videoPath, mode: "metadata", account: "api", idempotencyKey: "metadata-no-key" },
+    arguments: {
+      videoPath,
+      mode: "metadata",
+      account: "api",
+      idempotencyKey: "metadata-no-key",
+    },
   });
   assert.equal(reply.isError, true);
   assert.match(reply.content[0].text, /requires a Codex login/);
@@ -319,7 +345,7 @@ test("MCP rejects a pinned key even for metadata without resolving credentials o
   assert.equal(h.get("api").status, "unchecked");
 });
 
-test("managed stdio binary exposes all 25 tools and serves account routing in a new process", async (t) => {
+test("managed stdio binary exposes all 27 tools and serves account routing in a new process", async (t) => {
   const h = await setup(t);
   h.add({ id: "local-test", provider: "codex" });
   h.setRoute({ provider: "codex", purpose: "analysis", order: ["local-test"] });
@@ -334,7 +360,7 @@ test("managed stdio binary exposes all 25 tools and serves account routing in a 
   try {
     await client.connect(transport);
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    assert.equal(names.length, 25);
+    assert.equal(names.length, 27);
     for (const name of [
       "video_generate",
       "video_status",
@@ -344,6 +370,8 @@ test("managed stdio binary exposes all 25 tools and serves account routing in a 
       "image_generate",
       "video_understand",
       "analysis_status",
+      "sound_generate",
+      "sound_status",
     ])
       assert.ok(names.includes(name));
     const response = await client.callTool({

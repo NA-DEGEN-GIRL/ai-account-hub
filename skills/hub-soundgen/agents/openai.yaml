@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hub Soundgen"
+  short_description: "Create SFX, ambience and game music with OpenAI Sound"
+  default_prompt: "Use $hub-soundgen to make original instrumental music for this game scene."

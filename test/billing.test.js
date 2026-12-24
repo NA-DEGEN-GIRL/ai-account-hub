@@ -55,7 +55,12 @@ for (const [provider, tasks] of Object.entries(purposes)) {
       assert.equal(hub.snapshot().defaultBilling.codex.analysis, "login");
       assert.throws(() => ids("analysis", "api"), /requires a Codex login/);
       assert.throws(
-        () => hub.setRoute({ provider, purpose: "analysis", order: ["local", "api"] }),
+        () =>
+          hub.setRoute({
+            provider,
+            purpose: "analysis",
+            order: ["local", "api"],
+          }),
         /Incompatible/,
       );
     }
@@ -71,20 +76,39 @@ test("add reports each default billing group without reading out the API secret"
     const out = execFileSync(
       process.execPath,
       [cli, "--home", hub.home, "add", "codex", id, "--key-ref", key, "--priority", priority],
-      { windowsHide: true, encoding: "utf8", env: { ...process.env, [key]: "fake-test-secret" } },
+      {
+        windowsHide: true,
+        encoding: "utf8",
+        env: { ...process.env, [key]: "fake-test-secret" },
+      },
     );
     assert.doesNotMatch(out, /fake-test-secret/);
     return JSON.parse(out).defaultBilling;
   };
-  assert.deepEqual(add("api", "HUB_KEY_TEST", "100"), { chat: "login", image: "login", analysis: "login" });
-  assert.deepEqual(add("paid", "HUB_KEY_PAID", "10"), { chat: "api", image: "api", analysis: "login" });
+  assert.deepEqual(add("api", "HUB_KEY_TEST", "100"), {
+    chat: "login",
+    image: "login",
+    analysis: "login",
+    sound: "login",
+  });
+  assert.deepEqual(add("paid", "HUB_KEY_PAID", "10"), {
+    chat: "api",
+    image: "api",
+    analysis: "login",
+    sound: "login",
+  });
 });
 
 const executablePath = process.env.AI_HUB_TEST_CHROME;
 if (executablePath) {
   test("dashboard shows the default group, inactive logins and explicit API orders", async (t) => {
     const hub = fixture(t, "codex");
-    hub.add({ id: "api", provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST" });
+    hub.add({
+      id: "api",
+      provider: "codex",
+      mode: "key",
+      keyRef: "HUB_KEY_TEST",
+    });
     const { chromium } = await import("playwright-core");
     const server = await listen(hub, 0);
     let browser;

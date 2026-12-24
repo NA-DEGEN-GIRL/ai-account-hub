@@ -33,7 +33,10 @@ export class SettingsError extends Error {
 }
 
 function features(provider) {
-  const result = purposes.filter((purpose) => supports({ provider, mode: "profile" }, purpose));
+  // Sound has no selectable language model or reasoning effort.
+  const result = purposes.filter(
+    (purpose) => purpose !== "sound" && supports({ provider, mode: "profile" }, purpose),
+  );
   if (provider === "codex") result.splice(result.indexOf("image") + 1, 0, "imageApi");
   return result;
 }
@@ -109,7 +112,10 @@ function inherited(provider, purpose) {
   if (purpose === "analysis" || purpose === "image") return { model: codexModel() };
   try {
     const model = resolveModel(provider);
-    return { model: model || undefined, effort: resolveEffort(provider, undefined, model) || undefined };
+    return {
+      model: model || undefined,
+      effort: resolveEffort(provider, undefined, model) || undefined,
+    };
   } catch {
     return {};
   }

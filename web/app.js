@@ -12,11 +12,12 @@ const purposes = {
   chat: "대화",
   image: "이미지 생성·편집",
   analysis: "영상 분석",
+  sound: "사운드 생성",
   video: "영상 생성",
   search: "X 검색",
 };
 const per = {
-  codex: ["chat", "analysis", "image"],
+  codex: ["chat", "analysis", "image", "sound"],
   claude: ["chat"],
   antigravity: ["chat", "image"],
   grok: ["chat", "search", "video"],
@@ -1305,7 +1306,9 @@ function loadOrder() {
     t = $("purpose").value;
   const agyImage = p === "antigravity" && t === "image";
   const list = (view?.accounts || []).filter(
-    (a) => a.provider === p && ((!agyImage && t !== "analysis") || ["profile", "system"].includes(a.mode)),
+    (a) =>
+      a.provider === p &&
+      ((!agyImage && !["analysis", "sound"].includes(t)) || ["profile", "system"].includes(a.mode)),
   );
   const group = view?.defaultBilling?.[p]?.[t];
   const manual = selectedRoute();
@@ -1343,6 +1346,9 @@ function loadOrder() {
   else if (p === "local")
     billing.textContent =
       "로컬 모델을 지정한 대화에만 이 순서를 적용합니다. 각 계정에 저장한 서버 주소와 모델 ID를 사용합니다.";
+  else if (t === "sound")
+    billing.textContent =
+      "공식 Sound 플러그인이 연결된 Codex 로그인만 사용합니다. 생성 요청을 보낸 뒤에는 다른 계정으로 다시 생성하지 않습니다.";
   else if (t === "analysis") billing.textContent = "영상 분석은 Codex 로그인 계정만 사용합니다.";
   else if (agyImage)
     billing.textContent =

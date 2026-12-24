@@ -78,7 +78,13 @@ async function pair(t, withAccounts = true) {
       [pc, "local-key"],
       [server, "remote-key"],
     ])
-      await managePrivateKey(hub, "add", { id, provider, mode: "key", key, priority: 700 });
+      await managePrivateKey(hub, "add", {
+        id,
+        provider,
+        mode: "key",
+        key,
+        priority: 700,
+      });
     server.update("remote-key", { enabled: false });
   }
   const run = async (request, modern = true) => {
@@ -167,16 +173,17 @@ test("matched settings remap login and key IDs, upgraded analysis routes, exclus
       provider,
       accounts: 3,
       matched: true,
-      local: { routes: 3, defaults: 3, paid: true },
-      remote: { routes: 3, defaults: 0, paid: false },
+      local: { routes: 4, defaults: 3, paid: true },
+      remote: { routes: 4, defaults: 0, paid: false },
     },
   ]);
   const report = await run(settings(p.stamp));
-  assert.deepEqual(report, { results: [], routes: 3, defaults: 3, skipped: 0 });
+  assert.deepEqual(report, { results: [], routes: 4, defaults: 3, skipped: 0 });
   assert.deepEqual(server.routes(), [
     { provider, purpose: "analysis", order: ["aa", "bb"] },
     { provider, purpose: "chat", order: ["bb", "remote-key", "aa"] },
     { provider, purpose: "image", order: [] },
+    { provider, purpose: "sound", order: ["bb", "aa"] },
   ]);
   assert.deepEqual(server.list(), before);
   assert.deepEqual(
@@ -203,7 +210,12 @@ test("a disabled source login does not exclude the matching enabled destination 
 test("disabled key-only source preserves key order but never adds keys to automatic analysis", async (t) => {
   const { pc, server, run } = await pair(t, false);
   for (const hub of [pc, server])
-    await managePrivateKey(hub, "add", { provider, id: "api", mode: "key", key });
+    await managePrivateKey(hub, "add", {
+      provider,
+      id: "api",
+      mode: "key",
+      key,
+    });
   pc.update("api", { enabled: false });
   const p = await run({ action: "preview" });
   assert.equal(p.settings[0].local.paid, true);
@@ -215,33 +227,46 @@ test("disabled key-only source preserves key order but never adds keys to automa
 test("a long automatic order never hides paid routes and only skips oversized manual conversions", async (t) => {
   const { pc } = await pair(t, false);
   for (let i = 0; i < 129; i++) pc.add({ id: "user" + i, provider });
-  pc.add({ id: "api", provider, mode: "key", keyRef: "HUB_KEY_TEST", priority: 999 });
+  pc.add({
+    id: "api",
+    provider,
+    mode: "key",
+    keyRef: "HUB_KEY_TEST",
+    priority: 999,
+  });
   pc.setRoute({ provider, purpose: "chat", order: ["api"] });
-  const accounts = pc
-    .list()
-    .map((a, i) => ({ ...a, key: "identity-" + i, settingsId: String(i).padStart(64, "0") }));
+  const accounts = pc.list().map((a, i) => ({
+    ...a,
+    key: "identity-" + i,
+    settingsId: String(i).padStart(64, "0"),
+  }));
   const inv = { accounts };
   const choice = { providers: [provider], routes: true, defaults: false };
   const [summary] = summarizeSettings(pc);
-  assert.equal(summary.routes, 3);
+  assert.equal(summary.routes, 4);
   assert.equal(summary.paid, true);
   const data = exportSettings(pc, inv, choice);
   data[0].routes.find((r) => r.purpose === "image").order.reverse();
   const result = importSettings(pc, inv, choice, data);
-  assert.equal(result.routes, 2);
+  assert.equal(result.routes, 3);
   assert.equal(result.skipped, 1);
   assert.deepEqual(pc.routes(), [{ provider, purpose: "chat", order: ["api"] }]);
 });
 test("empty automatic analysis order removes an existing paid route without enabling keys in either direction", async (t) => {
   const { pc, server, run } = await pair(t, false);
   for (const hub of [pc, server])
-    await managePrivateKey(hub, "add", { provider, id: "api", mode: "key", key });
+    await managePrivateKey(hub, "add", {
+      provider,
+      id: "api",
+      mode: "key",
+      key,
+    });
   for (const direction of ["push", "pull"]) {
     const dest = direction === "push" ? server : pc;
     upgradeAnalysisRoute(dest, ["api"]);
     assert.deepEqual(dest.routes(), [{ provider, purpose: "analysis", order: [] }]);
     const p = await run({ action: "preview" });
-    assert.equal((await run(settings(p.stamp, { direction }))).routes, 3);
+    assert.equal((await run(settings(p.stamp, { direction }))).routes, 4);
     assert.deepEqual(dest.routes(), []);
     assert.throws(() => dest.candidates(provider, "analysis"), /requires a Codex login/);
   }
@@ -295,15 +320,36 @@ test("an invalid automatic key route cannot partially change settings", async (t
 test("pull selects routes and defaults independently, merges saved purposes, and leaves source unchanged", async (t) => {
   const { pc, server, run } = await pair(t);
   server.setRoute({ provider, purpose: "image", order: ["remote-key", "bb"] });
-  saveDefaults(server, { provider, defaults: { analysis: choices.analysis }, expectedRevision: 0 });
-  saveDefaults(pc, { provider, defaults: { chat: choices.chat }, expectedRevision: 0 });
+  saveDefaults(server, {
+    provider,
+    defaults: { analysis: choices.analysis },
+    expectedRevision: 0,
+  });
+  saveDefaults(pc, {
+    provider,
+    defaults: { chat: choices.chat },
+    expectedRevision: 0,
+  });
   const before = server.routes();
   const pull = async (options) =>
-    run(settings((await run({ action: "preview" })).stamp, { direction: "pull", ...options }));
-  assert.deepEqual(await pull({ routes: false }), { results: [], routes: 0, defaults: 1, skipped: 0 });
+    run(
+      settings((await run({ action: "preview" })).stamp, {
+        direction: "pull",
+        ...options,
+      }),
+    );
+  assert.deepEqual(await pull({ routes: false }), {
+    results: [],
+    routes: 0,
+    defaults: 1,
+    skipped: 0,
+  });
   assert.deepEqual(pc.routes(), []);
-  assert.deepEqual(readDefaults(pc, provider), { chat: choices.chat, analysis: choices.analysis });
-  assert.equal((await pull({ defaults: false })).routes, 3);
+  assert.deepEqual(readDefaults(pc, provider), {
+    chat: choices.chat,
+    analysis: choices.analysis,
+  });
+  assert.equal((await pull({ defaults: false })).routes, 4);
   assert.deepEqual(pc.routes().find((r) => r.purpose === "image").order, ["local-key", "a"]);
   assert.deepEqual(server.routes(), before);
   assert.equal(server.get("remote-key").enabled, false);
@@ -321,7 +367,12 @@ test("wrong subject despite matching email, extra accounts, repeated keys, and p
   await assert.rejects((await plan()).packet, /changed/);
   for (const hub of [pc, server]) {
     for (const id of ["k1", "k2"])
-      await managePrivateKey(hub, "add", { id, provider: "grok", mode: "key", key });
+      await managePrivateKey(hub, "add", {
+        id,
+        provider: "grok",
+        mode: "key",
+        key,
+      });
     hub.add({ provider: "muse", id: "pending" });
   }
   const g = await plan({ providers: ["grok"] });
@@ -337,7 +388,9 @@ test("providers without a stable subject require both verified active email and 
     writeFileSync(
       path.join(folder, "auth.json"),
       JSON.stringify({
-        providers: { meta: { access_token: "fake-login", user_email: "only@example.test" } },
+        providers: {
+          meta: { access_token: "fake-login", user_email: "only@example.test" },
+        },
       }),
     );
   }
