@@ -1,4 +1,4 @@
 interface:
   display_name: "Hub Video Understanding"
-  short_description: "Inspect video, audio and timestamps through Account Hub"
+  short_description: "Inspect video and audio with native tools or Hub MCP"
   default_prompt: "Use $hub-video-understanding to describe the main events and timestamps in this clip."

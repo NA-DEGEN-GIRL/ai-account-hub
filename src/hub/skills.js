@@ -10,12 +10,12 @@ const standard = ["SKILL.md", "agents/openai.yaml"];
 export const hubSkills = [
   {
     name: "hub-videogen",
-    description: "Generate a video through Account Hub and recover interrupted jobs.",
+    description: "Generate Muse or Grok video with matching native tools or Account Hub MCP.",
     files: standard,
   },
   {
     name: "hub-imagegen",
-    description: "Generate and edit images through Account Hub, including reference images and cutouts.",
+    description: "Generate and edit images with matching native tools or Account Hub MCP.",
     files: [
       ...standard,
       "references/hub-controls.md",
@@ -25,7 +25,7 @@ export const hubSkills = [
   },
   {
     name: "hub-video-understanding",
-    description: "Inspect footage, timestamps and audio through Account Hub.",
+    description: "Inspect footage, timestamps and audio with matching native tools or Account Hub MCP.",
     files: standard,
   },
 ];

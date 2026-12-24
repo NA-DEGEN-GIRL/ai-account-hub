@@ -7,6 +7,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { defaultHome } from "../src/hub/store.js";
+import { hubSkills, readSkillFile } from "../src/hub/skills.js";
 
 const { values } = parseArgs({
   options: {
@@ -56,8 +57,22 @@ try {
   const names = (await client.listTools()).tools.map((t) => t.name);
   assert.equal(names.length, 25);
   const { resources } = await client.listResources();
-  for (const skill of ["hub-imagegen", "hub-video-understanding", "hub-videogen"])
-    assert.ok(resources.some(({ uri }) => uri === "account-hub://skills/" + skill + "/SKILL.md"));
+  // A process can still advertise the old descriptions after a skill upgrade.
+  for (const { name, description, files } of hubSkills) {
+    for (const file of files.filter((f) => f.endsWith(".md"))) {
+      const uri = "account-hub://skills/" + name + "/" + file;
+      const resource = resources.find((item) => item.uri === uri);
+      assert.ok(resource, "Missing " + uri);
+      if (file === "SKILL.md") assert.equal(resource.description, description, "Stale metadata for " + uri);
+      const { contents } = await client.readResource({ uri });
+      assert.ok(
+        contents.length === 1 &&
+          contents[0].uri === uri &&
+          contents[0].text === readSkillFile(name, file).toString("utf8"),
+        "Unexpected skill contents for " + uri,
+      );
+    }
+  }
   for (const required of [
     "video_generate",
     "video_status",
@@ -86,6 +101,7 @@ try {
       {
         url: base,
         tools: names.length,
+        skills: hubSkills.map(({ name }) => name),
         localDashboard: true,
         mcpRequiresToken: true,
         accounts: accounts.length,

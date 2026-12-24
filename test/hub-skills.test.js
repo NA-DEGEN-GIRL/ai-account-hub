@@ -43,6 +43,10 @@ test("only managed MCP exposes the three Hub skills and their Markdown reference
     const client = await clientFor(t, {}, http);
     const { resources } = await client.listResources();
     assert.deepEqual(resources.map((r) => r.uri).sort(), expected.sort());
+    for (const { name, description } of hubSkills) {
+      const entry = resources.find((r) => r.uri === base + name + "/SKILL.md");
+      assert.equal(entry.description, description);
+    }
     for (const { uri, mimeType } of resources) {
       assert.equal(mimeType, "text/markdown");
       const { contents } = await client.readResource({ uri });

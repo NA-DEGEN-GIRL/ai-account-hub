@@ -629,7 +629,7 @@ export function createServer(hub, { http = false } = {}) {
       {
         title: "Generate one video through Account Hub",
         description:
-          "Generate one paid video. Default Muse → Grok only before submission. Pin muse or grok to disable provider fallback. For both providers, make two pinned calls with distinct keys. Use firstFramePath for the opening, keyframes [{path,timestampSeconds}] for intermediate states and lastFramePath for the ending. Muse receives ordered @Image tags and timing instructions, Grok receives native frame fields. Exact matches are not guaranteed. Use referenceImages for subject or style guidance. Save the key and use video_status after an interruption.",
+          "Generate one paid video. Default Muse → Grok only before submission. Pin muse or grok to disable provider fallback. For both providers through Hub, make two pinned calls with distinct keys. Use firstFramePath for the opening, keyframes [{path,timestampSeconds}] for intermediate states and lastFramePath for the ending. Muse receives ordered @Image tags and timing instructions, Grok receives native frame fields. Exact matches are not guaranteed. Use referenceImages for subject or style guidance. Save the key and use video_status after an interruption.",
         inputSchema: { ...videoSchema, timeoutMs: optionalCommon.timeoutMs },
       },
       (args, extra) => {
@@ -659,7 +659,7 @@ export function createServer(hub, { http = false } = {}) {
             (edit
               ? "Edit images[0] and preserve unchanged details. Explain each additional reference. A mask requires the OpenAI Images API. For Gemini layer separation use one extractPart per job with the same original. "
               : "Create one new image. Optional referenceImages guide style, subject or composition in the order supplied. Use image_edit to change a specific original. ") +
-            "Default: OpenAI via Codex or Images API. Only when explicitly asked for Gemini or Nano Banana, set provider=gemini for the agy login route (up to 3 inputs, no API or OpenAI fallback). For both, make one call per provider with distinct keys. Use background=transparent for real alpha and verify the result. May incur charges. Use a stable idempotencyKey per output and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
+            "Default: OpenAI via Codex or Images API. Both provider=openai and provider=codex allow paid API keys. Pin a login account for login-only requests. Only when explicitly asked for Gemini or Nano Banana, set provider=gemini for the agy login route (up to 3 inputs, no API or OpenAI fallback). For both through Hub, make one call per provider with distinct keys. Use background=transparent for real alpha and verify the result. May incur charges. Use a stable idempotencyKey per output and check image_status after interruptions. Codex supports PNG and treats size and quality as instructions.",
           inputSchema: {
             ...(edit ? editSchema : imageSchema),
             includeImage: z
@@ -687,7 +687,7 @@ export function createServer(hub, { http = false } = {}) {
       {
         title: "Analyze a local video with GPT-6.3 Astra",
         description:
-          "Requires a Codex login and the Video Understanding plugin. Inspect MP4/WebM metadata with get_metadata or use video_view to summarize events, answer questions, study a time interval or compare two clips. Set audio:true for speech, music or sound timing. The plugin may upload original files to OpenAI. Reuse idempotencyKey to recover a saved result.",
+          "Requires a Codex login and the Video Understanding plugin. For MP4/WebM choose mode metadata (uses get_metadata internally) or summary, query, interval or compare (uses video_view). Set audio:true for speech, music or sound timing outside metadata mode. The plugin may upload original files to OpenAI. Check analysis_status with the original idempotencyKey after an interruption.",
         inputSchema: analysisSchema,
       },
       (args, extra) => analyze({ ...args, signal: extra.signal }),

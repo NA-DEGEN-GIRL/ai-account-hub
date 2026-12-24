@@ -1,6 +1,6 @@
 # Account Hub image controls
 
-Read the schema advertised by the connected Hub. If it lacks a field essential to the task, report that limitation before submitting. In particular, dropping a reference, mask or transparency flag can change the requested deliverable.
+These fields and limits apply only to the Account Hub MCP route. For a native tool, follow its own schema and check the same creative and output requirements. Read the schema advertised by the connected Hub before a Hub submission. If it lacks a field essential to the task, report that limitation before submitting. In particular, dropping a reference, mask or transparency flag can change the requested deliverable.
 
 ## Shared controls
 
@@ -53,7 +53,7 @@ Check `transparency: "verified"` and `canvasAlphaVerified: true` before reportin
 - The Hub recognizes GPT Image 2.5 and 2.6 Flare and Sunburst models, including their dated snapshots, for API transparency and `xhigh` or `max`. For example, `gpt-image-2.6-flare` is a supported pin. The `gpt-image-2` API model lacks these controls. Respect the selected version. Do not silently downgrade or switch models for alpha support.
 - The Hub accepts custom sizes on `gpt-image-2` and the supported 2.5 and 2.6 API families above. Custom `WIDTHxHEIGHT` values use whole multiples of 16 on both axes. Each edge may be up to 3,840 pixels, the long edge at most three times the short one, and total area from 655,360 through 8,294,400 pixels. Examples include `2048x1152`, `2048x2048`, `3840x2160` and `2160x3840`. These require the API even when the aspect ratio matches a standard size.
 - For a quick draft consider `low` quality at a standard size. For small lettering, diagrams and likeness-sensitive work prefer `auto` or a suitable higher quality within the authorized budget. API-specific fields can prevent a login fallback. Never enable or choose a paid account to work around a restriction.
-- The user may have separate login and API defaults configured. A requested quality level, size or file format does not establish permission to incur a new kind of charge.
+- The user may have separate login and API defaults configured. A requested mask, model pin, quality level, size or file format does not establish permission to incur a new kind of charge. Confirm that Images API billing is authorized before using an API-only control.
 
 ## Masks and transparency
 

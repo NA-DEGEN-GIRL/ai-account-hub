@@ -68,7 +68,7 @@ Verify date-sensitive details against the supplied sources when historical accur
 
 ## Edit
 
-Use `images` with the target first. Keep the input positions in these examples aligned with actual files. For a new composition that only borrows a style or character, use `image_generate` with the relevant `referenceImages` instead.
+Keep the input positions in these examples aligned with actual files. For Hub edits use `images` with the target first. For a new Hub composition that only borrows a style or character, use `image_generate` with the relevant `referenceImages`. Map the same roles to the native interface for native work.
 
 ### text-localization
 

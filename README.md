@@ -1,13 +1,13 @@
 # AI Account Hub
 
-Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI 계정을 관리하는 로컬 앱입니다. Node.js 22.13 이상이 필요하고, 로그인 방식으로 사용할 공급자의 CLI를 설치합니다. 영상 분석에는 Codex CLI와 ChatGPT 로그인이 필요합니다. OpenAI API 키로 이미지 생성·편집만 사용한다면 Codex CLI 없이 실행할 수 있습니다. 저장소에는 관리자 화면, 계정 CLI, stdio 및 Streamable HTTP MCP 서버가 함께 들어 있습니다. 이전 계정 관리 프로그램이나 별도 라우터 프로세스에 의존하지 않습니다.
+Windows와 Ubuntu Server에서 한 명의 운영체제 사용자가 여러 AI 계정을 관리하는 로컬 앱입니다. Node.js 22.13 이상이 필요하고, 로그인 방식으로 사용할 공급자의 CLI를 설치합니다. Hub 서버의 영상 분석에는 Codex CLI와 ChatGPT 로그인이 필요합니다. OpenAI API 키로 이미지 생성·편집만 사용한다면 Codex CLI 없이 실행할 수 있습니다. 저장소에는 관리자 화면, 계정 CLI, stdio 및 Streamable HTTP MCP 서버가 함께 들어 있습니다. 이전 계정 관리 프로그램이나 별도 라우터 프로세스에 의존하지 않습니다.
 
 | 바로가기 | 내용 |
 | --- | --- |
 | [Windows 데스크톱 앱](docs/desktop.md) | 아이콘으로 실행, 로컬 허브 자동 시작, SSH 서버 연결과 개인 설정 |
 | [설치와 운영](docs/operations.md) | Windows 실행, Ubuntu 사용자 서비스, SSH, 프로필과 API 키 |
 | [미디어 도구](docs/media.md) | 영상 생성·분석, 이미지 생성·편집, 참고 이미지 지정과 작업 복구 |
-| [MCP와 스킬 설치](docs/skills.md) | 서버에 포함된 스킬 3개를 연결하고 클라이언트에 설치·업데이트하는 방법 |
+| [스킬 사용 설명서](docs/skills.md) | 네이티브 자동 선택, Hub MCP 지정, 요청 예시와 설치·업데이트 |
 | [기존 라우터](docs/router.md) | 호환 도구 17개, tmux, headless, Grok·Muse·X 검색 |
 | [검증 기록](docs/verification.md) | 두 OS의 테스트, 실제 과금 요청, 독립 코드 검토와 제한 |
 
@@ -62,7 +62,7 @@ MCP의 `llm_headless_ask`에 다음 인자를 전달하면 매번 새 대화로 
 
 로컬 대화에서 Hub는 기본적으로 `max_tokens`를 보내지 않습니다. 서버와 모델의 한도는 적용됩니다. `finish_reason=length`로 응답이 잘리면 `LOCAL_RESPONSE_TRUNCATED` 오류가 발생합니다. 오류의 `details`와 `llm_requests`에서 지정한 한도(`maxTokens`, 미지정 시 `null`), 요청한 추론 강도와 서버가 보고한 적용 강도 및 토큰 수를 확인할 수 있습니다. 서버가 알려주지 않은 수치는 생략합니다. 잘린 응답을 저장하거나 도구를 실행하거나 자동으로 다시 요청하지 않습니다.
 
-이 호출은 텍스트 한 건을 처리하며 tmux, CLI 옵션, 도구 자동 실행을 지원하지 않습니다. 로컬 모델로 Hub 스킬을 사용하려면 도구 호출을 지원하는 클라이언트가 [스킬 문서와 MCP 도구](docs/skills.md)를 연결해야 합니다. 실제 생성과 영상 분석은 Hub에 설정한 별도 서비스에서 실행되므로 외부 전송과 비용이 발생할 수 있습니다.
+이 호출은 텍스트 한 건을 처리하며 tmux, CLI 옵션, 도구 자동 실행을 지원하지 않습니다. 로컬 모델로 Hub 스킬을 사용하려면 도구 호출을 지원하는 클라이언트가 [스킬 문서와 도구](docs/skills.md)를 연결해야 합니다. Hub로 생성하거나 분석하면 허브에 설정한 별도 서비스로 자료가 전송되고 비용이 발생할 수 있습니다.
 
 ## 계정과 호출 순서
 
@@ -110,23 +110,29 @@ node bin/ai-account-hub.js status
 
 `hub_accounts`는 현재 호출 ID와 기능별로 직접 지정한 순서를 보여 줍니다. [기존 17개 도구와 인수](docs/router.md)의 사용 예시도 참고하세요. 해당 문서에서 기존 실행 파일과 기본 권한을 설명하는 부분은 호환 모드 전용입니다. 관리형 서버는 공급자별 제한된 실행 모드를 사용합니다. `node bin/ai-account-hub.js call TOOL`에 표준 입력으로 JSON 객체 하나를 전달하면 실제 MCP와 같은 스키마로 단건 호출합니다.
 
+## Hub 스킬 사용하기
+
+**스킬 이름만 부르면 현재 대화에서 쓸 수 있는 자체 도구를 우선합니다.** 현재 모델과 도구의 공급자가 일치하고 요청한 기능을 모두 지원해야 합니다. 조건이 맞지 않으면 실행 전에 Hub MCP를 선택합니다. **“Hub MCP로”** 또는 **“허브의 호출 순서대로”**라고 지정하면 처음부터 허브에서 실행합니다. MCP 도구를 직접 호출해도 허브에서 실행합니다.
+
+예를 들어 Antigravity의 Gemini에서 `$hub-imagegen`으로 그림을 요청하면 자체 Nano Banana를 우선합니다. “GPT로”를 붙이면 Hub의 OpenAI를, “Hub MCP로 Gemini를 써 줘”라고 하면 허브에 등록한 Antigravity 계정을 사용합니다. [세 스킬의 요청 예시와 설치 방법](docs/skills.md)
+
+“Muse와 Grok 둘 다” 또는 “GPT와 나노바나나 각각 한 장씩”이라고 요청하면 결과마다 실행 경로를 따로 정합니다. 두 작업에 각각 사용량이나 비용이 발생할 수 있습니다. 한쪽이 실패해도 성공한 결과는 유지합니다.
+
 ## 영상 생성
 
-[hub-videogen](skills/hub-videogen/SKILL.md)은 “이 세 장을 시작, 5초, 끝 장면으로 써서 10초 영상을 만들어 줘” 같은 요청을 `video_generate`로 보냅니다. 기본은 Muse이고, 계정을 쓸 수 없거나 제출되지 않은 것이 확인될 때만 Grok으로 넘어갑니다. 시간이 초과되거나 접수 여부가 불분명하면 `video_status`로 조회합니다. [시작·중간·끝 프레임 지정 예시](docs/media.md#영상-생성)
-
-“Muse와 Grok 둘 다” 또는 “Codex와 나노바나나 각각 한 장씩”이라고 요청하면 스킬이 공급자를 하나씩 지정하고 서로 다른 작업 키로 두 번 호출합니다. 두 작업에 각각 사용량이나 비용이 발생할 수 있습니다. 한쪽이 실패해도 성공한 결과는 유지합니다.
+[hub-videogen](skills/hub-videogen/SKILL.md)은 Muse와 Grok의 자체 영상 생성 기능을 지원합니다. Hub 경로에서는 `video_generate`가 기본적으로 Muse를 먼저 사용하고, 계정을 쓸 수 없거나 미제출이 확인될 때만 Grok으로 넘어갑니다. 시간이 초과되거나 접수 여부가 불분명하면 원래 경로에서 조회합니다. Hub 작업에는 `video_status`를 씁니다. [시작·중간·끝 프레임 지정 예시](docs/media.md#영상-생성)
 
 ## 영상 분석과 이미지 생성
 
-**v0.9.4부터 모든 영상 분석은 Codex 로그인 전용입니다.** `video_understand`는 화면과 소리를 살필 때 Video Understanding 플러그인의 `video_view`를 사용하고, `metadata` 모드에서는 `get_metadata`로 길이·해상도·프레임률·오디오 트랙 유무만 확인합니다. **호출 순서 → Codex → 영상 분석**에서 로그인 계정 간 [폴백 순서](docs/operations.md#영상-분석-계정-선택)를 정할 수 있습니다.
+[Hub 영상 스킬](skills/hub-video-understanding/SKILL.md)은 요청한 장면과 소리를 실제로 읽을 수 있는 현재 공급자의 영상 도구를 우선합니다. **Hub MCP의 `video_understand`는 Codex 로그인 전용입니다.** 화면과 소리를 살필 때 Video Understanding 플러그인의 `video_view`를 사용하고, `metadata` 모드에서는 `get_metadata`로 길이·해상도·프레임률·오디오 트랙 유무만 확인합니다. **호출 순서 → Codex → 영상 분석**에서 로그인 계정 간 [폴백 순서](docs/operations.md#영상-분석-계정-선택)를 정할 수 있습니다.
 
-[Hub 영상 스킬](skills/hub-video-understanding/SKILL.md)은 질문에 맞춰 개요, 특정 장면, 시간 구간 또는 두 영상 비교를 요청합니다. 대사·음악·효과음이 중요하면 `audio:true`를 지정하세요. 소리의 시작·종료 시각은 추정치입니다. 작업마다 `idempotencyKey`를 지정하고 연결이 끊기면 `analysis_status`로 조회하세요. 이전 버전의 분석 기록도 같은 도구로 확인할 수 있습니다. [분석 예시와 결과 해석](docs/media.md#codex-video-understanding)
+Hub MCP로 개요, 특정 장면, 시간 구간 또는 두 영상 비교를 요청할 수 있습니다. 대사·음악·효과음이 중요하면 `audio:true`를 지정하세요. 소리의 시작·종료 시각은 추정치입니다. 작업마다 `idempotencyKey`를 지정하고 연결이 끊기면 `analysis_status`로 조회하세요. 이전 버전의 분석 기록도 같은 도구로 확인할 수 있습니다. [분석 예시와 결과 해석](docs/media.md#codex-video-understanding)
 
-[Hub 이미지 스킬](skills/hub-imagegen/SKILL.md)은 Account Hub MCP 전용 `hub-imagegen`으로, 기존 `imagegen`과 별도로 사용합니다. `image_generate`에는 참고 이미지를 `referenceImages`로 지정하고, `image_edit`에는 편집할 원본을 `images`의 첫 번째에 넣습니다.
+[Hub 이미지 스킬](skills/hub-imagegen/SKILL.md)은 기존 `imagegen`과 별도로 설치합니다. Hub MCP로 실행할 때는 `image_generate`에 참고 이미지를 `referenceImages`로 지정하고, `image_edit`에는 편집할 원본을 `images`의 첫 번째에 넣습니다.
 
-- **기본값은 OpenAI입니다.** `provider`를 생략하면 `route codex image`의 계정 순서를 따릅니다. OpenAI Images API에서는 편집 마스크도 사용할 수 있습니다.
-- **“나노바나나로 만들어 줘”처럼 Gemini 사용을 명시할 때만** 스킬이 `provider: "gemini"`를 보냅니다. 허브는 `route antigravity image` 순서에 따라 로그인한 `agy`로만 요청합니다. Google API 키나 OpenAI로 자동 전환하지 않습니다.
-- **“제미나이로 앞머리와 가슴 장식을 따로 분리해 줘”**라고 하면 같은 원본에서 파츠마다 `image_edit` 작업을 하나씩 실행해 투명 PNG를 요청합니다. 원본에 겹쳐 위치와 가려진 부분을 확인하세요. [MCP 호출 예시와 검수 방법](docs/media.md#gemini와-나노바나나)
+- **Hub 기본값은 OpenAI입니다.** `provider`를 생략하면 `route codex image`의 계정 순서를 따릅니다. OpenAI Images API에서는 편집 마스크도 사용할 수 있습니다.
+- **“Hub MCP로 나노바나나를 써 줘”**라고 하면 스킬이 `provider: "gemini"`를 보냅니다. 허브는 `route antigravity image` 순서에 따라 로그인한 `agy`로만 요청합니다. Google API 키나 OpenAI로 자동 전환하지 않습니다.
+- **“Hub MCP에서 제미나이로 앞머리와 가슴 장식을 따로 분리해 줘”**라고 하면 같은 원본에서 파츠마다 `image_edit` 작업을 하나씩 실행해 투명 PNG를 요청합니다. 원본에 겹쳐 위치와 가려진 부분을 확인하세요. [MCP 호출 예시와 검수 방법](docs/media.md#gemini와-나노바나나)
 
 ## Muse Code
 

@@ -1,4 +1,4 @@
 interface:
   display_name: "Hub Imagegen"
-  short_description: "Generate or edit an image through Account Hub"
-  default_prompt: "Use $hub-imagegen to generate an image from my description through Account Hub."
+  short_description: "Create or edit images with native tools or Hub MCP"
+  default_prompt: "Use $hub-imagegen to generate an image from my description."
