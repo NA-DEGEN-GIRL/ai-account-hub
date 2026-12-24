@@ -117,6 +117,35 @@ test("local config is isolated, persists beside existing accounts and edits don'
     assert.throws(() => hub.setRoute({ provider: "local", purpose, order: ["desk"] }));
 });
 
+test("upgrading existing local accounts keeps server defaults and isolates optional effort", async (t) => {
+  const { hub, open } = setup(t);
+  hub.add(local);
+  hub.db.exec("DROP TABLE local_effort");
+  const peer = open();
+  assert.equal(peer.get(local.id).effort, null);
+  const second = peer.add({ ...local, id: "second", effort: "max" });
+  assert.equal(hub.get(second.id).effort, "max");
+  const saved = hub.update(local.id, { effort: "low" });
+  assert.equal(peer.get(saved.id).effort, "low");
+  const release = acquire(hub, "use:desk:chat");
+  try {
+    assert.throws(() => peer.update(local.id, { effort: null }), BusyError);
+  } finally {
+    release();
+  }
+  assert.equal(peer.update(local.id, { priority: 1 }).effort, "low");
+  assert.equal(hub.update(local.id, { effort: null }).effort, null);
+  assert.equal(peer.update(second.id, { model: "different" }).effort, null);
+  assert.throws(() => hub.update(local.id, { effort: "unknown" }));
+  assert.throws(() => hub.add({ provider: "codex", id: "other", effort: "low" }));
+  hub.add({ provider: "codex", id: "other" });
+  assert.throws(() => hub.update("other", { effort: "high" }));
+  await removeAccount(hub, { id: second.id, expectedCallId: second.id, confirm: true });
+  hub.update(local.id, { effort: "high" });
+  await removeAccount(hub, { id: local.id, expectedCallId: local.id, confirm: true });
+  assert.equal(hub.db.prepare("SELECT count(*) AS n FROM local_effort").get().n, 0);
+});
+
 test("local accounts never inherit login, private key, environment, profile or transfer state", async (t) => {
   const { hub } = setup(t);
   for (const patch of [
@@ -207,7 +236,10 @@ test("dashboard discovers models, persists edits and never follows model server 
   await post("local/models", { baseUrl, key: "hidden" }, 400);
   await post("local/models", { baseUrl: "http://remote.test/v1" }, 400);
   assert.deepEqual(hits, []);
-  assert.deepEqual(await post("local/models", { baseUrl }), { models: ["small", "large"] });
+  assert.deepEqual(await post("local/models", { baseUrl }), {
+    models: ["small", "large"],
+    modelDetails: ["small", "large"].map((id) => ({ id, efforts: [], defaultEffort: null })),
+  });
   assert.deepEqual(hits, [["GET", "/v1/models", undefined]]);
   const id = local.id;
   const {

@@ -19,3 +19,5 @@ export const localModel = z
 
 export const normalizeLocalBaseUrl = (value) => localBaseUrl.parse(value);
 export const normalizeLocalModel = (value) => localModel.parse(value);
+// Only forward known values. Absence preserves the server's own default.
+export const localEffort = z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);

@@ -1,6 +1,6 @@
 import http from "node:http";
 import https from "node:https";
-import { normalizeLocalBaseUrl, normalizeLocalModel } from "./local-config.js";
+import { localEffort, normalizeLocalBaseUrl, normalizeLocalModel } from "./local-config.js";
 
 // Talk only to the registered loopback server. In particular, never inherit
 // proxy settings, send Hub credentials or follow a redirect from the model.
@@ -62,7 +62,13 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
       chunks.push(chunk);
     }
     try {
-      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      // Some compatible servers explicitly report a normalized effective effort.
+      // Never copy arbitrary response headers or trust a value outside the enum.
+      const applied = localEffort.safeParse(res.headers["x-local-llm-reasoning-effort"]);
+      return {
+        body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+        appliedEffort: applied.success ? applied.data : undefined,
+      };
     } catch {
       throw Error("Invalid JSON from local model server");
     }
@@ -72,19 +78,34 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
   }
 }
 
-export async function listLocalModels(baseUrl, signal) {
-  const response = await request(baseUrl, "/models", null, signal, 8000);
+export async function localModelCatalog(baseUrl, signal) {
+  const { body: response } = await request(baseUrl, "/models", null, signal, 8000);
   if (!Array.isArray(response?.data)) throw Error("Expected an OpenAI-compatible model list");
   const ids = new Set();
+  const modelDetails = [];
   for (const item of response.data) {
     try {
       const id = normalizeLocalModel(item?.id);
-      if (id && id === item.id) ids.add(id);
+      if (!id || id !== item.id || ids.has(id)) continue;
+      ids.add(id);
+      const levels = Array.isArray(item.reasoning_efforts) ? item.reasoning_efforts : [];
+      const efforts = [
+        ...new Set(
+          levels.map((level) => level?.value ?? level).filter((level) => localEffort.options.includes(level)),
+        ),
+      ];
+      const advertised = item.default_reasoning_effort;
+      const defaultEffort = localEffort.options.includes(advertised) ? advertised : null;
+      modelDetails.push({ id, efforts, defaultEffort });
     } catch {
       // One malformed ID must not hide other usable models.
     }
   }
-  return [...ids];
+  return { models: [...ids], modelDetails };
+}
+
+export async function listLocalModels(baseUrl, signal) {
+  return (await localModelCatalog(baseUrl, signal)).models;
 }
 
 // Never store or display arbitrary server bodies, request details or hostnames.
@@ -112,17 +133,23 @@ export async function probeLocal(account, signal) {
 
 // A caller running a tool loop supplies its own per-session messages. Nothing
 // is shared across requests. No tool is executed by this transport.
-export async function completeLocal(account, { messages, tools, maxTokens, timeoutMs = 600000 }, signal) {
+export async function completeLocal(
+  account,
+  { messages, tools, maxTokens, effort, timeoutMs = 600000 },
+  signal,
+) {
   if (account?.provider !== "local" || account.mode !== "local" || account.enabled === false)
     throw Error("An enabled local model is required");
   const model = normalizeLocalModel(account.model);
-  const result = await request(
+  const requestedEffort = localEffort.optional().parse(effort ?? account.effort ?? undefined);
+  const { body: result, appliedEffort } = await request(
     account.baseUrl,
     "/chat/completions",
     {
       model,
       messages,
       stream: false,
+      ...(requestedEffort ? { reasoning_effort: requestedEffort } : {}),
       ...(tools?.length ? { tools, tool_choice: "auto" } : {}),
       ...(maxTokens != null ? { max_tokens: maxTokens } : {}),
     },
@@ -145,20 +172,27 @@ export async function completeLocal(account, { messages, tools, maxTokens, timeo
     const value = result?.usage?.[key];
     if (Number.isSafeInteger(value) && value >= 0) usage[key] = value;
   }
-  return { model, message, usage };
+  return {
+    model,
+    message,
+    usage,
+    ...(requestedEffort ? { requestedEffort } : {}),
+    ...(appliedEffort ? { appliedEffort } : {}),
+  };
 }
 
 export async function askLocal(account, input, signal) {
   if (input.model !== undefined && input.model !== account.model)
     throw Error("The requested model does not match this local account");
   if (typeof input.prompt !== "string" || !input.prompt.trim()) throw Error("Empty local prompt");
-  const { model, message, usage } = await completeLocal(
+  const { message, ...info } = await completeLocal(
     account,
     {
       messages: [{ role: "user", content: input.prompt }],
+      effort: input.effort,
       timeoutMs: input.timeoutMs,
     },
     signal,
   );
-  return { provider: "local", model, answer: message.content, usage };
+  return { provider: "local", ...info, answer: message.content };
 }

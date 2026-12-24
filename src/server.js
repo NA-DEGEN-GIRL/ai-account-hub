@@ -216,7 +216,7 @@ export function createServer(hub, { http = false } = {}) {
       () => {
         const view = callIdView(hub);
         return {
-          accounts: hub.list().map(({ id, provider, enabled, priority, status, mode, model }) =>
+          accounts: hub.list().map(({ id, provider, enabled, priority, status, mode, model, effort }) =>
             view.account({
               id,
               provider,
@@ -224,7 +224,7 @@ export function createServer(hub, { http = false } = {}) {
               priority,
               status,
               mode,
-              ...(provider === "local" ? { model } : {}),
+              ...(provider === "local" ? { model, defaultEffort: effort } : {}),
             }),
           ),
           routes: hub.routes().map(view.route),
@@ -408,12 +408,14 @@ export function createServer(hub, { http = false } = {}) {
       description:
         "Run a one-shot provider call for questions that do not need persistent context. Choose markdown or inputPath. For large agy requests, check status, inputMode and inputEndConfirmed." +
         (hub
-          ? " For local text chat use provider=local and optionally pin an account from hub_accounts. Each account uses its registered Model ID. An explicit model must match exactly. No CLI, tools, effort, cwd, inputMode or cloud fallback."
+          ? " For local text chat use provider=local and optionally pin an account from hub_accounts. An explicit Model ID must match exactly. Omit effort for the selected account's default, then the server default. No CLI, tools, cwd, inputMode or cloud fallback."
           : ""),
       inputSchema: {
         provider: headlessProvider,
         ...promptInput,
-        effort,
+        effort: hub
+          ? effort.describe("Optional reasoning effort. For local models, overrides the account via reasoning_effort. Available levels depend on the model server.")
+          : effort,
         inputMode: z
           .enum(AGY_INPUT_MODES)
           .optional()

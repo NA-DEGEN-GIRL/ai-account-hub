@@ -9,7 +9,7 @@ import { authManager, AuthError, checkPins, cliPath } from "./auth.js";
 import { hasPrivateKey, isPrivateKeyRef, managePrivateKey } from "./private-keys.js";
 import { readIdentity } from "./identity.js";
 import { localBaseUrl } from "./local-config.js";
-import { listLocalModels, localProbeFailure } from "./local-chat.js";
+import { localModelCatalog, localProbeFailure } from "./local-chat.js";
 import { removeAccount } from "./remove-account.js";
 import { BusyError, serialized } from "./locks.js";
 import { providers } from "./store.js";
@@ -177,8 +177,7 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
         case "/api/local/models": {
           const { baseUrl } = localModelsRequest.parse(data);
           try {
-            const models = await listLocalModels(baseUrl, hub.stopping.signal);
-            return reply(res, 200, { models });
+            return reply(res, 200, await localModelCatalog(baseUrl, hub.stopping.signal));
           } catch (error) {
             const status = localProbeFailure(error);
             const message = {
@@ -294,10 +293,10 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
       if (
         (route === "/api/accounts" || route === "/api/update") &&
         e instanceof z.ZodError &&
-        e.issues.some((issue) => ["baseUrl", "model"].includes(issue.path[0]))
+          e.issues.some((issue) => ["baseUrl", "model", "effort"].includes(issue.path[0]))
       )
         return reply(res, 400, {
-          error: "이 기기의 로컬 서버 주소(/v1)와 모델 ID를 확인하세요.",
+            error: "이 기기의 로컬 서버 주소(/v1), 모델 ID와 추론 강도를 확인하세요.",
         });
       if (e instanceof BusyError)
         return reply(res, 409, {

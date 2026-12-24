@@ -134,7 +134,7 @@ async function request(url = "/api/summary", data, identityId) {
         a.loginRevision < prior.loginRevision ||
         (a.loginRevision === prior.loginRevision && (a.checkedAt ?? 0) < (prior.checkedAt ?? 0))
       )
-        for (const field of ["loginRevision", "baseUrl", "model", "status", "checkedAt", "cooling"])
+        for (const field of ["loginRevision", "baseUrl", "model", "effort", "status", "checkedAt", "cooling"])
           a[field] = prior[field];
       continue;
     }
@@ -288,6 +288,7 @@ function accountInfo(a, grouped = false) {
   const reference = node("span", "호출 ID ", "callRef");
   reference.append(node("strong", callId(a)));
   meta.append(reference, node("span", mode));
+  if (a.mode === "local") meta.append(node("span", "추론 강도 " + (a.effort || "서버 기본값")));
   info.append(name, meta);
   return info;
 }
@@ -604,9 +605,38 @@ function localFields(host) {
   const url = host.querySelector('[name="baseUrl"]');
   const model = host.querySelector('[name="model"]');
   const fetchList = host.querySelector("button");
-  const list = host.querySelector("select");
+  const list = host.querySelector("select:not([name])");
+  const effort = host.querySelector('[name="effort"]');
+  const hint = host.querySelector(".effortHint");
   const message = host.querySelector("p");
   let generation = 0;
+  let details = [];
+  // Different servers can expose the same ID with different capabilities.
+  // Keep unsaved choices only for this form and this exact endpoint/model.
+  const effortByModel = new Map();
+  function effortKey() {
+    const base = url.value.trim().replace(/\/$/, "");
+    return JSON.stringify([URL.canParse(base) ? new URL(base).href : base, model.value.trim()]);
+  }
+  function syncEffort() {
+    const id = model.value.trim();
+    const value = effortByModel.get(effortKey()) || "";
+    const info = details.find((item) => item.id === id);
+    const levels = info?.efforts?.length
+      ? info.efforts
+      : ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    const fallback = info?.defaultEffort ? "서버 기본값 (" + info.defaultEffort + ")" : "서버 기본값";
+    const choices = [["", fallback], ...levels.map((level) => [level, level])];
+    const unlisted = value && !levels.includes(value);
+    if (unlisted) choices.push([value, value + " (확인 필요)"]);
+    options(effort, choices);
+    effort.value = value;
+    hint.textContent = unlisted
+      ? "선택한 강도가 목록에 없습니다. 서버가 지원하는 값인지 확인하세요."
+      : info?.efforts?.length
+        ? "서버 기본값을 선택하면 요청에 추론 강도를 지정하지 않습니다."
+        : "지원하는 강도를 알 수 없으면 서버 기본값을 사용하세요.";
+  }
   function resetList() {
     generation++;
     list.hidden = true;
@@ -616,7 +646,16 @@ function localFields(host) {
     message.textContent = "";
     message.classList.remove("error");
   }
-  url.oninput = resetList;
+  url.oninput = () => {
+    resetList();
+    details = [];
+    syncEffort();
+  };
+  model.oninput = syncEffort;
+  effort.onchange = () => {
+    effortByModel.set(effortKey(), effort.value);
+    syncEffort();
+  };
   list.onchange = () => {
     message.textContent = "모델 " + (list.options.length - 1) + "개를 찾았습니다.";
     model.hidden = !!list.value;
@@ -625,18 +664,24 @@ function localFields(host) {
       model.focus();
       model.select();
     }
+    syncEffort();
   };
-  fetchList.onclick = async () => {
+  async function loadModels(interactive) {
     if (!url.reportValidity()) return;
     resetList();
     const current = generation;
-    fetchList.disabled = true;
-    message.textContent = "서버에서 모델을 찾고 있습니다.";
+    if (interactive) {
+      fetchList.disabled = true;
+      message.textContent = "서버에서 모델을 찾고 있습니다.";
+    }
     try {
-      const { models } = await api("/api/local/models", {
+      const { models, modelDetails } = await api("/api/local/models", {
         baseUrl: url.value.trim(),
       });
       if (current !== generation) return;
+      details = modelDetails ?? [];
+      syncEffort();
+      if (!interactive) return;
       if (!models.length) {
         message.textContent = "모델 목록이 비어 있습니다. 대화하려면 서버에 해당 모델을 먼저 불러오세요.";
         return;
@@ -649,7 +694,7 @@ function localFields(host) {
       if (!list.value)
         message.textContent = "입력한 ID가 목록에 없습니다. 대화하려면 서버에 표시되는 모델을 선택하세요.";
     } catch (error) {
-      if (current !== generation) return;
+      if (current !== generation || !interactive) return;
       message.classList.add("error");
       message.textContent =
         (error.status === 400 && error.message) ||
@@ -657,12 +702,19 @@ function localFields(host) {
     } finally {
       if (current === generation) fetchList.disabled = false;
     }
-  };
-  return (account) => {
+  }
+  fetchList.onclick = () => loadModels(true);
+  return (account, opening = false) => {
     resetList();
-    host.hidden = url.disabled = model.disabled = !account;
+    if (opening || account?.baseUrl !== url.value.trim().replace(/\/$/, "")) details = [];
+    host.hidden = url.disabled = model.disabled = effort.disabled = !account;
     url.value = account?.baseUrl || "";
     model.value = account?.model || "";
+    effortByModel.clear();
+    if (account?.effort) effortByModel.set(effortKey(), account.effort);
+    syncEffort();
+    // Refresh model capabilities without changing the saved ID or the probe status.
+    if (opening && account) loadModels(false);
   };
 }
 const setNewLocal = localFields($("newLocal"));
@@ -685,7 +737,7 @@ function openManager(id) {
   $("managerTitle").textContent = local ? "로컬 모델 관리" : "계정 관리";
   $("signIn").hidden = local;
   $("localForm").hidden = !local;
-  setEditLocal(local ? a : null);
+  setEditLocal(local ? a : null, true);
   if (local) {
     $("aliasHint").textContent = "표시 이름을 비우면 모델 ID로 구분합니다.";
     $("localMessage").textContent = "";
@@ -776,6 +828,7 @@ $("localForm").onsubmit = async (event) => {
   if (byId(id)?.mode !== "local" || $("saveLocal").disabled || $("removeAccount").disabled) return;
   const version = dialogVersion;
   const patch = Object.fromEntries(new FormData(event.target));
+  if (!patch.effort) patch.effort = null;
   $("saveLocal").disabled = $("removeAccount").disabled = true;
   $("localMessage").textContent = "";
   try {
@@ -1487,7 +1540,10 @@ $("create").onsubmit = async (e) => {
   e.preventDefault();
   if ($("register").disabled) return;
   const data = Object.fromEntries(new FormData(e.target));
-  if (data.provider === "local") data.mode = "local";
+  if (data.provider === "local") {
+    data.mode = "local";
+    if (!data.effort) delete data.effort;
+  }
   data.priority = Number(data.priority);
   const direct = data.mode === "key" && $("keyStorage").value === "private";
   $("formError").textContent = "";

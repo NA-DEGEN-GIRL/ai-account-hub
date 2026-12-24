@@ -1,5 +1,5 @@
 import { BusyError, leaseAlive, ownerAlive } from "./locks.js";
-import { localBaseUrl, localModel } from "./local-config.js";
+import { localBaseUrl, localEffort, localModel } from "./local-config.js";
 import { createJournal } from "./jobs.js";
 import { ensureHome } from "./private.js";
 import { isPrivateKeyRef } from "./private-keys.js";
@@ -38,6 +38,7 @@ export const accountInput = z
     mode: z.enum(["profile", "system", "key", "local"]).default("profile"),
     baseUrl: localBaseUrl.optional(),
     model: localModel.optional(),
+    effort: localEffort.nullish(),
     priority: z.number().int().min(0).max(9999).default(100),
     enabled: z.boolean().default(true),
     keyRef: z
@@ -48,6 +49,8 @@ export const accountInput = z
   .strict()
   .superRefine((a, ctx) => {
     const local = a.provider === "local";
+    if (!local && a.effort !== undefined)
+      ctx.addIssue({ code: "custom", path: ["effort"], message: "Use model defaults for CLI accounts" });
     if (local !== (a.mode === "local") || local !== !!a.baseUrl || local !== !!a.model)
       ctx.addIssue({
         code: "custom",
@@ -67,6 +70,7 @@ export const accountPatch = z.strictObject({
   priority: z.number().int().min(0).max(9999).optional(),
   baseUrl: localBaseUrl.optional(),
   model: localModel.optional(),
+  effort: localEffort.nullish(),
 });
 export const routeInput = z
   .object({
@@ -137,10 +141,11 @@ function defaultGroup(compatible) {
 }
 
 const selectAccounts =
-  "SELECT a.*, l.baseUrl, l.model FROM account a LEFT JOIN local_endpoint l ON l.accountId=a.id";
-function readAccount({ baseUrl, model, ...row }) {
+  "SELECT a.*, l.baseUrl, l.model, e.effort FROM account a LEFT JOIN local_endpoint l ON l.accountId=a.id " +
+  "LEFT JOIN local_effort e ON e.accountId=l.accountId";
+function readAccount({ baseUrl, model, effort, ...row }) {
   const account = { ...row, enabled: !!row.enabled };
-  return row.mode === "local" ? { ...account, baseUrl, model } : account;
+  return row.mode === "local" ? { ...account, baseUrl, model, effort } : account;
 }
 
 export class Hub {
@@ -190,6 +195,7 @@ export class Hub {
           .run(a.id, a.provider, a.mode, a.priority, +a.enabled, a.keyRef ?? null);
         if (a.mode === "local")
           this.db.prepare("INSERT INTO local_endpoint VALUES(?,?,?)").run(a.id, a.baseUrl, a.model);
+        if (a.effort) this.db.prepare("INSERT INTO local_effort VALUES(?,?)").run(a.id, a.effort);
         if (a.alias) this.#saveAlias(a.id, a.alias);
         // A transfer initializes a brand-new directory exclusively, before the
         // row becomes visible to another connection. Never reuse an orphan.
@@ -220,11 +226,14 @@ export class Hub {
     const p = accountPatch.parse(patch);
     return this.transaction(() => {
       const a = this.get(id);
-      if (p.baseUrl !== undefined || p.model !== undefined) {
+      if (p.baseUrl !== undefined || p.model !== undefined || p.effort !== undefined) {
         if (a.mode !== "local") throw Error("Incompatible account for local model");
         const baseUrl = p.baseUrl ?? a.baseUrl;
         const model = p.model ?? a.model;
-        if (baseUrl !== a.baseUrl || model !== a.model) {
+        const changedEndpoint = baseUrl !== a.baseUrl || model !== a.model;
+        // A different server or model may not support the previous selection.
+        const effort = p.effort === undefined ? (changedEndpoint ? null : a.effort) : p.effort;
+        if (changedEndpoint || effort !== a.effort) {
           // A probe or chat must stay on the endpoint it started with. The write
           // transaction also keeps new leases out until both changes commit.
           const leases = this.db
@@ -234,7 +243,11 @@ export class Hub {
           this.db
             .prepare("UPDATE local_endpoint SET baseUrl=?,model=? WHERE accountId=?")
             .run(baseUrl, model, id);
-          this.clearLoginState(id);
+          if (effort !== a.effort) {
+            if (effort === null) this.db.prepare("DELETE FROM local_effort WHERE accountId=?").run(id);
+            else this.db.prepare("INSERT OR REPLACE INTO local_effort VALUES(?,?)").run(id, effort);
+          }
+          if (changedEndpoint) this.clearLoginState(id);
           this.markLoginChange(id);
         }
       }
@@ -467,6 +480,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS system_login ON account(provider) WHERE mode='
 CREATE TABLE IF NOT EXISTS local_endpoint(
   accountId TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
   baseUrl TEXT NOT NULL, model TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS local_effort(
+  accountId TEXT PRIMARY KEY REFERENCES local_endpoint(accountId) ON DELETE CASCADE, effort TEXT NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS account_registration(
   accountId TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE, registration TEXT NOT NULL

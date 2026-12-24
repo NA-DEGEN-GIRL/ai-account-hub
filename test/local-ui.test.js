@@ -9,6 +9,7 @@ import { listen } from "../src/hub/web.js";
 
 const executablePath = process.env.AI_HUB_TEST_CHROME;
 const browserTest = (name, fn) => test(name, { skip: !executablePath }, fn);
+const modelList = 'select[aria-label="서버 모델 목록"]';
 async function dashboard(t) {
   const { chromium } = await import("playwright-core");
   const dir = mkdtempSync(path.join(tmpdir(), "hub-local-ui-"));
@@ -42,7 +43,18 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   const mock = createServer((req, res) => {
     requests.push(req.method + " " + req.url);
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ data: [{ id: "test-a" }, { id: "test-b" }] }));
+    res.end(
+      JSON.stringify({
+        data: [
+          {
+            id: "test-a",
+            reasoning_efforts: ["low", "high", "xhigh", "max"],
+            default_reasoning_effort: "max",
+          },
+          { id: "test-b" },
+        ],
+      }),
+    );
   });
   await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => mock.close(resolve)));
@@ -56,8 +68,22 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   await page.fill("#create [name=id]", "desk");
   await page.fill("#newLocal [name=baseUrl]", baseUrl + "/");
   await page.click("#newLocal button");
-  await page.selectOption("#newLocal select", "test-b");
-  await page.click("#register");
+  await page.locator("#newLocal " + modelList).waitFor();
+  assert.deepEqual(await page.locator("#newLocal [name=effort] option").allTextContents(), [
+    "서버 기본값 (max)",
+    "low",
+    "high",
+    "xhigh",
+    "max",
+  ]);
+  await page.selectOption("#newLocal [name=effort]", "high");
+  await page.selectOption("#newLocal " + modelList, "test-b");
+  assert.equal(await page.inputValue("#newLocal [name=effort]"), "");
+  await page.selectOption("#newLocal " + modelList, "test-a");
+  assert.equal(await page.inputValue("#newLocal [name=effort]"), "high");
+  await page.selectOption("#newLocal " + modelList, "test-b");
+  const [created] = await Promise.all([page.waitForRequest("**/api/accounts"), page.click("#register")]);
+  assert.ok(!("effort" in created.postDataJSON()));
   await page.locator("#accounts-local").getByText("test-b", { exact: true }).waitFor();
   assert.equal(hub.get("desk").baseUrl, baseUrl);
   assert.equal(hub.get("desk").model, "test-b");
@@ -65,14 +91,14 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   assert.equal(await page.locator("#serviceList [data-provider=local]").count(), 0);
   await page.click("#probe-desk");
   await page.locator("#accounts-local .ready").waitFor();
-  await page.click("#manage-desk");
+  await Promise.all([page.waitForResponse("**/api/local/models"), page.click("#manage-desk")]);
   assert.ok(await page.isHidden("#login"));
   assert.ok(await page.isHidden("#privateKeyForm"));
   assert.equal(await page.inputValue("#editLocal [name=model]"), "test-b");
   const changedUrl = baseUrl.replace("127.0.0.1", "localhost");
   await page.fill("#editLocal [name=baseUrl]", changedUrl);
   await page.click("#editLocal button");
-  await page.selectOption("#editLocal select", "test-a");
+  await page.selectOption("#editLocal " + modelList, "test-a");
   assert.ok(
     await page.evaluate(() =>
       ["dialog", "manager"].every((id) => {
@@ -96,7 +122,7 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   await page.click("#register");
   await page.click("#probe-backup");
   await page.locator("#accounts-local .model-missing").waitFor();
-  assert.deepEqual(requests, Array(4).fill("GET /v1/models"));
+  assert.deepEqual(requests, Array(5).fill("GET /v1/models"));
   await page.click("[data-provider=local] .configure");
   assert.equal(await page.inputValue("#service"), "local");
   assert.deepEqual(await page.locator("#purpose option").allTextContents(), ["대화"]);
@@ -121,6 +147,66 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   assert.deepEqual(hub.routes()[0].order, ["desk"]);
 });
 
+browserTest(
+  "local effort follows model capabilities, persists per account, and resets to server default",
+  async (t) => {
+    const { page, hub } = await dashboard(t);
+    const add = "#newLocal [name=effort]";
+    const edit = "#editLocal [name=effort]";
+    const options = (selector) => page.locator(selector + " option").allTextContents();
+    const models = ["fast", "deep"];
+    let modelDetails = [
+      { id: "fast", efforts: ["low", "high"], defaultEffort: "low" },
+      { id: "deep", efforts: ["low", "high", "xhigh", "max"], defaultEffort: "max" },
+    ];
+    await page.route("**/api/local/models", (route) => route.fulfill({ json: { models, modelDetails } }));
+    await page.fill("#create [name=id]", "desk");
+    await page.fill("#newLocal [name=baseUrl]", "http://localhost:8000/v1");
+    await page.click("#newLocal button");
+    await page.locator("#newLocal " + modelList).waitFor();
+    assert.deepEqual(await options(add), ["서버 기본값 (low)", "low", "high"]);
+    await page.selectOption("#newLocal " + modelList, "deep");
+    assert.deepEqual(await options(add), ["서버 기본값 (max)", "low", "high", "xhigh", "max"]);
+    await page.selectOption(add, "xhigh");
+    await page.click("#register");
+    await page.locator("#accounts-local").getByText("추론 강도 xhigh").waitFor();
+    assert.equal(hub.get("desk").effort, "xhigh");
+
+    // A server can change its list while a model is registered. Keep the saved
+    // value visible and editable without changing the model or running a probe.
+    modelDetails = [{ id: "deep", efforts: ["low", "max"], defaultEffort: "max" }];
+    await page.click("#manage-desk");
+    await page
+      .locator(edit + " option")
+      .filter({ hasText: "xhigh (확인 필요)" })
+      .waitFor({ state: "attached" });
+    assert.equal(await page.inputValue(edit), "xhigh");
+    assert.equal(await page.inputValue("#editLocal [name=model]"), "deep");
+    assert.equal(hub.get("desk").status, "unchecked");
+    await page.fill("#editLocal [name=model]", "fast");
+    assert.equal(await page.inputValue(edit), "");
+    await page.fill("#editLocal [name=model]", "deep");
+    assert.equal(await page.inputValue(edit), "xhigh");
+    await page.selectOption(edit, "low");
+    await page.click("#saveLocal");
+    await page.locator("#managedAccount").getByText("추론 강도 low").waitFor();
+    assert.equal(hub.get("desk").effort, "low");
+    assert.deepEqual(await options(edit), ["서버 기본값 (max)", "low", "max"]);
+    await page.selectOption(edit, "");
+    const [saved] = await Promise.all([page.waitForRequest("**/api/update"), page.click("#saveLocal")]);
+    assert.equal(saved.postDataJSON().patch.effort, null);
+    await page.locator("#managedAccount").getByText("추론 강도 서버 기본값").waitFor();
+    assert.equal(hub.get("desk").effort ?? null, null);
+    await page.click("#closeManager");
+    await page.click("#manage-desk");
+    await page
+      .locator(edit + " option")
+      .filter({ hasText: "서버 기본값 (max)" })
+      .waitFor({ state: "attached" });
+    assert.equal(await page.inputValue(edit), "");
+  },
+);
+
 browserTest("late model lists cannot replace manual edits or leak into non-local forms", async (t) => {
   const { page } = await dashboard(t);
   const url = "#newLocal [name=baseUrl]";
@@ -133,19 +219,42 @@ browserTest("late model lists cannot replace manual edits or leak into non-local
   assert.deepEqual(route.request().postDataJSON(), { baseUrl: "http://localhost:8000/v1" });
   await page.fill(url, "http://localhost:8001/v1");
   await page.fill(model, "manual");
-  await route.fulfill({ json: { models: ["stale"] } });
+  await route.fulfill({
+    json: {
+      models: ["stale"],
+      modelDetails: [{ id: "manual", efforts: ["max"], defaultEffort: "max" }],
+    },
+  });
   await page.unroute("**/api/local/models");
   await page.route("**/api/local/models", (r) => r.fulfill({ status: 503, json: { error: "offline" } }));
   await page.click("#newLocal button");
   await page.locator("#newLocal .error").waitFor();
-  assert.ok(await page.isHidden("#newLocal select"));
+  assert.ok(await page.isHidden("#newLocal " + modelList));
   assert.equal(await page.inputValue(model), "manual");
+  assert.deepEqual(await page.locator("#newLocal [name=effort] option").allTextContents(), [
+    "서버 기본값",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ]);
+  await page.selectOption("#newLocal [name=effort]", "medium");
+  await page.fill(url, "http://LOCALHOST:8001/v1/");
+  assert.equal(await page.inputValue("#newLocal [name=effort]"), "medium");
+  await page.fill(url, "http://localhost:8002/v1");
+  assert.equal(await page.inputValue(model), "manual");
+  assert.equal(await page.inputValue("#newLocal [name=effort]"), "");
+  await page.fill(url, "http://localhost:8001/v1");
+  assert.equal(await page.inputValue("#newLocal [name=effort]"), "medium");
   await page.selectOption("#provider", "codex");
   assert.equal(await page.inputValue("#mode"), "profile");
   assert.ok(await page.isEnabled("#mode"));
   assert.ok(await page.isHidden("#newLocal"));
   const data = await page.evaluate(() => Object.fromEntries(new FormData(document.getElementById("create"))));
-  assert.ok(!("baseUrl" in data || "model" in data));
+  assert.ok(!("baseUrl" in data || "model" in data || "effort" in data));
 });
 
 browserTest("late summaries keep the latest local endpoint and its most recent probe", async (t) => {
@@ -180,6 +289,7 @@ browserTest("late summaries keep the latest local endpoint and its most recent p
   await page.click("#manage-desk");
   await page.fill("#editLocal [name=baseUrl]", newUrl);
   await page.fill("#editLocal [name=model]", "second");
+  await page.selectOption("#editLocal [name=effort]", "high");
   const [edited] = await Promise.all([page.waitForResponse("**/api/update"), page.click("#saveLocal")]);
   assert.equal((await edited.json()).accounts[0].loginRevision, beforeEdit.account.loginRevision + 1);
   await page.locator("#managedAccount .unchecked").waitFor();
@@ -187,6 +297,7 @@ browserTest("late summaries keep the latest local endpoint and its most recent p
   await beforeEdit.release();
   assert.equal(await row.locator(".accountName").textContent(), "second");
   assert.ok((await row.textContent()).includes(newUrl));
+  assert.ok((await row.textContent()).includes("추론 강도 high"));
   assert.ok(await row.locator(".unchecked").isVisible());
 
   const beforeProbe = await holdSummary();

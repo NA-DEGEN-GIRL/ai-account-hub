@@ -1111,7 +1111,8 @@ async function localHeadlessAsk(options) {
   const { inputPath, markdown } = await readInput(options, provider, hub.state);
   const metadata = {
     provider, nonce, mode: "headless", inputPath, inputMode: "http",
-    promptBytes: Buffer.byteLength(markdown), model: account.model, requestedModel: options.model ?? null
+    promptBytes: Buffer.byteLength(markdown), model: account.model, requestedModel: options.model ?? null,
+    requestedEffort: options.effort ?? account.effort ?? undefined
   };
   return trackRequest(requestDirFor(provider, hub.state), metadata, async () => {
     const started = Date.now();
@@ -1121,7 +1122,7 @@ async function localHeadlessAsk(options) {
         // Check the selected endpoint again immediately before the POST.
         const live = currentLocalAccount(hub, account);
         if (!live.enabled) throw new LlmRouterError("Local account was disabled before submission");
-        return askLocal(live, { prompt: markdown, model: options.model, timeoutMs }, options.signal);
+        return askLocal(live, { prompt: markdown, model: options.model, effort: options.effort, timeoutMs }, options.signal);
       });
       const response = await writeResponseFile({ provider, stateDir: hub.state, nonce, answer: result.answer });
       return publicResult({

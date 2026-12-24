@@ -17,7 +17,7 @@ import { routeVideo } from "./videos.js";
 import { LlmRouterError, normalizeTimeout, throwIfAborted } from "../runtime.js";
 import { acquire, pin, pinned, serialized, unpin, withCliUse } from "./locks.js";
 import { scopedInput } from "./paths.js";
-import { normalizeLocalModel } from "./local-config.js";
+import { localEffort, normalizeLocalModel } from "./local-config.js";
 
 const direct = new Set([
   "llm_list_providers",
@@ -223,7 +223,8 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   if (direct.has(name)) return withHub(hub, call);
   const [provider, purpose] = destination(name, args);
   if (provider === "local") {
-    for (const key of ["effort", "cwd", "inputMode"]) {
+    if (args.effort !== undefined) args.effort = localEffort.parse(args.effort);
+    for (const key of ["cwd", "inputMode"]) {
       if (args[key] !== undefined) throw Error(key + " is not supported for local text chat");
     }
     if (args.model !== undefined) args.model = normalizeLocalModel(args.model);

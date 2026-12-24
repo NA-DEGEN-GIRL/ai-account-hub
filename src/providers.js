@@ -1,4 +1,5 @@
 import { current } from "./hub/context.js";
+import { localEffort } from "./hub/local-config.js";
 import path from "node:path";
 
 import { IS_WINDOWS, LlmRouterError, defaultStateDir, normalizeTimeout } from "./runtime.js";
@@ -268,7 +269,8 @@ export function normalizeHeadlessProvider(provider) {
 export function currentLocalAccount(hub, selected) {
   const live = hub.get(selected.id);
   if (live.provider !== "local" || live.mode !== "local" ||
-      live.baseUrl !== selected.baseUrl || live.model !== selected.model) {
+      live.baseUrl !== selected.baseUrl || live.model !== selected.model ||
+      (live.effort ?? null) !== (selected.effort ?? null)) {
     throw new LlmRouterError("Local account changed during preflight. Retry with the updated configuration.");
   }
   return live;
@@ -293,7 +295,9 @@ export function listProviders(defaultsFor, hub) {
       defaultModel: models.length === 1 ? models[0] : null,
       headlessAvailable: accounts.length > 0,
       tmuxAvailable: false,
-      effortLevels: [],
+      effortLevels: localEffort.options,
+      defaultEffort: accounts.length === 1 ? accounts[0].effort : null,
+      effortLevelsVaryByModel: true,
       purposes: ["chat"]
     });
   }

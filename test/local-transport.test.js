@@ -2,7 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
-import { askLocal, completeLocal, listLocalModels, probeLocal } from "../src/hub/local-chat.js";
+import {
+  askLocal,
+  completeLocal,
+  listLocalModels,
+  localModelCatalog,
+  probeLocal,
+} from "../src/hub/local-chat.js";
 
 async function endpoint(t, route, host = "127.0.0.1") {
   const server = http.createServer(async (req, res) => {
@@ -46,6 +52,46 @@ test("local model discovery filters untrusted IDs, preserves order and ignores e
   assert.deepEqual(await listLocalModels(a.baseUrl), ["beta", a.model]);
   assert.equal(await probeLocal(a), "ready");
   assert.equal(await probeLocal({ ...a, model: "other" }), "model-missing");
+});
+
+test("known local efforts only, account defaults for tool loops, applied effort kept distinct", async (t) => {
+  const posts = [];
+  const a = await endpoint(t, (url, res, body) => {
+    if (url === "/v1/models")
+      return res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: "a",
+              reasoning_efforts: ["low", "low", { value: "high" }, "xhigh", "max", "secret"],
+              default_reasoning_effort: "max",
+            },
+            { id: "b", reasoning_efforts: "wrong", default_reasoning_effort: "secret" },
+          ],
+        }),
+      );
+    posts.push(body);
+    res.setHeader("x-local-llm-reasoning-effort", posts.length === 1 ? "high" : "secret");
+    res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }));
+  });
+  assert.deepEqual((await localModelCatalog(a.baseUrl)).modelDetails, [
+    { id: "a", efforts: ["low", "high", "xhigh", "max"], defaultEffort: "max" },
+    { id: "b", efforts: [], defaultEffort: null },
+  ]);
+  const reply = await completeLocal(
+    { ...a, effort: "xhigh" },
+    {
+      messages: [{ role: "user", content: "hi" }],
+      tools: [{ type: "function" }],
+    },
+  );
+  assert.equal(reply.requestedEffort, "xhigh");
+  assert.equal(reply.appliedEffort, "high");
+  assert.equal(posts[0].reasoning_effort, "xhigh");
+  assert.equal(posts[0].tool_choice, "auto");
+  assert.equal(Object.hasOwn(await askLocal(a, { prompt: "again" }), "appliedEffort"), false);
+  await assert.rejects(askLocal(a, { prompt: "never", effort: "unrecognized" }));
+  assert.equal(posts.length, 2);
 });
 
 test("localhost can reach IPv6-only loopback without resubmitting a prompt", async (t) => {

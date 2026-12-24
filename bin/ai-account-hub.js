@@ -12,7 +12,7 @@ import { listen, serviceToken } from "../src/hub/web.js";
 import { terminateChildren } from "../src/process.js";
 
 const usage =
-  "ai-account-hub [--home DIR] init [--adopt] | accounts | add PROVIDER ID [--system | --key-ref HUB_KEY_NAME] [--priority N] | add local ID --base-url URL --model MODEL_ID [--priority N] | login ID [--device] | relogin ID [--device] | logout ID | probe [ID] | limits ID | enable-video ID | enable ID | disable ID | priority ID N | route PROVIDER PURPOSE [ID ...] | status | web [--port 4765] | token [admin|mcp] | call TOOL < input.json | mcp | serve";
+  "ai-account-hub [--home DIR] init [--adopt] | accounts | add PROVIDER ID [--system | --key-ref HUB_KEY_NAME] [--priority N] | add local ID --base-url URL --model MODEL_ID [--effort LEVEL] [--priority N] | login ID [--device] | relogin ID [--device] | logout ID | probe [ID] | limits ID | enable-video ID | enable ID | disable ID | priority ID N | route PROVIDER PURPOSE [ID ...] | status | web [--port 4765] | token [admin|mcp] | call TOOL < input.json | mcp | serve";
 const print = (data) => console.log(JSON.stringify(data, null, 2));
 async function start() {
   const {
@@ -27,6 +27,7 @@ async function start() {
       "key-ref": { type: "string" },
       "base-url": { type: "string" },
       model: { type: "string" },
+      effort: { type: "string" },
       priority: { type: "string" },
       device: { type: "boolean" },
       port: { type: "string" },
@@ -52,15 +53,15 @@ async function start() {
         if (first === "local") {
           if (v.system || v["key-ref"] !== undefined || !v["base-url"] || !v.model)
             throw Error("Use add local ID --base-url URL --model MODEL_ID without login or key options");
-        } else if (v["base-url"] !== undefined || v.model !== undefined) {
-          throw Error("--base-url and --model are only supported for local accounts");
+        } else if (v["base-url"] !== undefined || v.model !== undefined || v.effort !== undefined) {
+          throw Error("--base-url, --model and --effort are only supported for local accounts");
         }
         print({
           ...h.add({
             provider: first,
             id: second,
             mode: first === "local" ? "local" : v.system ? "system" : v["key-ref"] ? "key" : "profile",
-            ...(first === "local" ? { baseUrl: v["base-url"], model: v.model } : {}),
+            ...(first === "local" ? { baseUrl: v["base-url"], model: v.model, effort: v.effort } : {}),
             keyRef: v["key-ref"],
             priority: Number(v.priority ?? 100),
           }),

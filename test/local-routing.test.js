@@ -35,7 +35,7 @@ async function fixture(t) {
   async function add(
     id,
     model,
-    { models = [model], enabled = true, status = 200, hang = false, onProbe } = {},
+    { models = [model], enabled = true, status = 200, hang = false, onProbe, appliedEffort } = {},
   ) {
     const posts = [];
     let probes = 0;
@@ -55,6 +55,7 @@ async function fixture(t) {
       posts.push(JSON.parse(data));
       posted.resolve();
       if (hang) return;
+      if (appliedEffort) res.setHeader("x-local-llm-reasoning-effort", appliedEffort);
       res.writeHead(status).end(
         JSON.stringify({
           choices: [{ message: { role: "assistant", content: "Local answer" } }],
@@ -102,7 +103,8 @@ test("local is a managed, headless-only provider and exposes Model IDs without s
   assert.equal(local.defaultModel, "model-id");
   assert.equal(local.tmuxAvailable, false);
   assert.equal(local.executable, undefined);
-  assert.deepEqual(local.effortLevels, []);
+  assert.ok(local.effortLevels.includes("max"));
+  assert.equal(local.effortLevelsVaryByModel, true);
   const accounts = await call("hub_accounts");
   assert.equal(accounts.accounts.find((a) => a.id === "daily").model, "model-id");
   assert.ok(!JSON.stringify([accounts, catalog]).includes(active.baseUrl));
@@ -168,6 +170,31 @@ test("local requests are isolated, track history by call ID and preserve Markdow
   }
 });
 
+test("local effort follows the selected account, a one-off override and reset to server default", async (t) => {
+  const { hub, add, ask, call } = await fixture(t);
+  const first = await add("first", "one", { models: ["other"] });
+  const second = await add("second", "two", { appliedEffort: "high" });
+  hub.update("first", { effort: "low" });
+  hub.update("second", { effort: "max" });
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["first", "second"] });
+  const rows = (await call("hub_accounts")).accounts;
+  assert.deepEqual(rows.map((a) => a.defaultEffort).sort(), ["low", "max"]);
+  const firstReply = await ask({ markdown: "default" });
+  assert.equal(firstReply.requestedEffort, "max");
+  assert.equal(firstReply.appliedEffort, "high");
+  const history = (await call("llm_requests", { provider: "local" })).requests;
+  assert.equal(history[0].requestedEffort, "max");
+  assert.equal(history[0].appliedEffort, "high");
+  assert.equal((await ask({ markdown: "override", effort: "none" })).requestedEffort, "none");
+  assert.equal(hub.get("second").effort, "max");
+  hub.update("second", { effort: null });
+  const reply = await ask({ markdown: "server" });
+  assert.equal(Object.hasOwn(reply, "requestedEffort"), false);
+  assert.deepEqual(second.posts.map((p) => p.reasoning_effort), ["max", "none", undefined]);
+  assert.equal(Object.hasOwn(second.posts[2], "reasoning_effort"), false);
+  assert.equal(first.posts.length, 0);
+});
+
 test("local explicit models, pins and unsupported options fail closed before contacting other accounts", async (t) => {
   const { hub, add, ask } = await fixture(t);
   const first = await add("first", "alpha");
@@ -178,7 +205,7 @@ test("local explicit models, pins and unsupported options fail closed before con
     { model: "" },
     { model: "alpha", account: "second" },
     { account: "cloud" },
-    { effort: "high" },
+    { effort: "unknown" },
     { inputMode: "auto" },
     { cwd: hub.exchange },
     { baseUrl: first.baseUrl },
