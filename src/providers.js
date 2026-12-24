@@ -256,8 +256,26 @@ export const PROVIDER_ALIASES = {
 
 export const INPUT_MODES = ["paste", "file"];
 
-export function listProviders(defaultsFor) {
-  return Object.values(PROVIDERS).map((provider) => {
+// Local HTTP chat belongs only to managed headless calls, never to the CLI
+// registry or tmux. A plain llm-router-mcp process has no account store.
+export function normalizeHeadlessProvider(provider) {
+  if (provider === "local" && current()?.hub) return provider;
+  return normalizeProvider(provider);
+}
+
+// Never switch a pending request to an endpoint that was not selected and
+// checked. The caller may still ask to probe a disabled account in Manager.
+export function currentLocalAccount(hub, selected) {
+  const live = hub.get(selected.id);
+  if (live.provider !== "local" || live.mode !== "local" ||
+      live.baseUrl !== selected.baseUrl || live.model !== selected.model) {
+    throw new LlmRouterError("Local account changed during preflight. Retry with the updated configuration.");
+  }
+  return live;
+}
+
+export function listProviders(defaultsFor, hub) {
+  const result = Object.values(PROVIDERS).map((provider) => {
     try {
       return describeProvider(provider, defaultsFor?.(provider.id));
     } catch (error) {
@@ -265,6 +283,21 @@ export function listProviders(defaultsFor) {
       return { id: provider.id, displayName: provider.displayName, error: error.message };
     }
   });
+  if (hub) {
+    const accounts = hub.list().filter((a) => a.provider === "local" && a.mode === "local" && a.enabled);
+    const models = [...new Set(accounts.map((a) => a.model))];
+    result.push({
+      id: "local",
+      displayName: "Local model",
+      models,
+      defaultModel: models.length === 1 ? models[0] : null,
+      headlessAvailable: accounts.length > 0,
+      tmuxAvailable: false,
+      effortLevels: [],
+      purposes: ["chat"]
+    });
+  }
+  return result;
 }
 
 function describeProvider(provider, defaults) {

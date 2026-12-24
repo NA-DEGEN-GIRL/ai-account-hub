@@ -20,6 +20,8 @@ export const keyNames = {
 };
 
 export function environment(hub, a, source = process.env, { localOnly = false } = {}) {
+  // A loopback HTTP account never launches a CLI or borrows a login profile.
+  if (a.mode === "local") return {};
   const isolated = a.mode !== "system";
   const home = isolated ? privateDir(path.join(hub.profiles, a.id)) : homedir();
   const env = Object.fromEntries(Object.entries(source).filter(([k, v]) => safe.test(k) && v !== undefined));

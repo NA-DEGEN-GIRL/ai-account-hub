@@ -321,6 +321,10 @@ dialog,
   background: #e6ebed;
   color: #1d292f;
 }
+[data-provider="local"] svg {
+  background: #dcf2f6;
+  color: #126a79;
+}
 .row {
   padding: 16px 20px;
   gap: 16px;
@@ -464,6 +468,7 @@ dialog,
 .login-required,
 .cli-missing,
 .key-missing,
+.model-missing,
 .probe-error,
 #formError {
   color: #a74031;
@@ -581,6 +586,7 @@ code {
   user-select: all;
 }
 #formError:empty,
+.localFields p:empty,
 #manager p:empty {
   display: none;
 }
@@ -640,6 +646,8 @@ code {
 #alias,
 #callId,
 #replacementKey,
+.localFields input,
+.localFields select,
 #create input,
 #create select {
   min-width: 0;
@@ -656,6 +664,8 @@ code {
 }
 #aliasForm input,
 #replacementKey,
+.localFields input,
+.localFields select,
 #create input,
 #create select {
   padding: 9px 12px;
@@ -693,13 +703,43 @@ code {
   color: #a74031;
   margin-left: auto;
 }
-#keyOptions {
+#keyOptions,
+.localFields {
   display: grid;
   gap: 14px;
   background: #f4f8f5;
   border-radius: 12px;
   padding: 14px;
   grid-template-columns: minmax(0, 1fr);
+}
+.localFields {
+  gap: 8px;
+}
+.localFields label {
+  min-width: 0;
+}
+.localFields .small {
+  padding: 5px 10px;
+  color: var(--leaf);
+  border-color: #ccdcd3;
+}
+#localForm {
+  margin-top: 20px;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#localForm:not([hidden]) + #aliasForm {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+.localFields .error,
+#localMessage.error {
+  padding: 8px;
+  border-radius: 8px;
+}
+#saveLocal {
+  margin-left: auto;
+  font-size: 14px;
 }
 #newKey,
 #replacementKey {

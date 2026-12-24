@@ -73,7 +73,7 @@
             <p id="orderNotice" class="tip" role="status"></p>
             <p id="billing"></p>
             <div class="split routeFooter">
-              <p class="tip">제외해도 계정과 로그인은 유지됩니다.</p>
+              <p class="tip">호출 순서에서 제외해도 계정 설정은 유지됩니다.</p>
               <button id="save">순서 저장</button>
             </div>
           </div>
@@ -94,6 +94,35 @@
         </footer>
       </div>
     </main>
+    <template id="localFields">
+      <label>
+        서버 주소 (Base URL)
+        <input
+          type="url"
+          name="baseUrl"
+          maxlength="128"
+          placeholder="http://localhost:8000/v1"
+          required
+          autocomplete="off"
+          spellcheck="false"
+        />
+      </label>
+      <div class="split">
+        <span>모델 ID</span>
+        <button type="button" class="small">모델 목록 조회</button>
+      </div>
+      <select aria-label="서버 모델 목록" hidden></select>
+      <input
+        aria-label="모델 ID"
+        name="model"
+        maxlength="256"
+        placeholder="직접 입력 또는 목록에서 선택"
+        required
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <p class="tip" role="status"></p>
+    </template>
     <dialog id="dialog">
       <form id="create" autocomplete="off">
         <div class="split">
@@ -107,9 +136,11 @@
               <option value="profile">새 로그인 전용 프로필</option>
               <option value="system">이 사용자의 기본 CLI</option>
               <option value="key">API 키</option>
+              <option value="local" hidden>OpenAI 호환 서버</option>
             </select></label
           >
         </div>
+        <div id="newLocal" class="localFields" hidden></div>
         <div class="newAccountPair names">
           <label
             >표시 이름 (선택)
@@ -196,6 +227,13 @@
         <button type="button" id="closeManager" class="ghost" aria-label="닫기" autofocus>✕</button>
       </div>
       <div id="managedAccount"></div>
+      <form id="localForm" hidden autocomplete="off">
+        <div id="editLocal" class="localFields"></div>
+        <div class="split">
+          <p class="tip" id="localMessage" role="status"></p>
+          <button id="saveLocal">연결 저장</button>
+        </div>
+      </form>
       <form id="aliasForm">
         <label for="alias">표시 이름 <span>선택</span></label>
         <input
@@ -225,7 +263,7 @@
           <button id="saveAlias">이름 저장</button>
         </div>
       </form>
-      <section class="signIn">
+      <section class="signIn" id="signIn">
         <h3 id="signInTitle">로그인 관리</h3>
         <p class="tip" id="scope"></p>
         <button

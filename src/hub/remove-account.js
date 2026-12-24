@@ -31,7 +31,7 @@ function directory(target) {
 // Quarantine on the same filesystem before releasing the ID. A failed SQL
 // transaction restores the original directory and never touches a replacement.
 function stageProfile(hub, account) {
-  if (account.mode === "system") return null;
+  if (account.mode === "system" || account.mode === "local") return null;
   const root = path.join(hub.home, "profiles");
   const original = path.join(root, account.id);
   const parent = directory(root);

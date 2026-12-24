@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { Hub, providers } from "../src/hub/store.js";
+import { Hub, cliProviders } from "../src/hub/store.js";
 import { current, environment, withAccount } from "../src/hub/context.js";
 import { route, NotSubmitted } from "../src/hub/accounts.js";
 import { childEnv, runCommand } from "../src/process.js";
@@ -19,7 +19,7 @@ const setup = (t) => {
   });
   return hub;
 };
-for (const provider of providers)
+for (const provider of cliProviders)
   test(provider + " isolates two actual child processes", async (t) => {
     const h = setup(t);
     const accounts = ["a", "b"].map((id) => h.add({ provider, id }));

@@ -169,6 +169,11 @@ export function createServer(hub, { http = false } = {}) {
     name: hub ? "ai-account-hub" : "llm-router-mcp",
     version,
   });
+  const headlessProvider = hub
+    ? z
+        .enum([...providerSchema.options, "local"])
+        .describe(providerSchema.description + " Use local for a model registered on this Hub host.")
+    : providerSchema;
 
   const register = (name, spec, handler) => {
     const managed = hub ? managedSchema(name, spec) : spec;
@@ -178,6 +183,21 @@ export function createServer(hub, { http = false } = {}) {
       ["image_generate", "image_edit", "video_understand", "video_generate", "video_status"].includes(name)
     )
       managed.inputSchema = z.strictObject(managed.inputSchema);
+    if (hub && name === "llm_headless_ask") {
+      // Preserve the CLI's unknown-key stripping. Reject unexpected local
+      // options explicitly, especially attempts to supply a different URL.
+      const shape = managed.inputSchema;
+      managed.inputSchema = z
+        .looseObject(shape)
+        .superRefine((args, ctx) => {
+          if (args.provider !== "local") return;
+          const keys = Object.keys(args).filter((key) => !Object.hasOwn(shape, key));
+          if (keys.length) ctx.addIssue({ code: "unrecognized_keys", keys });
+        })
+        .overwrite((args) =>
+          Object.fromEntries(Object.entries(args).filter(([key]) => Object.hasOwn(shape, key))),
+        );
+    }
     return server.registerTool(
       name,
       managed,
@@ -190,17 +210,23 @@ export function createServer(hub, { http = false } = {}) {
       {
         title: "Account routing",
         description:
-          "List current call IDs for the account parameter, providers, enabled state, priority and explicit routes. An empty explicit route excludes all accounts from automatic selection. Credentials are never returned.",
+          "List current call IDs for the account parameter, providers, local Model IDs, enabled state, priority and explicit routes. An empty explicit route excludes all accounts from automatic selection. Credentials and local server URLs are never returned.",
         inputSchema: {},
       },
       () => {
         const view = callIdView(hub);
         return {
-          accounts: hub
-            .list()
-            .map(({ id, provider, enabled, priority, status, mode }) =>
-              view.account({ id, provider, enabled, priority, status, mode }),
-            ),
+          accounts: hub.list().map(({ id, provider, enabled, priority, status, mode, model }) =>
+            view.account({
+              id,
+              provider,
+              enabled,
+              priority,
+              status,
+              mode,
+              ...(provider === "local" ? { model } : {}),
+            }),
+          ),
           routes: hub.routes().map(view.route),
         };
       },
@@ -218,7 +244,7 @@ export function createServer(hub, { http = false } = {}) {
     },
     async ({ check }) => ({
       routerVersion: version,
-      providers: listProviders(hub ? (id) => readDefaults(hub, id) : undefined),
+      providers: listProviders(hub ? (id) => readDefaults(hub, id) : undefined, hub),
       ...(check ? { check: await checkProviders() } : {}),
     }),
   );
@@ -230,7 +256,7 @@ export function createServer(hub, { http = false } = {}) {
       description:
         "Find previous request IDs, recorded status, model settings and local output paths without reading prompts or replies. Use llm_video_status or llm_tmux_status for a live check.",
       inputSchema: {
-        provider: providerSchema.optional(),
+        provider: headlessProvider.optional(),
         sessionName: optionalCommon.sessionName,
         nonce: nonceSchema,
         mode: z.enum(["headless", "tmux", "video", "x-search"]).optional(),
@@ -252,7 +278,7 @@ export function createServer(hub, { http = false } = {}) {
       description:
         "Write a Markdown prompt to the llm-router state directory and return inputPath for tmux or headless calls.",
       inputSchema: {
-        provider: providerSchema.optional(),
+        provider: headlessProvider.optional(),
         markdown: z.string().min(1).describe("Markdown prompt content."),
         filename: z.string().optional().describe("Optional .md filename. Path components are ignored."),
         stateDir: optionalCommon.stateDir,
@@ -380,9 +406,12 @@ export function createServer(hub, { http = false } = {}) {
     {
       title: "Ask LLM once without persistent context",
       description:
-        "Run a one-shot provider CLI call for questions that do not need persistent context. Choose markdown or inputPath. For large agy requests, check status, inputMode and inputEndConfirmed.",
+        "Run a one-shot provider call for questions that do not need persistent context. Choose markdown or inputPath. For large agy requests, check status, inputMode and inputEndConfirmed." +
+        (hub
+          ? " For local text chat use provider=local and optionally pin an account from hub_accounts. Each account uses its registered Model ID. An explicit model must match exactly. No CLI, tools, effort, cwd, inputMode or cloud fallback."
+          : ""),
       inputSchema: {
-        provider: optionalCommon.provider,
+        provider: headlessProvider,
         ...promptInput,
         effort,
         inputMode: z
@@ -392,7 +421,12 @@ export function createServer(hub, { http = false } = {}) {
             "agy only. Auto uses stream-json up to 150 KiB and a request file for larger prompts. Check inputEndConfirmed.",
           ),
         nonce: nonceSchema,
-        model: optionalCommon.model,
+        model: hub
+          ? z
+              .string()
+              .optional()
+              .describe("CLI model or exact local Model ID. Omit for the configured default.")
+          : optionalCommon.model,
         cwd: z
           .string()
           .optional()

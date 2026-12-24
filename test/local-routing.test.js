@@ -1,0 +1,310 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { headlessAsk, listProviders, listRequests } from "../src/core.js";
+import { dispatch } from "../src/hub/dispatch.js";
+import { Hub } from "../src/hub/store.js";
+import { createServer } from "../src/server.js";
+
+async function fixture(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "hub-local-routing-"));
+  const hub = new Hub(root);
+  const server = createServer(hub, { http: true });
+  const client = new Client({ name: "local-test", version: "1" });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  const sockets = [];
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    for (const socket of sockets) {
+      socket.closeAllConnections();
+      socket.close();
+    }
+    hub.close();
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  await server.connect(right);
+  await client.connect(left);
+
+  async function add(
+    id,
+    model,
+    { models = [model], enabled = true, status = 200, hang = false, onProbe } = {},
+  ) {
+    const posts = [];
+    let probes = 0;
+    const posted = Promise.withResolvers();
+    const socket = http.createServer(async (req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (req.method === "GET" && req.url === "/v1/models") {
+        probes++;
+        onProbe?.();
+        if (!models) return;
+        return res.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
+      }
+      if (req.method !== "POST" || req.url !== "/v1/chat/completions") return res.writeHead(404).end();
+      let data = "";
+      req.setEncoding("utf8");
+      for await (const chunk of req) data += chunk;
+      posts.push(JSON.parse(data));
+      posted.resolve();
+      if (hang) return;
+      res.writeHead(status).end(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: "Local answer" } }],
+          usage: { total_tokens: 19 },
+        }),
+      );
+    });
+    sockets.push(socket);
+    socket.listen(0, "127.0.0.1");
+    await once(socket, "listening");
+    const baseUrl = "http://127.0.0.1:" + socket.address().port + "/v1";
+    hub.add({ id, provider: "local", mode: "local", baseUrl, model, enabled });
+    return { posts, posted: posted.promise, probes: () => probes, baseUrl };
+  }
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    if (result.isError) throw Error(result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  const ask = (args) => call("llm_headless_ask", { provider: "local", ...args });
+  return { hub, client, add, call, ask };
+}
+
+test("local is a managed, headless-only provider and exposes Model IDs without server addresses", async (t) => {
+  const { add, hub, call, client } = await fixture(t);
+  const localCatalog = async () => (await call("llm_list_providers")).providers.find((p) => p.id === "local");
+  assert.equal((await localCatalog()).headlessAvailable, false);
+  await add("offline", "off", { enabled: false });
+  const disabled = await localCatalog();
+  assert.equal(disabled.headlessAvailable, false);
+  assert.equal(disabled.defaultModel, null);
+  const active = await add("backend", "model-id");
+  hub.setNames("backend", { callId: "daily" });
+  const { tools } = await client.listTools();
+  const accepting = tools.filter((x) => x.inputSchema.properties.provider?.enum?.includes("local"));
+  assert.deepEqual(accepting.map((x) => x.name).sort(), [
+    "llm_headless_ask",
+    "llm_requests",
+    "llm_write_input",
+  ]);
+  const catalog = await call("llm_list_providers");
+  const local = catalog.providers.find((p) => p.id === "local");
+  assert.deepEqual(local.models, ["model-id"]);
+  assert.equal(local.headlessAvailable, true);
+  assert.equal(local.defaultModel, "model-id");
+  assert.equal(local.tmuxAvailable, false);
+  assert.equal(local.executable, undefined);
+  assert.deepEqual(local.effortLevels, []);
+  const accounts = await call("hub_accounts");
+  assert.equal(accounts.accounts.find((a) => a.id === "daily").model, "model-id");
+  assert.ok(!JSON.stringify([accounts, catalog]).includes(active.baseUrl));
+  hub.update("offline", { enabled: true });
+  assert.equal((await localCatalog()).defaultModel, null);
+  assert.equal(active.probes(), 0);
+  assert.equal(
+    listProviders().some((p) => p.id === "local"),
+    false,
+  );
+  await assert.rejects(headlessAsk({ provider: "local", markdown: "hello" }), /provider must/);
+  await assert.rejects(listRequests({ provider: "local" }), /provider must/);
+  await assert.rejects(call("llm_tmux_start", { provider: "local" }), /provider/i);
+});
+
+test("headless CLI strips legacy extras while local refuses unknown fields", async (t) => {
+  const { call, ask } = await fixture(t);
+  // A leaked command would fail the HTTP workspace guard before account selection.
+  const params = { markdown: "question", command: "never run", vendorExtra: true };
+  await assert.rejects(
+    call("llm_headless_ask", { provider: "codex", ...params }),
+    /No enabled, compatible account/,
+  );
+  await assert.rejects(ask(params), /unrecognized|unexpected|unknown key/i);
+  await assert.rejects(
+    ask({ markdown: "question", baseUrl: "http:\/\/127.0.0.1:1234/v1" }),
+    /unrecognized|unexpected|unknown key/i,
+  );
+});
+
+test("local requests are isolated, track history by call ID and preserve Markdown verbatim", async (t) => {
+  const { hub, add, call, ask } = await fixture(t);
+  const backend = await add("backend", "model-id");
+  hub.setNames("backend", { callId: "daily" });
+  const markdown = "안녕하세요!\n\nKeep **all** content, including the trailing newline.\n";
+  const reply = await ask({ markdown, account: "daily", nonce: "local-turn-1" });
+  assert.equal(reply.answer, "Local answer");
+  assert.equal(reply.accountId, "daily");
+  assert.equal(reply.model, "model-id");
+  assert.equal(reply.status, "completed");
+  assert.equal(reply.usage.total_tokens, 19);
+  assert.equal(await fs.readFile(reply.responsePath, "utf8"), reply.answer + "\n");
+  assert.equal(hub.get("backend").status, "ready");
+  const { inputPath } = await call("llm_write_input", { provider: "local", markdown: "new question" });
+  await ask({ inputPath, nonce: "local-turn-2" });
+  await assert.rejects(ask({ markdown, nonce: "local-turn-1" }), /NONCE_IN_USE/);
+  assert.deepEqual(
+    backend.posts,
+    [markdown, "new question"].map((content) => ({
+      model: "model-id",
+      messages: [{ role: "user", content }],
+      stream: false,
+    })),
+  );
+  hub.setNames("backend", { callId: "renamed" });
+  const meta = path.join(hub.state, "requests", "local", "local-turn-1.meta.json");
+  assert.doesNotMatch(await fs.readFile(meta, "utf8"), /Local answer|안녕하세요|127\.0\.0\.1/);
+  for (const filter of [{}, { provider: "local", mode: "headless" }]) {
+    const history = await call("llm_requests", filter);
+    assert.equal(history.total, 2);
+    assert.ok(history.requests.every((r) => r.accountId === "renamed" && r.status === "completed"));
+    assert.doesNotMatch(JSON.stringify(history), /Local answer|new question|안녕하세요|127\.0\.0\.1/);
+  }
+});
+
+test("local explicit models, pins and unsupported options fail closed before contacting other accounts", async (t) => {
+  const { hub, add, ask } = await fixture(t);
+  const first = await add("first", "alpha");
+  const second = await add("second", "beta");
+  hub.add({ id: "cloud", provider: "codex", mode: "key", keyRef: "HUB_KEY_UNUSED" });
+  for (const args of [
+    { model: "unknown" },
+    { model: "" },
+    { model: "alpha", account: "second" },
+    { account: "cloud" },
+    { effort: "high" },
+    { inputMode: "auto" },
+    { cwd: hub.exchange },
+    { baseUrl: first.baseUrl },
+    { command: "ignored" },
+  ])
+    await assert.rejects(ask({ markdown: "never send", ...args }));
+  assert.equal(first.probes() + second.probes(), 0);
+  assert.equal(hub.get("cloud").status, "unchecked");
+  const selected = await ask({ model: "beta", markdown: "use beta" });
+  assert.equal(selected.accountId, "second");
+  assert.equal(first.probes(), 0);
+  assert.equal(second.posts.length, 1);
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["first"] });
+  await assert.rejects(ask({ model: "beta", markdown: "excluded" }), /Model ID/);
+  hub.setRoute({ provider: "local", purpose: "chat", order: [], excludeAll: true });
+  await assert.rejects(ask({ markdown: "excluded" }), /excluded/);
+  assert.equal((await ask({ account: "first", markdown: "pinned" })).accountId, "first");
+});
+
+test("local failover follows only the explicit order before submission, never after a POST", async (t) => {
+  const { hub, add, ask } = await fixture(t);
+  const last = await add("a-last", "local-id");
+  const missing = await add("z-first", "local-id", { models: ["other-id"] });
+  const failed = await add("y-second", "local-id", { status: 500 });
+  const route = (order) => hub.setRoute({ provider: "local", purpose: "chat", order });
+  route(["z-first", "y-second", "a-last"]);
+  await assert.rejects(ask({ markdown: "only once", model: "local-id" }), /HTTP 500/);
+  assert.equal(hub.get("z-first").status, "model-missing");
+  assert.equal(missing.posts.length, 0);
+  assert.equal(failed.posts.length, 1);
+  assert.equal(last.probes(), 0);
+  route(["z-first", "a-last"]);
+  assert.equal((await ask({ markdown: "retry explicitly" })).accountId, "a-last");
+  assert.equal(last.posts.length, 1);
+});
+
+test("a queued local endpoint cannot be replaced while another account is probed", async (t) => {
+  const { hub, add, ask } = await fixture(t);
+  const replacement = await add("replacement", "same", { enabled: false });
+  const second = await add("second", "same");
+  await add("first", "same", {
+    models: [],
+    onProbe: () => hub.update("second", { baseUrl: replacement.baseUrl, model: "same" }),
+  });
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["first", "second"] });
+  await assert.rejects(ask({ markdown: "never send" }), /changed during preflight/);
+  assert.equal(second.probes() + replacement.probes(), 0);
+  assert.equal(second.posts.length + replacement.posts.length, 0);
+});
+
+test("local rechecks both the probe result and the account immediately before POST", async (t) => {
+  const { hub, add, ask } = await fixture(t);
+  const replacement = await add("replacement", "same", { enabled: false });
+  // Simulate a concurrent writer that does not know about endpoint leases.
+  const original = await add("original", "same", {
+    onProbe: () =>
+      hub.db
+        .prepare("UPDATE local_endpoint SET baseUrl=? WHERE accountId=?")
+        .run(replacement.baseUrl, "original"),
+  });
+  await assert.rejects(ask({ markdown: "never send", account: "original" }), /changed during preflight/);
+  assert.equal(original.posts.length + replacement.posts.length, 0);
+
+  const late = await add("late", "same");
+  for (const [change, expected] of [
+    [() => hub.update("late", { enabled: false }), /disabled before submission/],
+    [
+      () => hub.db.prepare("UPDATE local_endpoint SET model='other' WHERE accountId='late'").run(),
+      /changed during preflight/,
+    ],
+  ]) {
+    hub.update("late", { enabled: true });
+    await assert.rejects(
+      dispatch(
+        hub,
+        "llm_headless_ask",
+        { provider: "local", account: "late", markdown: "never send" },
+        {},
+        (args) => {
+          change();
+          return headlessAsk(args);
+        },
+      ),
+      expected,
+    );
+  }
+  assert.equal(late.probes(), 2);
+  assert.equal(late.posts.length, 0);
+});
+
+test("the caller's timeout also covers the local model probe", { timeout: 15000 }, async (t) => {
+  const { add, ask, hub } = await fixture(t);
+  const backend = await add("backend", "model-id", { models: null });
+  await assert.rejects(ask({ markdown: "never send", timeoutMs: 1000 }), /timed_out/);
+  assert.equal(backend.probes(), 1);
+  assert.equal(backend.posts.length, 0);
+  assert.equal(hub.get("backend").status, "unchecked");
+});
+
+test(
+  "local cancellation and timeout are recorded and release all active leases",
+  { timeout: 15000 },
+  async (t) => {
+    const { hub, add, call, ask } = await fixture(t);
+    const backend = await add("backend", "model-id", { hang: true });
+    const controller = new AbortController();
+    const request = dispatch(
+      hub,
+      "llm_headless_ask",
+      {
+        provider: "local",
+        markdown: "cancel me",
+        nonce: "local-cancel",
+      },
+      { signal: controller.signal },
+      (args, extra) => headlessAsk({ ...args, signal: extra.signal }),
+    );
+    await backend.posted;
+    assert.equal(hub.activeRequests.size, 1);
+    controller.abort();
+    await assert.rejects(request, (e) => e.details?.cancelled === true);
+    await assert.rejects(ask({ markdown: "timeout", nonce: "local-timeout", timeoutMs: 1500 }), /timed_out/);
+    const history = await call("llm_requests", { provider: "local" });
+    assert.deepEqual(history.requests.map((r) => r.status).sort(), ["cancelled", "timed_out"]);
+    assert.equal(hub.activeRequests.size, 0);
+    assert.equal(hub.db.prepare("SELECT count(*) AS n FROM lease").get().n, 0);
+    assert.equal(backend.posts.length, 2);
+  },
+);

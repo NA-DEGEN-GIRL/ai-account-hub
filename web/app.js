@@ -1,12 +1,13 @@
 import { createSettings } from "./settings.js";
 const $ = (id) => document.getElementById(id);
-const providers = {
+const cliProviders = {
   codex: "Codex",
   claude: "Claude",
   antigravity: "Antigravity",
   grok: "Grok",
   muse: "Muse Code",
 };
+const providers = { ...cliProviders, local: "로컬 모델" };
 const purposes = {
   chat: "대화",
   image: "이미지 생성·편집",
@@ -20,6 +21,7 @@ const per = {
   antigravity: ["chat", "image"],
   grok: ["chat", "search", "video"],
   muse: ["chat", "video"],
+  local: ["chat"],
 };
 const modes = { profile: "전용 프로필", key: "API 키", system: "기본 CLI" };
 const isPrivateKey = (a) => a.mode === "key" && a.keyStorage === "private";
@@ -32,6 +34,12 @@ const states = {
   "cli-missing": "CLI 미설치",
   unchecked: "미확인",
   "probe-error": "확인 실패",
+  "model-missing": "목록에 모델 없음",
+  "local-unreachable": "서버 연결 불가",
+  "local-interrupted": "연결 끊김",
+  "local-tls": "인증서 확인 실패",
+  "local-timeout": "응답 시간 초과",
+  "local-invalid": "모델 목록 형식 오류",
   "api-login": "API 키로 별도 등록 필요",
   "plugin-missing": "영상 플러그인 필요",
   "quota-exhausted": "사용 한도 도달",
@@ -93,7 +101,9 @@ async function api(url, data) {
     redirect: "error",
     headers: { "X-AI-Hub": "local-ui", "Content-Type": "application/json" },
     body: data ? JSON.stringify(data) : undefined,
-    signal: /^\/api\/(auth|identity|private-key|remove)\b/.test(url) ? AbortSignal.timeout(20000) : undefined,
+    signal: /^\/api\/(auth|identity|private-key|remove|local)\b/.test(url)
+      ? AbortSignal.timeout(20000)
+      : undefined,
   });
   const json = await r.json();
   if (!r.ok) throw Object.assign(Error(json.error), { status: r.status });
@@ -115,6 +125,17 @@ async function request(url = "/api/summary", data, identityId) {
     const prior = view && byId(a.id);
     if (!sameAccount(a, prior)) {
       changed.add(a.id);
+      continue;
+    }
+    if (a.mode === "local") {
+      // Editing the server or model advances the revision and resets checkedAt.
+      // Only compare probe timestamps within the same endpoint revision.
+      if (
+        a.loginRevision < prior.loginRevision ||
+        (a.loginRevision === prior.loginRevision && (a.checkedAt ?? 0) < (prior.checkedAt ?? 0))
+      )
+        for (const field of ["loginRevision", "baseUrl", "model", "status", "checkedAt", "cooling"])
+          a[field] = prior[field];
       continue;
     }
     if (a.mode === "key") {
@@ -179,7 +200,7 @@ async function request(url = "/api/summary", data, identityId) {
   $("navigation").hidden = $("reload").hidden = false;
   $("startup").hidden = true;
   for (const a of view.accounts) {
-    if (a.mode === "key" || pendingAction(a)) continue;
+    if (a.mode === "key" || a.mode === "local" || pendingAction(a)) continue;
     if (changed.has(a.id) || (identityId ? a.id === identityId : url === "/api/summary"))
       refreshIdentity(a.id);
   }
@@ -230,11 +251,18 @@ document.addEventListener("visibilitychange", () => {
   flushNotices();
 });
 function showName(el, a) {
-  const name = a.mode === "key" ? (isPrivateKey(a) ? null : a.keyRef) : identities.get(a.id);
+  const name =
+    a.mode === "local"
+      ? a.model
+      : a.mode === "key"
+        ? isPrivateKey(a)
+          ? null
+          : a.keyRef
+        : identities.get(a.id);
   el.replaceChildren();
   if (a.alias) el.append(node("b", a.alias, "alias"));
   if (name && name !== a.alias) el.append(node(a.alias ? "span" : "b", name, "loginName"));
-  if (a.mode !== "key" && !name && !a.alias && !pendingAction(a)) {
+  if (a.mode !== "key" && a.mode !== "local" && !name && !a.alias && !pendingAction(a)) {
     if (lookups.get(a.id)?.failed)
       el.append(node("span", "계정 정보를 불러오지 못했습니다. 새로고침하세요."));
     else if (!identities.has(a.id)) el.append(node("span", "계정 정보 확인 중…"));
@@ -249,7 +277,13 @@ function accountInfo(a, grouped = false) {
   showName(name, a);
   const meta = node("div", undefined, "accountMeta");
   const connection =
-    a.mode === "key" ? (isPrivateKey(a) ? "API 키 · 직접 저장" : "API 키 · 환경 변수") : modes[a.mode];
+    a.mode === "local"
+      ? a.baseUrl
+      : a.mode === "key"
+        ? isPrivateKey(a)
+          ? "API 키 · 직접 저장"
+          : "API 키 · 환경 변수"
+        : modes[a.mode];
   const mode = grouped ? connection : providers[a.provider] + " · " + connection;
   const reference = node("span", "호출 ID ", "callRef");
   reference.append(node("strong", callId(a)));
@@ -302,6 +336,7 @@ const providerSymbols = {
   antigravity: "M2 18c5 0 5-13 10-13s5 13 10 13M9 16l3-4 3 4",
   grok: "M20.5 3.5l-10 10M15 4a8.5 8.5 0 1 0 5 5M3 21l4-4",
   muse: "M4 6v12M9 4l12 8-12 8z",
+  local: "M4 4h16q1 0 1 1v10q0 1-1 1H4q-1 0-1-1V5q0-1 1-1M12 16v4M8 20h8",
 };
 function providerIcon(provider) {
   const ns = "http://www.w3.org/2000/svg";
@@ -354,8 +389,18 @@ function renderGroups() {
       updateFolds();
     };
     heading.append(title);
-    const configure = button("모델 · CLI", () => openTab("settings", provider), "ghost configure");
-    configure.setAttribute("aria-label", name + " 모델 및 CLI 설정");
+    const local = provider === "local";
+    const configure = button(
+      local ? "호출 순서" : "모델 · CLI",
+      () => {
+        if (!local) return openTab("settings", provider);
+        $("service").value = provider;
+        setPurpose();
+        openTab("routes");
+      },
+      "ghost configure",
+    );
+    configure.setAttribute("aria-label", name + (local ? " 호출 순서" : " 모델 및 CLI 설정"));
     head.append(providerIcon(provider), heading, node("span", accounts.length, "count"), configure);
     const list = node("div", undefined, "groupAccounts");
     list.id = "accounts-" + provider;
@@ -441,7 +486,10 @@ function account(a) {
   num.onchange = async () => {
     try {
       if (!num.value || !num.checkValidity()) throw Error("0에서 9999 사이의 숫자를 입력하세요.");
-      await request("/api/update", { id: a.id, patch: { priority: Number(num.value) } });
+      await request("/api/update", {
+        id: a.id,
+        patch: { priority: Number(num.value) },
+      });
     } catch (e) {
       num.value = a.priority;
       notice(e.message);
@@ -449,15 +497,18 @@ function account(a) {
   };
   const rank = node("label", "우선순위", "priority");
   rank.append(num);
-  const check = button("상태 확인", async () => {
+  const probeLabel = a.mode === "local" ? "모델 확인" : "상태 확인";
+  const check = button(probeLabel, async () => {
     check.textContent = "확인 중";
     try {
       await request("/api/probe", { id: a.id });
     } finally {
-      check.textContent = "상태 확인";
+      check.textContent = probeLabel;
     }
   });
   check.disabled = !!pending;
+  if (a.mode === "local")
+    check.title = "서버 모델 목록에서 등록한 ID를 찾습니다. 대화 요청은 보내지 않습니다.";
   check.id = "probe-" + a.id;
   const actions = node("div", undefined, "actions");
   const manage = button(manageLabel(a), () => openManager(a.id), "small manage");
@@ -473,7 +524,10 @@ function account(a) {
   toggle.id = "enabled-" + a.id;
   toggle.setAttribute("aria-pressed", String(a.enabled));
   toggle.setAttribute("aria-label", callId(a) + " 활성화");
-  toggle.title = "허브 호출만 켜거나 끕니다. 로그인 상태는 유지됩니다.";
+  toggle.title =
+    a.mode === "local"
+      ? "허브 호출만 켜거나 끕니다. 모델 서버는 계속 실행됩니다."
+      : "허브 호출만 켜거나 끕니다. 로그인 상태는 유지됩니다.";
   const controls = node("div", undefined, "accountControls");
   controls.append(rank, actions);
   row.append(id, status, controls, toggle);
@@ -500,6 +554,7 @@ window.addEventListener("pagehide", () => {
   $("newKey").value = $("replacementKey").value = "";
 });
 function manageLabel(a) {
+  if (a.mode === "local") return "모델 관리";
   if (authJobs.get(a.id)?.paused) return "인증 확인 필요";
   const action = pendingAction(a);
   if (action) return authLabels[action] + " 진행 중";
@@ -510,6 +565,9 @@ function manageLabel(a) {
     : "계정 관리";
 }
 function statusBadge(a) {
+  if (a.mode === "local" && a.status === "ready") return node("b", "모델 확인됨", "badge ready");
+  if (a.mode === "local" && /^local-http-\d{3}$/.test(a.status))
+    return node("b", "서버 응답 HTTP " + a.status.slice(-3), "badge probe-error");
   if (pendingAction(a)) return node("b", authJobs.get(a.id)?.paused ? "확인 필요" : "인증 중", "badge");
   if (isPrivateKey(a) && !a.hasPrivateKey) return node("b", "키 없음", "badge key-missing");
   return node("b", states[a.status] || a.status, "badge " + a.status);
@@ -539,6 +597,76 @@ function fillNames(a) {
   $("alias").value = originalNames.expectedAlias;
   $("callId").value = originalNames.expectedCallId;
 }
+// Allow setup while the server is offline. The router checks the chosen ID
+// against /models before chat. Ignore responses from a previous URL or dialog.
+function localFields(host) {
+  host.append($("localFields").content.cloneNode(true));
+  const url = host.querySelector('[name="baseUrl"]');
+  const model = host.querySelector('[name="model"]');
+  const fetchList = host.querySelector("button");
+  const list = host.querySelector("select");
+  const message = host.querySelector("p");
+  let generation = 0;
+  function resetList() {
+    generation++;
+    list.hidden = true;
+    list.replaceChildren();
+    model.hidden = false;
+    fetchList.disabled = false;
+    message.textContent = "";
+    message.classList.remove("error");
+  }
+  url.oninput = resetList;
+  list.onchange = () => {
+    message.textContent = "모델 " + (list.options.length - 1) + "개를 찾았습니다.";
+    model.hidden = !!list.value;
+    if (list.value) model.value = list.value;
+    else {
+      model.focus();
+      model.select();
+    }
+  };
+  fetchList.onclick = async () => {
+    if (!url.reportValidity()) return;
+    resetList();
+    const current = generation;
+    fetchList.disabled = true;
+    message.textContent = "서버에서 모델을 찾고 있습니다.";
+    try {
+      const { models } = await api("/api/local/models", {
+        baseUrl: url.value.trim(),
+      });
+      if (current !== generation) return;
+      if (!models.length) {
+        message.textContent = "모델 목록이 비어 있습니다. 대화하려면 서버에 해당 모델을 먼저 불러오세요.";
+        return;
+      }
+      const previous = model.value.trim();
+      options(list, [...models.map((id) => [id, id]), ["", "직접 입력…"]]);
+      list.hidden = false;
+      list.value = previous ? (models.includes(previous) ? previous : "") : models[0];
+      list.onchange();
+      if (!list.value)
+        message.textContent = "입력한 ID가 목록에 없습니다. 대화하려면 서버에 표시되는 모델을 선택하세요.";
+    } catch (error) {
+      if (current !== generation) return;
+      message.classList.add("error");
+      message.textContent =
+        (error.status === 400 && error.message) ||
+        "모델 목록을 불러오지 못했습니다. ID를 직접 저장할 수 있지만 대화하려면 서버 목록에 모델이 있어야 합니다.";
+    } finally {
+      if (current === generation) fetchList.disabled = false;
+    }
+  };
+  return (account) => {
+    resetList();
+    host.hidden = url.disabled = model.disabled = !account;
+    url.value = account?.baseUrl || "";
+    model.value = account?.model || "";
+  };
+}
+const setNewLocal = localFields($("newLocal"));
+const setEditLocal = localFields($("editLocal"));
 function openManager(id) {
   managedId = id;
   dialogVersion++;
@@ -553,6 +681,18 @@ function openManager(id) {
   $("saveKey").disabled = $("deleteKey").disabled = false;
   $("keyMessage").textContent = $("keyError").textContent = "";
   $("aliasMessage").textContent = "";
+  const local = a.mode === "local";
+  $("managerTitle").textContent = local ? "로컬 모델 관리" : "계정 관리";
+  $("signIn").hidden = local;
+  $("localForm").hidden = !local;
+  setEditLocal(local ? a : null);
+  if (local) {
+    $("aliasHint").textContent = "표시 이름을 비우면 모델 ID로 구분합니다.";
+    $("localMessage").textContent = "";
+    $("saveLocal").disabled = $("removeAccount").disabled = false;
+    $("manager").showModal();
+    return;
+  }
   $("aliasHint").textContent =
     a.mode === "key"
       ? "관리 화면에만 표시됩니다. 이름에 API 키를 입력하지 마세요."
@@ -629,6 +769,32 @@ $("aliasForm").onsubmit = async (event) => {
   }
 };
 $("alias").oninput = $("callId").oninput = () => ($("aliasMessage").textContent = "");
+$("localForm").oninput = () => ($("localMessage").textContent = "");
+$("localForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const id = managedId;
+  if (byId(id)?.mode !== "local" || $("saveLocal").disabled || $("removeAccount").disabled) return;
+  const version = dialogVersion;
+  const patch = Object.fromEntries(new FormData(event.target));
+  $("saveLocal").disabled = $("removeAccount").disabled = true;
+  $("localMessage").textContent = "";
+  try {
+    await request("/api/update", { id, patch });
+    if (version !== dialogVersion) return;
+    const account = byId(id);
+    showManagedAccount(account);
+    setEditLocal(account);
+    $("localMessage").classList.remove("error");
+    $("localMessage").textContent = "저장했습니다. 계정 목록에서 모델을 확인하세요.";
+  } catch (error) {
+    if (version === dialogVersion) {
+      $("localMessage").classList.add("error");
+      $("localMessage").textContent = error.message;
+    }
+  } finally {
+    if (version === dialogVersion) $("saveLocal").disabled = $("removeAccount").disabled = false;
+  }
+};
 // Secret inputs deliberately have no name. Only these write-only endpoints
 // receive their values, and only while fetch serializes the JSON request.
 function writeKey(action, data, input) {
@@ -750,6 +916,7 @@ $("removeAccount").onclick = async () => {
   const a = byId(managedId);
   if (pendingAction(a)) return;
   const scope = {
+    local: "허브에서 연결 설정만 삭제합니다. 서버와 모델 파일은 유지됩니다.",
     system: "허브 등록만 삭제합니다. 기본 CLI의 로그인은 유지됩니다.",
     profile:
       "이 허브의 전용 프로필 폴더와 로그인 정보를 영구 삭제합니다. 공급자 로그아웃은 실행하지 않습니다.",
@@ -955,7 +1122,13 @@ async function runAuth(id, action, op, resume = false) {
     }
     if (managedId === id)
       showAuth(
-        job.cancelling ? { state: "pending", action, message: "인증 작업을 취소하고 있습니다." } : result,
+        job.cancelling
+          ? {
+              state: "pending",
+              action,
+              message: "인증 작업을 취소하고 있습니다.",
+            }
+          : result,
       );
     job.timer = setTimeout(() => runAuth(id, job.action, "status"), 1500);
     return;
@@ -963,7 +1136,12 @@ async function runAuth(id, action, op, resume = false) {
   authJobs.delete(id);
   lastAuthChange.set(id, ++authRevision);
   const a = byId(id);
-  Object.assign(a, { auth: null, status: "unchecked", checkedAt: null, limits: null });
+  Object.assign(a, {
+    auth: null,
+    status: "unchecked",
+    checkedAt: null,
+    limits: null,
+  });
   if (
     job.uncertain ||
     result.loginRevision < a.loginRevision ||
@@ -1057,7 +1235,9 @@ function loadOrder() {
   );
   const group = view?.defaultBilling?.[p]?.[t];
   const manual = selectedRoute();
-  const defaults = list.filter((a) => a.enabled && group === (a.mode === "key" ? "api" : "login"));
+  const defaults = list.filter(
+    (a) => a.enabled && (a.mode === "local" || group === (a.mode === "key" ? "api" : "login")),
+  );
   order = manual ? [...manual] : defaults.map((a) => a.id);
   const remaining = list.filter((a) => !order.includes(a.id));
   $("order").replaceChildren(...order.map((id, i) => orderRow(byId(id), i)));
@@ -1086,6 +1266,9 @@ function loadOrder() {
   const billing = $("billing");
   billing.classList.toggle("paid", groups.has(true));
   if (manual && order.length > 128) billing.textContent = "직접 지정할 수 있는 계정은 최대 128개입니다.";
+  else if (p === "local")
+    billing.textContent =
+      "로컬 모델을 지정한 대화에만 이 순서를 적용합니다. 각 계정에 저장한 서버 주소와 모델 ID를 사용합니다.";
   else if (t === "analysis") billing.textContent = "영상 분석은 Codex 로그인 계정만 사용합니다.";
   else if (agyImage)
     billing.textContent =
@@ -1254,6 +1437,12 @@ $("save").onclick = async () => {
   }
 };
 function mode() {
+  const local = $("provider").value === "local";
+  $("mode").disabled = local;
+  $("mode").querySelector('[value="local"]').hidden = !local;
+  if (local) $("mode").value = "local";
+  else if ($("mode").value === "local") $("mode").value = "profile";
+  setNewLocal(local ? {} : null);
   $("mode").querySelector('[value="key"]').disabled = $("provider").value === "antigravity";
   if ($("provider").value === "antigravity" && $("mode").value === "key") $("mode").value = "profile";
   const m = $("mode").value;
@@ -1268,6 +1457,7 @@ function mode() {
   $("formError").textContent = "";
   $("register").textContent = direct ? "키 저장 및 계정 등록" : "계정 등록";
   $("hint").textContent = {
+    local: "허브와 같은 기기의 서버에 연결합니다. SSH로 접속했다면 localhost는 원격 서버를 가리킵니다.",
     profile: "등록 후 계정 목록에서 로그인하세요. 기존 기본 CLI 로그인과 별개로 관리합니다.",
     system: "이 운영체제 사용자의 기본 로그인 경로를 참조합니다. 서비스마다 하나만 등록할 수 있습니다.",
     key: "이 계정으로 호출하면 별도 API 요금이 발생할 수 있습니다. 등록 후 호출 순서를 확인하세요.",
@@ -1297,6 +1487,7 @@ $("create").onsubmit = async (e) => {
   e.preventDefault();
   if ($("register").disabled) return;
   const data = Object.fromEntries(new FormData(e.target));
+  if (data.provider === "local") data.mode = "local";
   data.priority = Number(data.priority);
   const direct = data.mode === "key" && $("keyStorage").value === "private";
   $("formError").textContent = "";
@@ -1320,7 +1511,13 @@ $("create").onsubmit = async (e) => {
     $("register").disabled = false;
   }
 };
-const settings = createSettings({ providers, api, notice, node, providerIcon });
+const settings = createSettings({
+  providers: cliProviders,
+  api,
+  notice,
+  node,
+  providerIcon,
+});
 function openTab(tab, provider) {
   document.querySelectorAll("[data-tab]").forEach((x) => {
     const active = x.dataset.tab === tab;

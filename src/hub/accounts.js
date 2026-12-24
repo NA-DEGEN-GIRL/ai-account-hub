@@ -6,10 +6,11 @@ import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { childEnv, findExecutable, killProcessTree, resolveSpawn, runCommand } from "../process.js";
-import { PROVIDERS } from "../providers.js";
+import { currentLocalAccount, PROVIDERS } from "../providers.js";
 import { current, withAccount, localAuthStatus } from "./context.js";
 import path from "node:path";
-import { NoAvailableAccount, privateDir, providers, supports } from "./store.js";
+import { NoAvailableAccount, privateDir, cliProviders, supports } from "./store.js";
+import { probeLocal } from "./local-chat.js";
 
 export { NoAvailableAccount };
 
@@ -28,7 +29,7 @@ const loginArgs = {
 };
 export const usable = (status) => ["ready", "key-present", "file-present"].includes(status);
 export function adopt(hub) {
-  for (const provider of providers) {
+  for (const provider of cliProviders) {
     if (!hub.list().some((a) => a.provider === provider && a.mode === "system"))
       hub.add({ id: provider + "-local", provider, mode: "system" });
   }
@@ -41,9 +42,15 @@ export function probe(hub, a, purpose = "chat", signal) {
 }
 export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = false) {
   if (purpose === "analysis" && !supports(a, purpose)) return "login-required";
+  if (a.provider === "local") {
+    // This candidate may have been reconfigured while an earlier one was
+    // being probed. Check it again under the use lease before any HTTP call.
+    a = currentLocalAccount(hub, a);
+  }
   let status;
   try {
     status = await withAccount(hub, a, async () => {
+      if (a.provider === "local") return probeLocal(a, signal);
       const exe = PROVIDERS[a.provider].executable;
       if (a.mode === "key" && purpose === "image") return "key-present";
       if (!findExecutable(exe)) return "cli-missing";
@@ -129,6 +136,7 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimi
   return status;
 }
 export async function login(hub, a, device, signal = hub.stopping.signal) {
+  if (a.provider === "local") throw Error("Local models do not use a CLI login");
   if (a.mode === "key") throw Error("Set the referenced environment variable in the service environment");
   return withAccount(
     hub,
@@ -197,14 +205,19 @@ async function waitForMedia(hub, waiting, deadline, signal) {
 
 export async function route(
   hub,
-  { provider, purpose = "chat", account, signal, check = probe, grokFallback },
+  { provider, purpose = "chat", account, signal, check = probe, grokFallback, model },
   execute,
 ) {
   signal?.throwIfAborted();
   const reasons = [];
-  const candidates = hub.candidates(provider, purpose, account, {
+  let candidates = hub.candidates(provider, purpose, account, {
     grokFallback,
   });
+  if (provider === "local" && model !== undefined) {
+    candidates = candidates.filter((a) => a.model === model);
+    if (!candidates.length)
+      throw new NoAvailableAccount(provider, "No eligible local account matches the requested Model ID");
+  }
   let lastRejection;
   const pending = [...candidates],
     waiting = [];
@@ -244,7 +257,7 @@ export async function route(
         if (!(e instanceof BusyError)) throw e;
         status = "busy";
       }
-      const a = hub.get(candidate.id);
+      const a = provider === "local" ? currentLocalAccount(hub, candidate) : hub.get(candidate.id);
       if (!a.enabled || !usable(status)) {
         hub.event(a.id, purpose, "skipped");
         reasons.push(hub.callId(a.id) + "=" + (a.enabled ? status : "disabled"));

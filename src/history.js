@@ -5,7 +5,7 @@ import path from "node:path";
 import {
   LlmRouterError, defaultStateDir, ensurePrivateDir, pathExists, readJson, safeFilePart, validateNonce, writeJson
 } from "./runtime.js";
-import { PROVIDERS, normalizeProvider, requestDirFor } from "./providers.js";
+import { PROVIDERS, normalizeHeadlessProvider, requestDirFor } from "./providers.js";
 
 // Only operational fields belong in the index. In particular, no raw CLI
 // output, prompt, answer, idempotency key or command arguments.
@@ -124,11 +124,12 @@ export function liveStatus(record) {
 
 export async function listRequests(options = {}) {
   const stateDir = path.resolve(options.stateDir || defaultStateDir());
-  const provider = options.provider ? normalizeProvider(options.provider) : null;
+  const provider = options.provider ? normalizeHeadlessProvider(options.provider) : null;
   const limit = Math.min(100, Math.max(1, options.limit ?? 20));
   const requests = [];
-  const dirs = (provider ? [provider] : Object.keys(PROVIDERS))
-    .map((id) => [requestDirFor(id, stateDir), ".meta.json"]);
+  const providers = provider ? [provider] : Object.keys(PROVIDERS);
+  if (!provider && current()?.hub) providers.push("local");
+  const dirs = providers.map((id) => [requestDirFor(id, stateDir), ".meta.json"]);
   dirs.push([path.join(stateDir, "video-jobs"), ".json"]);
   for (const [dir, suffix] of dirs) {
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error) => {

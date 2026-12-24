@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { EFFORT_LEVELS, agyEffortSuffix, resolveModel, resolveEffort } from "../providers.js";
-import { providers, purposes, supports } from "./store.js";
+import { cliProviders, purposes, supports } from "./store.js";
 import {
   agyImageModel,
   agyImageModelPattern,
@@ -19,7 +19,7 @@ const choice = z
   .strict();
 const update = z
   .object({
-    provider: z.enum(providers),
+    provider: z.enum(cliProviders),
     defaults: z.partialRecord(z.enum([...purposes, "imageApi"]), choice),
     expectedRevision: z.number().int().nonnegative().safe(),
   })
@@ -115,7 +115,7 @@ function inherited(provider, purpose) {
   }
 }
 export function readSettings(hub, provider) {
-  z.enum(providers).parse(provider);
+  z.enum(cliProviders).parse(provider);
   const row = stored(hub, provider);
   return {
     provider,

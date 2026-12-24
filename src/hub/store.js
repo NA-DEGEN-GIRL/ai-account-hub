@@ -1,4 +1,5 @@
-import { leaseAlive, ownerAlive } from "./locks.js";
+import { BusyError, leaseAlive, ownerAlive } from "./locks.js";
+import { localBaseUrl, localModel } from "./local-config.js";
 import { createJournal } from "./jobs.js";
 import { ensureHome } from "./private.js";
 import { isPrivateKeyRef } from "./private-keys.js";
@@ -8,7 +9,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 
-export const providers = ["codex", "claude", "antigravity", "grok", "muse"];
+export const cliProviders = ["codex", "claude", "antigravity", "grok", "muse"];
+export const providers = [...cliProviders, "local"];
 export const purposes = ["chat", "image", "analysis", "video", "search"];
 export const accountId = z
   .string()
@@ -33,7 +35,9 @@ export const accountInput = z
     id: accountId,
     alias: accountAlias.optional(),
     provider: z.enum(providers),
-    mode: z.enum(["profile", "system", "key"]).default("profile"),
+    mode: z.enum(["profile", "system", "key", "local"]).default("profile"),
+    baseUrl: localBaseUrl.optional(),
+    model: localModel.optional(),
     priority: z.number().int().min(0).max(9999).default(100),
     enabled: z.boolean().default(true),
     keyRef: z
@@ -43,6 +47,13 @@ export const accountInput = z
   })
   .strict()
   .superRefine((a, ctx) => {
+    const local = a.provider === "local";
+    if (local !== (a.mode === "local") || local !== !!a.baseUrl || local !== !!a.model)
+      ctx.addIssue({
+        code: "custom",
+        path: ["baseUrl"],
+        message: "Local models require local mode, a loopback /v1 URL and a model ID",
+      });
     if (
       a.mode === "key" ? !a.keyRef || !["codex", "claude", "grok", "muse"].includes(a.provider) : !!a.keyRef
     )
@@ -51,9 +62,12 @@ export const accountInput = z
         message: "API keys require codex, claude, muse or grok and a HUB_KEY_* environment reference",
       });
   });
-export const accountPatch = z
-  .object({ enabled: z.boolean().optional(), priority: z.number().int().min(0).max(9999).optional() })
-  .strict();
+export const accountPatch = z.strictObject({
+  enabled: z.boolean().optional(),
+  priority: z.number().int().min(0).max(9999).optional(),
+  baseUrl: localBaseUrl.optional(),
+  model: localModel.optional(),
+});
 export const routeInput = z
   .object({
     provider: z.enum(providers),
@@ -111,6 +125,7 @@ export class NoAvailableAccount extends Error {
 // Disabling a login must not silently switch traffic to paid API calls.
 // A disabled key, however, should not block remaining login profiles.
 function defaultGroup(compatible) {
+  if (compatible[0]?.mode === "local") return "local";
   let login = Infinity,
     api = Infinity;
   for (const a of compatible) {
@@ -119,6 +134,13 @@ function defaultGroup(compatible) {
   }
   if (api < login) return "api";
   return login < Infinity ? "login" : null;
+}
+
+const selectAccounts =
+  "SELECT a.*, l.baseUrl, l.model FROM account a LEFT JOIN local_endpoint l ON l.accountId=a.id";
+function readAccount({ baseUrl, model, ...row }) {
+  const account = { ...row, enabled: !!row.enabled };
+  return row.mode === "local" ? { ...account, baseUrl, model } : account;
 }
 
 export class Hub {
@@ -166,11 +188,13 @@ export class Hub {
         this.db
           .prepare("INSERT INTO account(id,provider,mode,priority,enabled,keyRef) VALUES(?,?,?,?,?,?)")
           .run(a.id, a.provider, a.mode, a.priority, +a.enabled, a.keyRef ?? null);
+        if (a.mode === "local")
+          this.db.prepare("INSERT INTO local_endpoint VALUES(?,?,?)").run(a.id, a.baseUrl, a.model);
         if (a.alias) this.#saveAlias(a.id, a.alias);
         // A transfer initializes a brand-new directory exclusively, before the
         // row becomes visible to another connection. Never reuse an orphan.
         if (initialize) initialize(a);
-        if (a.mode !== "system") privateDir(path.join(this.profiles, a.id));
+        if (a.mode === "profile" || a.mode === "key") privateDir(path.join(this.profiles, a.id));
         return this.get(a.id);
       });
     } catch (e) {
@@ -181,26 +205,44 @@ export class Hub {
   }
   get(id) {
     const row = this.db
-      .prepare("SELECT * FROM account WHERE id=? AND mode!='archived'")
+      .prepare(selectAccounts + " WHERE a.id=? AND a.mode!='archived'")
       .get(accountId.parse(id));
     if (!row) throw Error("Unknown account");
-    return { ...row, enabled: !!row.enabled };
+    return readAccount(row);
   }
   list() {
     return this.db
-      .prepare("SELECT * FROM account WHERE mode!='archived' ORDER BY priority,mode='key',id")
+      .prepare(selectAccounts + " WHERE a.mode!='archived' ORDER BY a.priority,a.mode='key',a.id")
       .all()
-      .map((row) => ({ ...row, enabled: !!row.enabled }));
+      .map(readAccount);
   }
   update(id, patch) {
-    this.get(id);
     const p = accountPatch.parse(patch);
-    this.db
-      .prepare(
-        "UPDATE account SET priority=coalesce(?,priority),enabled=coalesce(?,enabled) WHERE id=? AND mode!='archived'",
-      )
-      .run(p.priority ?? null, p.enabled === undefined ? null : +p.enabled, accountId.parse(id));
-    return this.get(id);
+    return this.transaction(() => {
+      const a = this.get(id);
+      if (p.baseUrl !== undefined || p.model !== undefined) {
+        if (a.mode !== "local") throw Error("Incompatible account for local model");
+        const baseUrl = p.baseUrl ?? a.baseUrl;
+        const model = p.model ?? a.model;
+        if (baseUrl !== a.baseUrl || model !== a.model) {
+          // A probe or chat must stay on the endpoint it started with. The write
+          // transaction also keeps new leases out until both changes commit.
+          const leases = this.db
+            .prepare("SELECT pid,expires FROM lease WHERE name IN (?,?) OR name GLOB ?")
+            .all("auth:" + id, "probe:" + id, "use:" + id + ":*");
+          if (leases.some(leaseAlive)) throw new BusyError("Local model in use");
+          this.db
+            .prepare("UPDATE local_endpoint SET baseUrl=?,model=? WHERE accountId=?")
+            .run(baseUrl, model, id);
+          this.clearLoginState(id);
+          this.markLoginChange(id);
+        }
+      }
+      this.db
+        .prepare("UPDATE account SET priority=coalesce(?,priority),enabled=coalesce(?,enabled) WHERE id=?")
+        .run(p.priority ?? null, p.enabled === undefined ? null : +p.enabled, id);
+      return this.get(id);
+    });
   }
   recordProbe(id, status) {
     this.db.prepare("UPDATE account SET status=?,checkedAt=? WHERE id=?").run(status, Date.now(), id);
@@ -422,6 +464,10 @@ CREATE TABLE IF NOT EXISTS account(
   enabled INTEGER NOT NULL, keyRef TEXT UNIQUE, status TEXT NOT NULL DEFAULT 'unchecked', checkedAt INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS system_login ON account(provider) WHERE mode='system';
+CREATE TABLE IF NOT EXISTS local_endpoint(
+  accountId TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+  baseUrl TEXT NOT NULL, model TEXT NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS account_registration(
   accountId TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE, registration TEXT NOT NULL
 ) STRICT;

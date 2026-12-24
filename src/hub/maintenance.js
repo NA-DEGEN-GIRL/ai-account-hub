@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { acquire, withCliUse } from "./locks.js";
-import { providers } from "./store.js";
+import { cliProviders } from "./store.js";
 import { createCliManager } from "./cli-manager.js";
 import { modelCatalog } from "./model-catalog.js";
 import { SettingsError, readSettings, saveDefaults } from "./model-defaults.js";
 
-const providerRequest = z.object({ provider: z.enum(providers) }).strict();
+const providerRequest = z.object({ provider: z.enum(cliProviders) }).strict();
 const checkRequest = providerRequest.extend({ latest: z.boolean().default(false) });
 const updateRequest = providerRequest.extend({
   confirm: z.literal(true),

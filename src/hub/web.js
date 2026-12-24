@@ -8,12 +8,15 @@ import { probe } from "./accounts.js";
 import { authManager, AuthError, checkPins, cliPath } from "./auth.js";
 import { hasPrivateKey, isPrivateKeyRef, managePrivateKey } from "./private-keys.js";
 import { readIdentity } from "./identity.js";
+import { localBaseUrl } from "./local-config.js";
+import { listLocalModels, localProbeFailure } from "./local-chat.js";
 import { removeAccount } from "./remove-account.js";
 import { BusyError, serialized } from "./locks.js";
 import { providers } from "./store.js";
 import { maintenance } from "./maintenance.js";
 import { SettingsError } from "./model-defaults.js";
 
+const localModelsRequest = z.strictObject({ baseUrl: localBaseUrl });
 const assets = new Map([
   ["/", "index.html"],
   ["/app.js", "app.js"],
@@ -25,7 +28,10 @@ const mime = { html: "text/html", js: "text/javascript", css: "text/css" };
 export function serviceToken(hub, name = "admin") {
   const file = path.join(hub.home, name + ".secret");
   try {
-    writeFileSync(file, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
+    writeFileSync(file, randomBytes(32).toString("base64url"), {
+      flag: "wx",
+      mode: 0o600,
+    });
   } catch (e) {
     if (e.code !== "EEXIST") throw e;
   }
@@ -168,9 +174,32 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
       if (route.startsWith("/api/cli/") || route === "/api/settings" || route.startsWith("/api/settings/"))
         return reply(res, 200, await manage(route, data));
       switch (route) {
+        case "/api/local/models": {
+          const { baseUrl } = localModelsRequest.parse(data);
+          try {
+            const models = await listLocalModels(baseUrl, hub.stopping.signal);
+            return reply(res, 200, { models });
+          } catch (error) {
+            const status = localProbeFailure(error);
+            const message = {
+              "local-unreachable": "서버에 연결할 수 없습니다. 주소와 실행 상태를 확인하세요.",
+              "local-tls": "로컬 서버의 TLS 인증서를 확인하세요.",
+              "local-invalid": "서버가 OpenAI 호환 모델 목록을 반환하지 않았습니다.",
+              "local-timeout": "서버가 8초 안에 모델 목록을 반환하지 않았습니다.",
+              "local-interrupted": "목록을 받는 중 서버와의 연결이 끊어졌습니다.",
+            }[status];
+            return reply(res, 502, {
+              error:
+                message ??
+                (status.startsWith("local-http-")
+                  ? "모델 목록 요청에 서버가 HTTP " + status.slice(-3) + " 오류를 반환했습니다."
+                  : "모델 목록을 불러오지 못했습니다. 서버 주소와 실행 상태를 확인하세요."),
+            });
+          }
+        }
         case "/api/identity": {
           const a = hub.get(data.id);
-          if (a.mode === "key") return reply(res, 200, { identity: null });
+          if (a.mode === "key" || a.mode === "local") return reply(res, 200, { identity: null });
           const busy = { identity: null, busy: true };
           if (auth.status(a.id).state === "pending") return reply(res, 200, busy);
           if (!identities.has(a.id)) {
@@ -253,13 +282,31 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
             error:
               "계정이 사용 중이거나 변경되었습니다. 실행 중인 세션을 종료하고 새로고침한 후 다시 시도하세요.",
           });
-        return reply(res, 400, { error: "계정 정보와 API 키 형식, 저장 폴더 권한을 확인하세요." });
+        return reply(res, 400, {
+          error: "계정 정보와 API 키 형식, 저장 폴더 권한을 확인하세요.",
+        });
       }
       if (e instanceof SettingsError) return reply(res, e.status, { error: e.message });
+      if (route === "/api/local/models")
+        return reply(res, 400, {
+          error: "이 기기의 로컬 서버 주소와 /v1 경로를 확인하세요.",
+        });
+      if (
+        (route === "/api/accounts" || route === "/api/update") &&
+        e instanceof z.ZodError &&
+        e.issues.some((issue) => ["baseUrl", "model"].includes(issue.path[0]))
+      )
+        return reply(res, 400, {
+          error: "이 기기의 로컬 서버 주소(/v1)와 모델 ID를 확인하세요.",
+        });
       if (e instanceof BusyError)
-        return reply(res, 409, { error: "계정 작업이 진행 중입니다. 완료 후 다시 시도하세요." });
+        return reply(res, 409, {
+          error: "계정 작업이 진행 중입니다. 완료 후 다시 시도하세요.",
+        });
       if (e.message.startsWith("Account names changed"))
-        return reply(res, 409, { error: "다른 창에서 이름을 변경했습니다. 새로고침한 뒤 다시 시도하세요." });
+        return reply(res, 409, {
+          error: "다른 창에서 이름을 변경했습니다. 새로고침한 뒤 다시 시도하세요.",
+        });
       if (e.message.startsWith("Account name"))
         return reply(res, 400, {
           error:

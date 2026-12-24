@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
-import { Hub, defaultHome, providers } from "../src/hub/store.js";
+import { Hub, defaultHome, cliProviders } from "../src/hub/store.js";
 import {
   frames,
   send,
@@ -30,7 +30,7 @@ try {
     const env = readFileSync("/proc/" + pid + "/environ", "utf8").split("\0");
     // Validate partial model defaults against the running service's inherited
     // choices, even when the SSH shell uses different environment settings.
-    const modelSettings = providers.flatMap((id) =>
+    const modelSettings = cliProviders.flatMap((id) =>
       ["MODEL", "EFFORT"].map((field) => `LLM_ROUTER_MCP_${id.toUpperCase()}_${field}`),
     );
     for (const name of ["AI_HUB_HOME", "PATH", "AI_HUB_CODEX_MODEL", ...modelSettings]) {

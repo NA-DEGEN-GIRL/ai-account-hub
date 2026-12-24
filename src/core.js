@@ -1,4 +1,5 @@
 import { current } from "./hub/context.js";
+import { askLocal } from "./hub/local-chat.js";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -11,7 +12,7 @@ import { HOST_SESSION_ENV, childEnv, findExecutable, resolveTmuxArgv, runCommand
 import {
   PROVIDERS, normalizeProvider, providerConfig, defaultWorkDir, resolveModel, resolveEffort, effortArgs,
   resolvePermissions, resolveInputMode, resolveOutputMode, resolveLaunch, requestDirFor, shellQuote,
-  filePointerLine, headlessInput
+  filePointerLine, headlessInput, normalizeHeadlessProvider, currentLocalAccount
 } from "./providers.js";
 export * from "./providers.js";
 export { listRequests, pruneState } from "./history.js";
@@ -472,7 +473,7 @@ export async function capturePane(options = {}) {
 }
 
 export async function writeInputFile(options = {}) {
-  const provider = options.provider ? normalizeProvider(options.provider) : "shared";
+  const provider = options.provider ? normalizeHeadlessProvider(options.provider) : "shared";
   const markdown = options.markdown;
   if (typeof markdown !== "string" || markdown.length === 0) {
     throw new LlmRouterError("markdown must be a non-empty string");
@@ -1096,8 +1097,49 @@ export async function tmuxAsk(options = {}) {
   return { ...sent, ...waited, mode: "tmux" };
 }
 
+// HTTP chat takes the user text directly. CLI prompts contain filesystem
+// paths and completion markers which a text-only endpoint does not need.
+async function localHeadlessAsk(options) {
+  const { account, hub } = current();
+  if (account?.provider !== "local" || account.mode !== "local")
+    throw new LlmRouterError("Local chat requires a managed local account");
+  const provider = "local";
+  const nonce = options.nonce ?? makeNonce();
+  validateNonce(nonce);
+  throwIfAborted(options.signal);
+  const timeoutMs = normalizeTimeout(options.timeoutMs, DEFAULT_HEADLESS_TIMEOUT_MS);
+  const { inputPath, markdown } = await readInput(options, provider, hub.state);
+  const metadata = {
+    provider, nonce, mode: "headless", inputPath, inputMode: "http",
+    promptBytes: Buffer.byteLength(markdown), model: account.model, requestedModel: options.model ?? null
+  };
+  return trackRequest(requestDirFor(provider, hub.state), metadata, async () => {
+    const started = Date.now();
+    try {
+      const result = await withHeadlessProgress({ displayName: "local model" }, options.onProgress, () => {
+        // Reading a prompt and reserving its nonce both yield after preflight.
+        // Check the selected endpoint again immediately before the POST.
+        const live = currentLocalAccount(hub, account);
+        if (!live.enabled) throw new LlmRouterError("Local account was disabled before submission");
+        return askLocal(live, { prompt: markdown, model: options.model, timeoutMs }, options.signal);
+      });
+      const response = await writeResponseFile({ provider, stateDir: hub.state, nonce, answer: result.answer });
+      return publicResult({
+        ...metadata, ...result, success: true, elapsedMs: Date.now() - started,
+        responsePath: response.responsePath, responseBytes: response.bytes
+      });
+    } catch (error) {
+      if (error.name === "TimeoutError" || options.signal?.reason?.name === "TimeoutError")
+        throw new LlmRouterError("Local chat timed out", { timedOut: true });
+      throwIfAborted(options.signal);
+      throw error;
+    }
+  });
+}
+
 export async function headlessAsk(options = {}) {
-  const provider = normalizeProvider(options.provider);
+  const provider = normalizeHeadlessProvider(options.provider);
+  if (provider === "local") return localHeadlessAsk(options);
   const config = providerConfig(provider);
   const stateDir = path.resolve(options.stateDir || defaultStateDir());
   const timeoutMs = normalizeTimeout(options.timeoutMs, DEFAULT_HEADLESS_TIMEOUT_MS);
@@ -1956,8 +1998,7 @@ async function writeIfChanged(filePath, content) {
 }
 
 async function writeResponseFile({ provider, stateDir, nonce, answer }) {
-  const config = providerConfig(provider);
-  const responseDir = path.join(stateDir, "responses", config.id);
+  const responseDir = path.join(stateDir, "responses", normalizeHeadlessProvider(provider));
   await ensurePrivateDir(responseDir);
   const responsePath = path.join(responseDir, `${safeFilePart(nonce)}.response.md`);
   if (answer == null) return { responsePath: null, bytes: 0 };

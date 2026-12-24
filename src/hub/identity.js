@@ -67,7 +67,7 @@ async function identity(hub, a, signal) {
 
 export async function readIdentity(hub, a, signal) {
   signal?.throwIfAborted();
-  if (a.mode === "key") return null;
+  if (a.mode === "key" || a.mode === "local") return null;
   let value = null;
   try {
     value = await withAccount(hub, a, () => identity(hub, a, signal));

@@ -241,6 +241,7 @@ export async function changeLogin(
     sessionExists = hasSession,
   } = {},
 ) {
+  if (a.mode === "local") throw new AuthError("로컬 모델은 로그인 없이 사용합니다.");
   if (a.mode === "key") throw new AuthError("API 키 계정은 계정 관리에서 설정하세요.");
   if (!["login", "logout", "relogin"].includes(action)) throw new AuthError("지원하지 않는 작업입니다.");
   const release = acquire(hub, "auth:" + a.id, { excludes: "use:" + a.id + ":*" });
@@ -302,6 +303,7 @@ export function authManager(hub, perform = changeLogin) {
   function begin(data) {
     const { id, action } = request.parse(data);
     const a = hub.get(id);
+    if (a.mode === "local") throw new AuthError("로컬 모델은 로그인 없이 사용합니다.");
     if (a.mode === "key") throw new AuthError("API 키 계정은 계정 관리에서 설정하세요.");
     if (hub.draining) throw new AuthError("서버가 종료 중입니다.");
     if (status(id).state === "pending") throw new AuthError("이미 인증 작업이 진행 중입니다.");

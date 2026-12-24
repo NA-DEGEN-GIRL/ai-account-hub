@@ -3,7 +3,7 @@ import path from "node:path";
 import { setImmediate as pollIO } from "node:timers/promises";
 import { z } from "zod";
 import { readIdentity } from "./identity.js";
-import { accountId, accountInput, providers } from "./store.js";
+import { accountId, accountInput, cliProviders as providers } from "./store.js";
 import { acquire, serialized, withStableLogin, withCliUse } from "./locks.js";
 import { emailKey, fingerprint, installLogin, loginDescriptor, selectedLogin } from "./transfer-login.js";
 import { snapshotTransferSettings, applyTransferSettings } from "./transfer-settings.js";
@@ -115,8 +115,11 @@ export async function inventory(hub, source = false, env = process.env, includeS
       .all()
       .map((row) => [row.accountId, row.alias]),
   );
+  // Loopback URLs point at this machine. Keep IDs reserved to avoid collisions,
+  // but never include the model, address or local settings in a transfer.
+  const transferable = hub.list().filter((a) => a.mode !== "local");
   const accounts = await Promise.all(
-    hub.list().map(async (a) => {
+    transferable.map(async (a) => {
       let identity = null,
         busy = false;
       let key = null;

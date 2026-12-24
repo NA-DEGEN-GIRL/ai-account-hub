@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { providers, purposes, supports } from "./store.js";
+import { cliProviders as providers, purposes, supports } from "./store.js";
 import { readDefaults } from "./model-defaults.js";
 import { copyDefaults } from "./transfer-settings.js";
 import { fingerprint } from "./transfer-login.js";

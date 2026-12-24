@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { readDefaults, readSettings, saveDefaults, SettingsError } from "./model-defaults.js";
-import { accountId, providers, purposes, supports } from "./store.js";
+import { accountId, cliProviders as providers, purposes, supports } from "./store.js";
 
 const unique = (values) => new Set(values).size === values.length;
 const providerNames = z.array(z.enum(providers)).max(providers.length);

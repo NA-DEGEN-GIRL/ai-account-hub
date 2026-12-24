@@ -1,0 +1,184 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { once } from "node:events";
+import { askLocal, completeLocal, listLocalModels, probeLocal } from "../src/hub/local-chat.js";
+
+async function endpoint(t, route, host = "127.0.0.1") {
+  const server = http.createServer(async (req, res) => {
+    const data = [];
+    for await (const part of req) data.push(part);
+    assert.equal(req.headers.authorization, undefined);
+    assert.equal(req.headers.cookie, undefined);
+    route(req.url, res, data.length ? JSON.parse(Buffer.concat(data)) : undefined);
+  });
+  server.listen(0, host);
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return {
+    mode: "local",
+    provider: "local",
+    model: "lab/model:8b",
+    baseUrl: "http://localhost:" + server.address().port + "/v1/",
+  };
+}
+
+test("local model discovery filters untrusted IDs, preserves order and ignores extra response fields", async (t) => {
+  const a = await endpoint(t, (url, res) => {
+    assert.equal(url, "/v1/models");
+    res.end(
+      JSON.stringify({
+        data: [
+          null,
+          {},
+          { id: "x\nx" },
+          { id: "x".repeat(257) },
+          { id: "beta" },
+          { id: "lab/model:8b" },
+          { id: "beta" },
+        ],
+      }),
+    );
+  });
+  assert.deepEqual(await listLocalModels(a.baseUrl), ["beta", a.model]);
+  assert.equal(await probeLocal(a), "ready");
+  assert.equal(await probeLocal({ ...a, model: "other" }), "model-missing");
+});
+
+test("localhost can reach IPv6-only loopback without resubmitting a prompt", async (t) => {
+  let posts = 0;
+  let a;
+  try {
+    a = await endpoint(
+      t,
+      (url, res) => {
+        if (url === "/v1/models") return res.end(JSON.stringify({ data: [{ id: "lab/model:8b" }] }));
+        posts++;
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }));
+      },
+      "::1",
+    );
+  } catch (error) {
+    if (["EAFNOSUPPORT", "EADDRNOTAVAIL"].includes(error.code)) return t.skip("IPv6 disabled");
+    throw error;
+  }
+  assert.equal(await probeLocal(a), "ready");
+  assert.equal((await askLocal(a, { prompt: "hi" })).answer, "ok");
+  assert.equal(posts, 1);
+});
+
+test("model checks distinguish response errors without disclosing a server message", async (t) => {
+  let n = 0;
+  const a = await endpoint(t, (_, res) => {
+    if (n++ === 0) res.writeHead(401);
+    res.end("private");
+  });
+  assert.equal(await probeLocal(a), "local-http-401");
+  assert.equal(await probeLocal(a), "local-invalid");
+});
+
+test("each local ask starts with exactly its own prompt and returns only the answer and numeric usage", async (t) => {
+  const sent = [];
+  const a = await endpoint(t, (_, res, data) => {
+    sent.push(data);
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: "Hello",
+              reasoning_content: "private",
+            },
+          },
+        ],
+        usage: { prompt_tokens: 8, total_tokens: 12, more: "private" },
+      }),
+    );
+  });
+  for (const prompt of ["first", "second"]) {
+    const result = await askLocal(a, { prompt });
+    assert.deepEqual(result, {
+      provider: "local",
+      model: a.model,
+      answer: "Hello",
+      usage: { prompt_tokens: 8, total_tokens: 12 },
+    });
+    assert.deepEqual(sent.at(-1), {
+      model: a.model,
+      stream: false,
+      messages: [{ role: "user", content: prompt }],
+    });
+  }
+  await assert.rejects(() => askLocal(a, { prompt: "bad", model: "other" }), /does not match/);
+  await assert.rejects(() => askLocal({ ...a, enabled: false }, { prompt: "disabled" }), /enabled/);
+  assert.equal(sent.length, 2);
+});
+
+test("local transport never follows redirects, reflects response bodies or accepts partial chat answers", async (t) => {
+  let count = 0;
+  const a = await endpoint(t, (_, res) => {
+    const step = count++;
+    if (step === 0) {
+      res.writeHead(302, { Location: "/elsewhere" });
+      res.end("private body");
+    } else if (step === 1) res.end("private body");
+    else if (step === 2)
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: { role: "assistant", content: "private" },
+              finish_reason: "length",
+            },
+          ],
+        }),
+      );
+    else if (step === 3) res.end("x".repeat(1024 * 1024 + 10));
+    else res.end("{}");
+  });
+  await assert.rejects(() => askLocal(a, { prompt: "a" }), /^Error: Local model server HTTP 302$/);
+  assert.equal(count, 1);
+  await assert.rejects(() => askLocal(a, { prompt: "b" }), /Invalid JSON/);
+  await assert.rejects(() => askLocal(a, { prompt: "c" }), /truncated/);
+  await assert.rejects(() => listLocalModels(a.baseUrl), /too large/);
+  await assert.rejects(() => askLocal(a, { prompt: "d" }), /Missing assistant/);
+});
+
+test("local client tool calls are handed to the calling harness and never executed by the transport", async (t) => {
+  const action = {
+    id: "call_one",
+    type: "function",
+    function: { name: "test_tool", arguments: "{}" },
+  };
+  const tools = [
+    {
+      type: "function",
+      function: {
+        name: "test_tool",
+        parameters: { type: "object", properties: {} },
+      },
+    },
+  ];
+  const a = await endpoint(t, (_, res, data) => {
+    assert.deepEqual(data.tools, tools);
+    assert.equal(data.tool_choice, "auto");
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            message: { role: "assistant", content: null, tool_calls: [action] },
+          },
+        ],
+      }),
+    );
+  });
+  const reply = await completeLocal(a, {
+    messages: [{ role: "user", content: "test" }],
+    tools,
+  });
+  assert.deepEqual(reply.message.tool_calls, [action]);
+});

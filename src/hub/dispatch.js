@@ -14,9 +14,10 @@ import { hasSession, normalizeProvider, resolveSessionName, validateSessionName 
 import { withAccount, withHub } from "./context.js";
 import { NotSubmitted, route } from "./accounts.js";
 import { routeVideo } from "./videos.js";
-import { LlmRouterError } from "../runtime.js";
+import { LlmRouterError, normalizeTimeout, throwIfAborted } from "../runtime.js";
 import { acquire, pin, pinned, serialized, unpin, withCliUse } from "./locks.js";
 import { scopedInput } from "./paths.js";
+import { normalizeLocalModel } from "./local-config.js";
 
 const direct = new Set([
   "llm_list_providers",
@@ -36,6 +37,7 @@ const media = {
 };
 
 function destination(name, input) {
+  if (name === "llm_headless_ask" && input.provider === "local") return ["local", "chat"];
   if (name === "image_generate" || name === "image_edit") return [imageProvider(input.provider), "image"];
   return media[name] || [normalizeProvider(input.provider), "chat"];
 }
@@ -152,15 +154,23 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     );
   }
   const paid = name === "image_generate" || name === "image_edit" || media[name]?.[1] === "video";
+  const localChat = name === "llm_headless_ask" && input.provider === "local";
   if (http || !direct.has(name)) {
     const signals = [hub.stopping.signal, extra?.signal].filter(Boolean);
+    // Cover queued probes and fallback as well as the chat request itself.
+    if (localChat && input.timeoutMs !== undefined)
+      signals.push(AbortSignal.timeout(normalizeTimeout(input.timeoutMs)));
     extra = { ...extra, signal: AbortSignal.any(signals) };
   }
   // Controllers run outside this process. Make headless work, searches
   // and slow preflight checks visible to their stop/restart guard.
   const release = http && !direct.has(name) ? acquire(hub, "request:" + randomUUID()) : null;
   const run = () => dispatchRequest(hub, name, input, extra, handler, http, paid);
-  const guarded = async () => (direct.has(name) ? run() : withCliUse(hub, destination(name, input)[0], run));
+  const guarded = async () => {
+    if (direct.has(name)) return run();
+    const [provider] = destination(name, input);
+    return provider === "local" ? run() : withCliUse(hub, provider, run);
+  };
   const request = guarded().then((result) => {
     if (name === "llm_requests")
       return {
@@ -169,11 +179,18 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
       };
     return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
   });
-  // Let cancelled analysis jobs finish recording their status before closing SQLite.
-  if (!http && !paid && name !== "video_understand") return request;
+  // Let cancelled analysis jobs and local requests finish recording status before closing SQLite.
+  if (!http && !paid && name !== "video_understand" && !localChat) return request;
   hub.activeRequests.add(request);
   try {
     return await request;
+  } catch (error) {
+    if (localChat && extra.signal.aborted) {
+      if (extra.signal.reason?.name === "TimeoutError")
+        throw new LlmRouterError("Local chat timed out", { timedOut: true });
+      throwIfAborted(extra.signal);
+    }
+    throw error;
   } finally {
     hub.activeRequests.delete(request);
     release?.();
@@ -205,7 +222,12 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     );
   if (direct.has(name)) return withHub(hub, call);
   const [provider, purpose] = destination(name, args);
-  applyDefaults(hub, name, provider, purpose, args);
+  if (provider === "local") {
+    for (const key of ["effort", "cwd", "inputMode"]) {
+      if (args[key] !== undefined) throw Error(key + " is not supported for local text chat");
+    }
+    if (args.model !== undefined) args.model = normalizeLocalModel(args.model);
+  } else applyDefaults(hub, name, provider, purpose, args);
   if (purpose === "image") {
     const prior = imageReplay(hub, await prepareImage(args, name === "image_edit"), args);
     if (prior)
@@ -241,7 +263,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   const signal = extra?.signal;
   async function invoke(account, session) {
     const grokFallback = !!args.autoVideoIdentity && provider === "grok" && !args.replayOnly;
-    return route(hub, { provider, purpose, account, signal, grokFallback }, async (a) => {
+    return route(hub, { provider, purpose, account, signal, grokFallback, model: args.model }, async (a) => {
       if (
         grokFallback &&
         a.mode === "key" &&
