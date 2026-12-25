@@ -1,5 +1,239 @@
 # AI Account Hub
 
+**English** · [한국어](#한국어)　|　[Skills](#included-skills) · [Quick start](#quick-start) · [MCP setup](#connect-an-mcp-client)
+
+**Use several AI services from the chat you already have open.** AI Account Hub is a local multi-account manager and Model Context Protocol (MCP) server for Windows and Ubuntu. It connects an AI assistant to your other accounts, local models and media tools.
+
+For example, while coding in Codex, you can ask it to get a second opinion.
+
+> Ask Claude and Gemini to review my changes independently. Show me the problems they both found first, then explain where they disagree.
+
+Codex sends the relevant changes to each reviewer through Hub and compares their answers in the same conversation. You can keep working in one window.
+
+## Included skills
+
+A skill tells your assistant how to use your references and check the result. These four skills prefer a matching tool in your current chat when it can handle the whole request. Say **“via Hub MCP”** to use your Hub accounts.
+
+| Skill | What it does | Try asking |
+| --- | --- | --- |
+| [`$hub-imagegen`](skills/hub-imagegen/SKILL.md) | Generate and edit images with OpenAI or Gemini (Nano Banana). | “Draw this character twice, once with GPT and once with Nano Banana.” |
+| [`$hub-videogen`](skills/hub-videogen/SKILL.md) | Generate video with Muse or Grok. Continue an existing clip with Muse. | “Make a six-second clip of this train leaving the station. Use this photo for the opening shot.” |
+| [`$hub-video-understanding`](skills/hub-video-understanding/SKILL.md) | Inspect footage and audio, find timestamps or compare clips. Hub uses Codex Video Understanding. | “Find the first moment the sound falls out of sync in this gameplay recording.” |
+| [`$hub-soundgen`](skills/hub-soundgen/SKILL.md) | Make sound effects, ambience and instrumental music with OpenAI Sound. | “Make a short sound effect of a gold coin bouncing on stone.” |
+
+Even a local model that can’t watch video can use a tool-enabled client to ask Codex to inspect the recording, then use the timestamps to investigate the bug. [How skills choose tools](#how-skills-choose-tools) · [Install the skills](#install-the-skills)
+
+**Choose a different account order for each task.** With two Codex accounts, you might use `1 → 2` for chat and `2 → 1` for video analysis. If Hub confirms that account 2 is out of quota before analysis starts, it can try account 1.
+
+Hub runs on your PC or server. Your chat app needs MCP support to call Hub. Content you delegate goes to the selected service and may use your quota or incur charges.
+
+## Quick start
+
+To run Hub from a checkout, use **Node.js 22.13 or later** on Windows or Ubuntu Server. Install the CLI for each service you plan to use with a login. Hub video analysis and sound generation require the Codex CLI and a ChatGPT login. You can generate and edit images with an OpenAI API key without installing Codex.
+
+From the repository root, run the following commands.
+
+```shell
+npm ci --ignore-scripts
+node bin/ai-account-hub.js init --adopt
+node bin/ai-account-hub.js probe
+node bin/ai-account-hub.js serve
+```
+
+Open the [local dashboard](http://127.0.0.1:4765/) to manage accounts and routing. The dashboard opens without an admin key. HTTP MCP requires a separate token. [Connect your assistant](#connect-an-mcp-client) to start using Hub in a chat.
+
+**Run Hub only on a trusted, single-user machine.** Hub listens on `127.0.0.1` and checks browser origins. Other users or processes that can access the local port can change your settings. Keep the dashboard off the LAN and the public internet. Use an [SSH tunnel](docs/desktop.md#ssh-연결) for Ubuntu.
+
+`--adopt` registers one standard CLI login location per provider for the current OS user. It ignores profile overrides such as `CODEX_HOME` in the calling shell. Each CLI manages its own credentials. Register API keys separately. If a login fails, sign in to the affected account and run `probe` again.
+
+Hub stores data in `~/.local/state/ai-account-hub` by default. Use `AI_HUB_HOME` or `--home` to choose a dedicated directory. Avoid existing document folders and repository roots. Hub restricts access with NTFS permissions on Windows and owner-only permissions on Ubuntu. Run the CLI and server as the same user with the same data directory.
+
+### Windows desktop app
+
+Once [the desktop app is installed](docs/desktop.md), double-click **AI Account Hub**. **이 PC** starts the local Hub automatically. **SSH 연결** opens a remote Hub. Each machine keeps its own accounts and model settings. The labels below match the Korean interface.
+
+- **계정 전송 → 신규 계정** copies file-based Codex and Claude logins from Windows to the SSH server. Switch on **인증 정보 복사** to include selected API keys. Copied keys start disabled on the server. [Transfer precautions](docs/desktop.md#계정-전송)
+- **계정 전송 → 기존 계정 설정** copies routing order and saved model and effort defaults in either direction for services with matching accounts. Credentials and enabled states stay in place. [Copy settings](docs/desktop.md#기존-계정-설정)
+- **계정 추가 → API 키 → 직접 입력** saves a key. Use **계정 관리** to replace or delete a key or remove an account registration. [What gets deleted](docs/operations.md#계정-삭제)
+- **계정 추가 → 로컬 모델** registers a model from an OpenAI-compatible server on the same machine. You can register several models from one server. [Local models](#local-models)
+
+The dashboard, account CLI, stdio server and Streamable HTTP server are all included. Hub runs independently of the previous account manager and router.
+
+## Connect an MCP client
+
+For stdio, set the command to `node` and pass the absolute path to `bin/ai-account-hub.js` followed by `mcp`. For example, in a Codex profile’s `config.toml`, replace the example path with your checkout.
+
+```toml
+[mcp_servers.account-hub]
+command = "node"
+args = ["C:/src/ai-account-hub/bin/ai-account-hub.js", "mcp"]
+tool_timeout_sec = 1800
+```
+
+For Streamable HTTP, `node bin/ai-account-hub.js serve` starts the dashboard and `http://127.0.0.1:4765/mcp`. Run `node bin/ai-account-hub.js token mcp` to obtain the Bearer token. The Ubuntu installer defaults to port 4766. Replace `hub-host` with your SSH alias in `ssh -N -L 127.0.0.1:4766:127.0.0.1:4766 hub-host` to forward it locally.
+
+Hub reads local files from the `exchange` directory in its data folder and from `AI_HUB_WORKSPACES`. Separate roots with a semicolon on Windows or a colon on Linux. Stdio also includes the working directory. HTTP disallows arbitrary commands and workspace trust approvals. The managed server uses one state directory. Only trusted stdio clients can opt into custom tmux commands with `AI_HUB_ALLOW_COMMANDS=1`.
+
+Use `hub_accounts` to see account IDs and explicit routing orders. The [17 compatible router tools](docs/router.md) are also available. The standalone executable and its default permissions apply to compatibility mode only. Managed Hub restricts execution per provider. To call a tool once with the MCP schema, pipe one JSON object to `node bin/ai-account-hub.js call TOOL`.
+
+### Install the skills
+
+Run this from the project root **on the machine running your chat client**. Use the parent directory your client searches for skills. This example works in PowerShell and Bash for clients that read `~/.agents/skills`.
+
+```shell
+node scripts/install-skills.js --target "$HOME/.agents/skills"
+```
+
+Restart the client or refresh its skills. Run the same command after an update. The installer manages only the four Hub skills and leaves built-in skills such as `imagegen` alone. Clients that support MCP resources can also read the instructions directly from Hub. [Installation and resource paths](docs/skills.md)
+
+## How skills choose tools
+
+A skill first checks whether the current model and the available tool come from the same provider and can handle the entire request. If they can, it uses the current login. Otherwise, it looks for a suitable Hub route before starting work. Say **“via Hub MCP”** or **“use my Hub account order”** to go straight to Hub. Direct MCP calls always run on Hub.
+
+For example, in Antigravity with Gemini, `$hub-imagegen` prefers the built-in Nano Banana tool. Asking for GPT sends the job to OpenAI through Hub. Asking for “Gemini via Hub MCP” uses an Antigravity account registered in Hub.
+
+Asking for “both Muse and Grok” or “one image each from GPT and Nano Banana” creates two independent jobs. Each may incur a charge. If one fails, the other result is still available.
+
+## Local models
+
+Start an OpenAI-compatible model server on the machine running Hub. In **모델 · CLI → 로컬 모델**, add or edit a model. Enter a base URL such as `http://localhost:8000/v1`, fetch the list and select a model ID. Adjust the port and ID for your server. You can also enter the ID manually while the server is offline.
+
+- The server must support `GET /v1/models` and `POST /v1/chat/completions` without authentication. **모델 확인** checks that the ID is listed. It does not send a chat request.
+- `localhost` resolves only to IPv4 or IPv6 loopback. Use `127.0.0.1` or `[::1]` to pin the address. Hub rejects HTTP and HTTPS redirects. When managing Ubuntu over SSH, the URL refers to Ubuntu. Account transfers skip local models.
+- Set the order in **호출 순서 → 로컬 모델**. Hub checks other local entries only until it selects an available model. It stays local. An account ID selects one entry, and a model ID restricts selection to exact matches.
+- Set reasoning effort per account in **계정 추가** or **모델 관리**. **서버 기본값** omits `reasoning_effort` and preserves the behavior of existing registrations. Hub displays the choices and default when `/v1/models` returns `reasoning_efforts` and `default_reasoning_effort`. Otherwise, check what your server supports.
+- Override effort for one `llm_headless_ask` call with `"effort":"high"`. Hub checks the request first, then the selected account’s setting, then the server default. The server can change or reject the value. `requestedEffort` shows what Hub sent. `appliedEffort` shows what the server reported in `x-local-llm-reasoning-effort`, when available.
+
+To register a local model from the terminal, replace the URL and model ID below. Optionally append `--effort high` to the registration command.
+
+```shell
+node bin/ai-account-hub.js add local local-01 --base-url http://localhost:8000/v1 --model example-model
+node bin/ai-account-hub.js probe local-01
+```
+
+Each `llm_headless_ask` call starts a fresh conversation. Try these MCP arguments.
+
+```json
+{"provider":"local","account":"local-01","markdown":"What is 17 plus 26? Reply with just the number."}
+```
+
+Hub omits `max_tokens` by default. Server and model limits still apply. A response with `finish_reason=length` raises `LOCAL_RESPONSE_TRUNCATED`. Check the error’s `details` or `llm_requests` for `maxTokens` (`null` if omitted), requested effort and any reported effort or token counts. Hub discards the partial response, skips tool execution and does not retry automatically.
+
+This call handles one text request. It cannot run tmux, pass CLI options or execute tools on its own. To use Hub skills with a local model, the client must supply the [skill instructions](docs/skills.md) and handle tool calls. Delegating media work can send files to another service and incur charges.
+
+## Accounts and routing
+
+Open **계정 관리** on an account row to edit the display name and call ID, then select **이름 저장**. Hub also shows the login email when available.
+
+- **표시 이름** is a label for the dashboard, such as “Work” or “Personal”.
+- **호출 ID** is the identifier used by the CLI and the MCP `account` argument. Hub suggests an available ID such as `codex-01`. If you rename `codex-local` to `codex-home`, both IDs continue to point to the same account. The old ID stays reserved. Logins, sessions and routing order stay intact.
+
+In **호출 순서**, choose a service and task. Drag the handles or use **↑** and **↓**, then select **변경한 순서 저장**. **제외** removes an account from that task only. **추가** puts it back.
+
+Remove every account and choose **모두 제외하고 저장** to stop automatic selection for that task. Explicitly selected accounts and active sessions still work. Choose **기본 순서로 복원** and save to restore priority-based routing.
+
+For a second login, choose **계정 추가 → 새 로그인 전용 프로필**, then **로그인 · 관리**. Existing accounts offer login, re-login and logout under **계정 관리**. Signing out of **기본 CLI** affects other apps sharing that login. To pause an account in Hub, turn off **사용 중**. [Login instructions](docs/operations.md#로그인-관리)
+
+```shell
+node bin/ai-account-hub.js add codex codex-02 --priority 10
+node bin/ai-account-hub.js login codex-02 --device
+node bin/ai-account-hub.js route codex analysis codex-02 codex-local
+node bin/ai-account-hub.js route codex sound codex-02 codex-local
+node bin/ai-account-hub.js add codex openai-api --key-ref HUB_KEY_OPENAI
+node bin/ai-account-hub.js route codex image openai-api codex-02 codex-local
+node bin/ai-account-hub.js accounts
+node bin/ai-account-hub.js status
+```
+
+- You can register multiple profiles for `codex`, `claude`, `antigravity`, `grok` and `muse`. The CLI supports `login ID [--device]`, `relogin ID [--device]` and `logout ID`. Re-login signs out first. Cancelling midway leaves you signed out.
+- Set separate routes for `chat`, `analysis`, `image`, `video`, `sound` and `search` in the dashboard or with `route`. An explicit route uses only its listed accounts. The default favors lower priority numbers, then logins on a tie, then original registration IDs within a billing method. To mix logins and API keys for supported tasks, list them explicitly. Hub video analysis and sound generation accept only Codex logins.
+- Use `enable ID`, `disable ID` and `priority ID N` to manage accounts. The `account` argument pins a call to one account. Each tmux session stays with its starting account. Avoid reusing a profile directory for a different person.
+- Keys entered directly are stored **in plaintext** under `.private` in the Hub data directory, with access restricted to the OS user. You can also register a `HUB_KEY_*` environment variable by name. Finding a key or login file does not confirm remote authentication. Hub tracks requests locally. Check the provider for actual charges and remaining quota.
+- Profiles separate login settings. They cannot isolate untrusted code running as the same OS user. Use only trusted local users and MCP clients.
+
+## Models and CLI updates
+
+Open **모델 · CLI** at the top or beside an account group. These settings apply to all accounts on the connected Hub. Windows and Ubuntu save them independently.
+
+- **업데이트 확인** compares the installed CLI version with the latest one. **전체 업데이트 확인** checks all five services. If the installation method supports updates, finish active jobs, choose **업데이트** and confirm. Hub reads the installed version again afterward.
+- **기능별 기본값** lets you choose models and reasoning effort separately for chat, video analysis, image generation and editing, video generation and X search. **기본값 저장** applies defaults to omitted fields on new requests. Existing conversations keep their settings. To reset, choose **기본 설정으로 복원** and save.
+- For Codex, **이미지 · 로그인** selects the model that calls the image tool. **이미지 · API 키** selects the GPT Image version for the Images API and has no reasoning effort setting. Antigravity selects the Gemini model that calls its built-in image tool. It cannot pin a Nano Banana version. Model settings leave billing and routing unchanged. **영상 분석** supports `gpt-6.3-astra` and its supported effort levels.
+- **모델 목록 갱신** queries the installed CLIs and available keys. Newly discovered versions leave your saved choice unchanged. [Model discovery and update scope](docs/operations.md#모델과-cli-관리)
+
+## Sound effects, ambience and music
+
+Try asking [`$hub-soundgen`](skills/hub-soundgen/SKILL.md) for “40 seconds of instrumental music for exploring a dark dungeon.” GPT uses the current login when the official Sound tool is available. With a model such as DeepSeek, a tool-enabled client can send the request through Hub MCP. OpenAI Sound generates the audio.
+
+You can also make crowd ambience such as distant chatter at a theme park or cheers from the stands. The skill covers nonverbal sound and instrumental music. It excludes spoken dialogue.
+
+For Hub, enable the Sound plugin on your Codex login and set **호출 순서 → Codex → 사운드 생성**. If the connection drops, check `sound_status` on the same Hub. [Sound requests and results](docs/media.md#사운드-생성)
+
+[Extending a recording](docs/media.md#기존-녹음-이어-만들기) requires a client on the original Hub machine that can transfer the file to the official Sound tool. A standard MCP connection alone cannot complete that step.
+
+## Video generation
+
+[`$hub-videogen`](skills/hub-videogen/SKILL.md) supports the built-in video tools in Muse and Grok. On Hub, `video_generate` tries Muse first. It switches to Grok only if no account is available or Hub can confirm the job was never submitted. After a timeout or an uncertain submission, check the original service. For Hub jobs, use `video_status`. [First, middle and last frame examples](docs/media.md#영상-생성)
+
+## Video understanding and image generation
+
+[`$hub-video-understanding`](skills/hub-video-understanding/SKILL.md) prefers the current provider’s own video tool when it can inspect the requested footage and audio. **Hub MCP’s `video_understand` requires a Codex login.** It uses the Video Understanding plugin’s `video_view` for picture and sound. In `metadata` mode, `get_metadata` reports only the duration, resolution, frame rate and presence of an audio track. Set [account order](docs/operations.md#영상-분석-계정-선택) under **호출 순서 → Codex → 영상 분석**.
+
+Ask for an overview, a scene, a time range or a comparison of two clips. Set `audio:true` for dialogue, music or effects. Audio boundaries are estimates. Supply an `idempotencyKey` per job. After a disconnect, check `analysis_status`. It can also retrieve older analyses. [Analysis examples](docs/media.md#codex-video-understanding)
+
+[`$hub-imagegen`](skills/hub-imagegen/SKILL.md) installs alongside the original `imagegen` skill. For Hub MCP, pass `referenceImages` to `image_generate`. For `image_edit`, put the original first in `images`.
+
+- **OpenAI is the Hub default.** Omitting `provider` uses the `route codex image` order. The OpenAI Images API also supports edit masks.
+- Ask for **“Nano Banana via Hub MCP”** to send `provider: "gemini"`. Hub uses signed-in Antigravity (`agy`) accounts in `route antigravity image` order. It never falls back to a Google API key or OpenAI.
+- Ask **“Use Gemini via Hub MCP to separate the fringe and the chest ornament.”** The skill requests a transparent PNG for each part in a separate `image_edit` job using the same source. Overlay each result on the original to check alignment and hidden areas. [Examples and checks](docs/media.md#gemini와-나노바나나)
+
+## Muse Code keyframes and continuations
+
+`llm_muse_video` accepts the original prompt and `referenceImages` format. Following [Meta’s Muse Video 2 keyframe guide](https://dev.meta.ai/docs/skills/muse-video-2-guide.md), you can describe the first, middle and last frames in order. Treat timing and composition as directions. Exact frame matches are not guaranteed.
+
+> Open directly on @Image1 … reaching the state in @Image2 around 5 seconds … ending on @Image3
+
+```json
+{
+  "prompt": "Open directly on @Image1 with the door closed, reaching the state in @Image2 around 5 seconds as the door swings open, ending on @Image3.",
+  "durationSeconds": 8,
+  "referenceImages": [
+    {"path": "/srv/frames/closed.png", "role": "First frame"},
+    {"path": "/srv/frames/half-open.png", "role": "State at about 5 seconds"},
+    {"path": "/srv/frames/open.png", "role": "Last frame"}
+  ],
+  "idempotencyKey": "door-shot-01"
+}
+```
+
+To continue a video, optionally pass `"previous_video":{"path":"/srv/frames/previous.mp4"}` or `"previous_video":{"id":"VIDEO_ID"}`. These map to Muse Code’s `previous_video_path` and `previous_video_id`. Availability depends on the CLI and subscription.
+
+For video jobs, Hub uses a dedicated session ID and checks the tool call, execution, completion and result ID in the local `muse export --session` log. It deletes the raw export after inspection. The provider CLI may retain its own session history. The result, `llm_video_status` and local job record show the submitted tool arguments in `submission.prompt` and `submission.imageOrder`. Hub cannot see further changes inside the service. If evidence is missing or ambiguous, Hub reports `verified:false`, null values and a reason. It does not rely on the agent’s description of the call. The general `llm_requests` list omits prompts.
+
+For each billable job, use a unique `idempotencyKey` and keep it for status checks. If the status is `unknown` after a timeout or lost output, check the provider’s history before submitting anything else. Never reuse a key for another job, even after files expire.
+
+Hub’s `video_generate` requires an `idempotencyKey`. The compatibility tools `llm_muse_video` and `llm_grok_video` can reuse a matching request when you omit the key, including pending, completed and uncertain submissions. Supply a new key only when you intend to generate another video from the same input. The standalone legacy router requires an explicit key.
+
+## Further reading
+
+The detailed guides below are in Korean.
+
+| Guide | Covers |
+| --- | --- |
+| [Windows desktop app](docs/desktop.md) | Installation, automatic startup, SSH connections and local preferences |
+| [Installation and operations](docs/operations.md) | Windows, Ubuntu user services, SSH, profiles and API keys |
+| [Media tools](docs/media.md) | Sound, video, image editing, references and job recovery |
+| [Skill guide](docs/skills.md) | Native tools, Hub MCP, examples, installation and updates |
+| [Router compatibility](docs/router.md) | The 17 original tools, tmux, headless calls, Grok, Muse and X search |
+| [Verification notes](docs/verification.md) | Tests on both operating systems, paid requests, independent reviews and limitations |
+
+[Back to top](#ai-account-hub) · [한국어](#한국어)
+
+---
+
+## 한국어
+
+[English](#ai-account-hub) · **한국어**　|　[스킬 목록](#기본-제공-스킬) · [빠른 시작](#빠른-시작) · [MCP 연결](#mcp)
+
 AI Account Hub는 **지금 쓰는 대화창에서 여러 AI에게 일을 나눠 맡길 수 있도록** 내 AI 계정과 도구를 연결해 주는 개인용 앱입니다.
 
 예를 들어 Codex에서 코드를 작성하다가 이렇게 부탁할 수 있습니다.
@@ -8,13 +242,18 @@ AI Account Hub는 **지금 쓰는 대화창에서 여러 AI에게 일을 나눠 
 
 Codex가 검토할 내용을 골라 Hub를 통해 두 모델에 각각 보내고, 돌아온 답변을 비교해 같은 대화에서 알려 줍니다. 직접 세 앱을 오가며 코드와 답변을 복사할 필요가 없습니다.
 
-## 어떤 일에 쓸 수 있나요?
+## 기본 제공 스킬
 
-| 하고 싶은 일 | Hub를 연결하면 |
-| --- | --- |
-| 로컬 AI와 게임 만들기 | “금화가 돌바닥에 튀는 소리를 만들어 줘”라고 부탁하면 로컬 AI가 내 계정으로 OpenAI Sound에 효과음 생성을 맡깁니다. |
-| 캐릭터 디자인 비교하기 | “이 캐릭터를 GPT와 나노바나나로 한 장씩 그려 줘”라고 요청하고 두 결과를 같은 대화에서 비교할 수 있습니다. |
-| 녹화 영상으로 버그 찾기 | 영상을 직접 볼 수 없는 AI도 Codex에 화면과 소리가 어긋나기 시작한 시점을 물어보고, 그 답을 바탕으로 코드를 살펴볼 수 있습니다. |
+스킬은 AI가 참고 자료를 활용하고 결과를 확인할 때 읽는 작업 안내서입니다. 아래 네 스킬은 현재 대화에서 요청을 모두 처리할 수 있는 같은 공급자의 도구를 우선합니다. 허브에 등록한 계정을 쓰려면 **“Hub MCP로”**라고 덧붙이세요.
+
+| 스킬 | 할 수 있는 일 | 이렇게 부탁해 보세요 |
+| --- | --- | --- |
+| [`$hub-imagegen`](skills/hub-imagegen/SKILL.md) | OpenAI와 Gemini(나노바나나)로 이미지 생성·편집 | “이 캐릭터를 GPT와 나노바나나로 한 장씩 그려 줘.” |
+| [`$hub-videogen`](skills/hub-videogen/SKILL.md) | Muse·Grok으로 영상 생성, Muse로 기존 영상 이어 만들기 | “이 사진을 첫 장면으로 써서 열차가 역을 떠나는 6초짜리 영상을 만들어 줘.” |
+| [`$hub-video-understanding`](skills/hub-video-understanding/SKILL.md) | 영상과 소리 분석, 시점 찾기, 두 영상 비교. Hub에서는 Codex로 분석 | “이 게임 녹화에서 화면과 소리가 처음 어긋나는 시점을 찾아 줘.” |
+| [`$hub-soundgen`](skills/hub-soundgen/SKILL.md) | OpenAI Sound로 효과음·환경음·연주곡 생성 | “금화가 돌바닥에 튀는 짧은 효과음을 만들어 줘.” |
+
+영상을 직접 볼 수 없는 로컬 AI도 도구 호출을 지원하는 앱에서 Codex에 분석을 맡기고, 그 시점을 단서로 버그의 원인을 조사할 수 있습니다. [스킬이 도구를 고르는 방식](#hub-스킬-사용하기) · [스킬 설치](#스킬-설치)
 
 **어떤 계정을 먼저 쓸지도 매번 설명할 필요가 없습니다.** Codex 계정이 두 개라면 대화는 `1번 → 2번`, 영상 분석은 `2번 → 1번` 순으로 정해 둘 수 있습니다. 영상 분석을 시작하기 전에 2번의 사용 한도가 소진된 것으로 확인되면, 사용 가능한 1번 계정으로 넘어갑니다.
 
@@ -57,7 +296,7 @@ node bin/ai-account-hub.js serve
 
 **혼자 사용하는 신뢰할 수 있는 컴퓨터에서만 실행하세요.** 서버는 `127.0.0.1`에서만 연결을 받고 브라우저 요청의 출처를 검사합니다. 로컬 포트에 접근할 수 있는 다른 사용자나 프로그램도 설정을 바꿀 수 있습니다. 관리 화면을 LAN이나 인터넷에 공개하지 마세요. Ubuntu에는 [SSH 터널](docs/desktop.md#ssh-연결)로 연결합니다.
 
-`--adopt`는 현재 OS 사용자의 표준 CLI 로그인 경로를 공급자당 하나씩 등록합니다. API 키 계정은 별도 등록합니다. 별도 프로필에서 실행 중인 셸의 CODEX_HOME 등은 상속하지 않습니다. 각 CLI가 자체 인증 파일을 관리합니다. 로그인 문제가 생기면 해당 ID로 로그인한 뒤 다시 검사합니다.
+`--adopt`는 현재 OS 사용자의 표준 CLI 로그인 경로를 공급자당 하나씩 등록합니다. API 키 계정은 별도 등록합니다. 별도 프로필에서 실행 중인 셸의 `CODEX_HOME` 등은 상속하지 않습니다. 각 CLI가 자체 인증 파일을 관리합니다. 로그인 문제가 생기면 해당 ID로 로그인한 뒤 다시 검사합니다.
 
 기본 저장소는 `~/.local/state/ai-account-hub`입니다. `AI_HUB_HOME` 또는 `--home`으로 전용 디렉터리를 정할 수 있습니다. 기존 문서 폴더나 저장소 루트를 지정하지 마세요. Windows는 전용 로컬 NTFS 폴더의 ACL을 제한하고 Ubuntu는 소유자 전용 디렉터리를 사용합니다. CLI와 서버는 같은 사용자, 같은 설정 경로에서 실행합니다.
 
@@ -129,11 +368,30 @@ node bin/ai-account-hub.js status
 
 ## MCP
 
-`node bin/ai-account-hub.js mcp`를 stdio 서버로 지정합니다. `node bin/ai-account-hub.js serve`는 관리 웹과 `http://127.0.0.1:4765/mcp`를 함께 제공합니다. HTTP MCP는 `token mcp`에서 얻은 별도 Bearer 키를 씁니다. 외부에 포트를 공개하지 않고 `ssh -N -L 127.0.0.1:4766:127.0.0.1:4766 hub-host`로 연결할 수 있습니다. `hub-host`는 자신의 SSH 별칭으로 바꾸세요. Ubuntu용 설치 스크립트는 기본 4766 포트를 사용합니다.
+stdio 서버의 실행 명령은 `node`이고 인수는 `bin/ai-account-hub.js`의 절대 경로와 `mcp`입니다. 예를 들어 Codex 프로필의 `config.toml`에는 아래와 같이 등록합니다. 경로는 실제 설치 위치로 바꾸세요.
+
+```toml
+[mcp_servers.account-hub]
+command = "node"
+args = ["C:/src/ai-account-hub/bin/ai-account-hub.js", "mcp"]
+tool_timeout_sec = 1800
+```
+
+`node bin/ai-account-hub.js serve`는 관리 웹과 `http://127.0.0.1:4765/mcp`를 함께 제공합니다. HTTP MCP는 `token mcp`에서 얻은 별도 Bearer 키를 씁니다. 외부에 포트를 공개하지 않고 `ssh -N -L 127.0.0.1:4766:127.0.0.1:4766 hub-host`로 연결할 수 있습니다. `hub-host`는 자신의 SSH 별칭으로 바꾸세요. Ubuntu용 설치 스크립트는 기본 4766 포트를 사용합니다.
 
 로컬 파일은 계정 저장소의 `exchange` 폴더나 운영자가 `AI_HUB_WORKSPACES`에 설정한 경로에서 읽습니다. Windows는 세미콜론, Linux는 콜론으로 여러 루트를 구분합니다. stdio는 현재 작업 디렉터리도 포함합니다. HTTP에서 임의 명령과 작업 폴더 신뢰 승인은 허용되지 않습니다. 관리형 서버는 하나의 상태 경로를 사용합니다. 신뢰된 stdio에서만 `AI_HUB_ALLOW_COMMANDS=1`로 사용자 지정 tmux 실행 명령을 허용할 수 있습니다.
 
 `hub_accounts`는 현재 호출 ID와 기능별로 직접 지정한 순서를 보여 줍니다. [기존 17개 도구와 인수](docs/router.md)의 사용 예시도 참고하세요. 해당 문서에서 기존 실행 파일과 기본 권한을 설명하는 부분은 호환 모드 전용입니다. 관리형 서버는 공급자별 제한된 실행 모드를 사용합니다. `node bin/ai-account-hub.js call TOOL`에 표준 입력으로 JSON 객체 하나를 전달하면 실제 MCP와 같은 스키마로 단건 호출합니다.
+
+### 스킬 설치
+
+**대화 앱을 실행하는 기기**에서 프로젝트 루트를 열고 아래 명령을 실행하세요. PowerShell과 Bash에서 모두 쓸 수 있습니다. 예시의 `~/.agents/skills`는 해당 앱이 스킬을 찾는 상위 폴더로 바꾸세요.
+
+```shell
+node scripts/install-skills.js --target "$HOME/.agents/skills"
+```
+
+앱을 다시 열거나 스킬 목록을 새로 고치세요. 업데이트할 때도 같은 명령을 씁니다. 설치 도구는 Hub 스킬 네 개만 관리하며 기본 `imagegen` 등은 그대로 둡니다. MCP 리소스를 지원하는 앱은 허브에서 지침을 직접 읽을 수도 있습니다. [설치 방법과 리소스 경로](docs/skills.md)
 
 ## Hub 스킬 사용하기
 
@@ -147,7 +405,7 @@ node bin/ai-account-hub.js status
 
 [hub-soundgen](skills/hub-soundgen/SKILL.md)에 “어두운 던전을 탐험할 때 쓸 40초짜리 연주곡을 만들어 줘”처럼 요청하세요. GPT에서 공식 Sound 도구를 쓸 수 있으면 현재 로그인을 우선합니다. DeepSeek 등 다른 모델에서는 클라이언트가 요청을 정리해 Hub MCP로 보냅니다. 실제 오디오는 OpenAI Sound가 생성합니다.
 
-놀이공원에서 멀리 들리는 웅성거림이나 관중의 환호처럼 말이 구분되지 않는 배경 소리도 만들 수 있습니다.
+놀이공원에서 멀리 들리는 웅성거림이나 관중의 환호처럼 말이 구분되지 않는 배경 소리도 만들 수 있습니다. 음성 대사 생성은 제외됩니다.
 
 Hub에서 사용할 Codex 로그인에 Sound 플러그인을 활성화하고 **호출 순서 → Codex → 사운드 생성**에서 계정 순서를 정합니다. 녹음 도중 연결이 끊기면 같은 허브에서 `sound_status`로 조회하세요. [효과음·환경음·음악 요청과 결과 받기](docs/media.md#사운드-생성)
 
@@ -194,4 +452,6 @@ Hub MCP로 개요, 특정 장면, 시간 구간 또는 두 영상 비교를 요�
 
 과금되는 요청에는 작업마다 고유한 `idempotencyKey`를 지정하고 재조회할 때 같은 키를 쓰세요. 타임아웃이나 출력 손실 시 상태가 `unknown`이면 같은 요청을 새 키로 다시 제출하지 말고 제공자 작업 내역을 먼저 확인하세요. 보관 기한이 지나 파일이 정리된 뒤에도 키는 재사용하지 않습니다.
 
-허브의 Muse·Grok 영상 생성에서 키를 생략해도 입력이 같으면 이전 요청을 재사용합니다. 처리 중인 작업, 완료된 결과와 접수 여부가 불분명한 작업 모두 해당합니다. 같은 입력으로 새 영상을 의도한 경우에만 새로운 `idempotencyKey`를 지정하세요. 기존 독립형 라우터를 사용하는 경우에는 직접 키를 지정해야 합니다.
+Hub의 `video_generate`에는 `idempotencyKey`가 필수입니다. 호환 도구인 `llm_muse_video`와 `llm_grok_video`에서는 키를 생략해도 입력이 같으면 이전 요청을 재사용합니다. 처리 중인 작업, 완료된 결과와 접수 여부가 불분명한 작업 모두 해당합니다. 같은 입력으로 새 영상을 의도한 경우에만 새로운 `idempotencyKey`를 지정하세요. 기존 독립형 라우터를 사용하는 경우에는 직접 키를 지정해야 합니다.
+
+[맨 위로](#ai-account-hub) · [한국어 처음으로](#한국어)
