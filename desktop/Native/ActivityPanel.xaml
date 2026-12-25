@@ -1,0 +1,95 @@
+<UserControl x:Class="AccountHub.Desktop.ActivityPanel" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid Margin="24,18,24,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <DockPanel Margin="0,0,0,16">
+      <TextBlock Text="최근 활동" FontSize="22" FontWeight="Bold"/>
+      <TextBlock Text="최근 호출 40건까지 표시" Foreground="#557069" FontSize="13"
+                 Margin="12,0,0,3" VerticalAlignment="Bottom"/>
+    </DockPanel>
+    <Border Grid.Row="1" Background="White" CornerRadius="12" BorderBrush="#D9E5E1" BorderThickness="1" Padding="16,5,8,7">
+      <Grid>
+        <TextBlock x:Name="Empty" Text="첫 호출이 완료되면 여기에 기록됩니다." Foreground="#557069"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,28"/>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="0,0,8,0">
+            <Grid x:Name="Header" Margin="0,10,0,12">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="106"/>
+                <ColumnDefinition Width="1.2*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="80"/>
+                <ColumnDefinition Width="88"/>
+              </Grid.ColumnDefinitions>
+              <Grid.Resources>
+                <Style TargetType="TextBlock">
+                  <Setter Property="FontSize" Value="13"/>
+                  <Setter Property="FontWeight" Value="SemiBold"/>
+                  <Setter Property="Foreground" Value="#557069"/>
+                </Style>
+              </Grid.Resources>
+              <TextBlock Text="호출 시각"/>
+              <TextBlock Grid.Column="1" Text="계정"/>
+              <TextBlock Grid.Column="2" Text="기능"/>
+              <TextBlock Grid.Column="3" Text="결과" HorizontalAlignment="Center"/>
+              <TextBlock Grid.Column="4" Text="소요 시간" HorizontalAlignment="Right"/>
+            </Grid>
+            <ItemsControl x:Name="Recent" AutomationProperties.Name="최근 활동">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border BorderBrush="#E4EDE9" BorderThickness="0,1,0,0" Padding="0,12">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="106"/>
+                        <ColumnDefinition Width="1.2*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="80"/>
+                        <ColumnDefinition Width="88"/>
+                      </Grid.ColumnDefinitions>
+                      <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Time}" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding Date}" Foreground="#61766F" FontSize="12" Margin="0,3,0,0"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding CallId}" ToolTip="{Binding CallId}" Foreground="#61766F"
+                                   Margin="0,3,0,0" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,5,0">
+                        <TextBlock Text="{Binding Purpose}" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="Service" Text="{Binding Provider}" Foreground="#61766F" Margin="0,3,0,0" FontSize="12"/>
+                      </StackPanel>
+                      <Border x:Name="Badge" Grid.Column="3" Background="#F0F3F3" CornerRadius="6"
+                              VerticalAlignment="Center" HorizontalAlignment="Center" Padding="9,4">
+                        <TextBlock x:Name="Status" Text="{Binding Result}" FontSize="13" FontWeight="SemiBold" Foreground="#536A65"/>
+                      </Border>
+                      <TextBlock Grid.Column="4" Text="{Binding Elapsed}" VerticalAlignment="Center"
+                                 HorizontalAlignment="Right" TextWrapping="Wrap" FontSize="13"/>
+                    </Grid>
+                  </Border>
+                  <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding Status}" Value="ok">
+                      <Setter TargetName="Badge" Property="Background" Value="#E4F5EE"/>
+                      <Setter TargetName="Status" Property="Foreground" Value="#08684F"/>
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding Status}" Value="error">
+                      <Setter TargetName="Badge" Property="Background" Value="#FFF0EB"/>
+                      <Setter TargetName="Status" Property="Foreground" Value="#A14637"/>
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding Provider}" Value="">
+                      <Setter TargetName="Service" Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
+                  </DataTemplate.Triggers>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

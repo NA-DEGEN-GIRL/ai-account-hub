@@ -51,11 +51,12 @@ using (var incumbent = new TcpListener(IPAddress.Loopback, 0))
     // throughout and these checks never start a connection or bind another listener.
     string config = Path.GetTempFileName();
     int other = busy == 65535 ? busy - 1 : busy + 1;
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     try
     {
         async Task Preflight(string setting, string? rejection = null, bool wrongEndpoint = false)
         {
+            // Bound each ssh -G invocation independently on busy Windows hosts.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             File.WriteAllText(config, $"Host example.invalid\n    {setting}\n");
             var command = SshTunnel.ClientCommand("example.invalid", busy);
             command.ArgumentList.Insert(0, "-F");

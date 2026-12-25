@@ -50,6 +50,8 @@ Hub stores data in `~/.local/state/ai-account-hub` by default. Use `AI_HUB_HOME`
 
 ### Windows desktop app
 
+The native Windows app uses WPF for all four management tabs and connects directly to the same Hub API as the web dashboard. It does not require WebView2.
+
 Once [the desktop app is installed](docs/desktop.md), double-click **AI Account Hub**. **이 PC** starts the local Hub automatically. **SSH 연결** opens a remote Hub. Each machine keeps its own accounts and model settings. The labels below match the Korean interface.
 
 - **계정 전송 → 신규 계정** copies file-based Codex and Claude logins from Windows to the SSH server. Switch on **인증 정보 복사** to include selected API keys. Copied keys start disabled on the server. [Transfer precautions](docs/desktop.md#계정-전송)
@@ -273,6 +275,8 @@ Hub는 내 Windows PC나 Ubuntu 서버에서 실행됩니다. 대화하는 앱�
 | [검증 기록](docs/verification.md) | 두 OS의 테스트, 실제 과금 요청, 독립 코드 검토와 제한 |
 
 ## 빠른 시작
+
+Windows 앱은 계정, 호출 순서, 모델·CLI, 최근 활동을 WPF로 표시합니다. WebView2 설치 없이 사용할 수 있고, 기존 브라우저 화면과 같은 Hub API에 연결합니다.
 
 Windows 데스크톱 앱을 설치했다면 **AI Account Hub** 아이콘을 더블클릭하세요. **이 PC**는 로컬 허브를 자동으로 시작하고, **SSH 연결**은 원격 서버의 허브를 엽니다. 두 환경의 계정과 모델 설정은 각각 유지됩니다. [앱 설치와 연결 설정](docs/desktop.md)
 

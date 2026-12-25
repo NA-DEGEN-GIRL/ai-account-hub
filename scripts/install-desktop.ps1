@@ -9,7 +9,10 @@ $Node = (Get-Command node.exe -CommandType Application -TotalCount 1 -ErrorActio
 $Project = Join-Path $Root 'desktop\AccountHub.Desktop.csproj'
 $Local = [Environment]::GetFolderPath('LocalApplicationData')
 $Settings = Join-Path $Local 'AI Account Hub'
-$Install = Join-Path $Local 'Programs\AI Account Hub'
+$Base = Join-Path $Local 'Programs\AI Account Hub'
+# The old desktop can keep its window and unsaved edits open through migration.
+$Legacy = Join-Path $Base 'AI Account Hub.exe'
+$Install = Join-Path $Base 'Manager'
 $App = Join-Path $Install 'AI Account Hub.exe'
 if (Get-Process -Name 'AI Account Hub' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $App }) {
     throw 'Close the AI Account Hub window before installing. Leave the service running.'
@@ -26,7 +29,7 @@ $Shortcuts = @('DesktopDirectory', 'Programs') | ForEach-Object {
 }
 $Shell = New-Object -ComObject WScript.Shell
 foreach ($LinkPath in $Shortcuts) {
-    if ((Test-Path -LiteralPath $LinkPath) -and $Shell.CreateShortcut($LinkPath).TargetPath -ne $App) {
+    if ((Test-Path -LiteralPath $LinkPath) -and $Shell.CreateShortcut($LinkPath).TargetPath -notin @($App, $Legacy)) {
         throw "An unrelated shortcut already exists at $LinkPath."
     }
 }

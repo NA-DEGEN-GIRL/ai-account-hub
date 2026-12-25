@@ -2,7 +2,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
-using Microsoft.Web.WebView2.Core;
 
 namespace AccountHub.Desktop;
 
@@ -26,10 +25,17 @@ public partial class MainWindow : Window
         catch { Remote.ToolTip = "저장된 연결을 읽을 수 없습니다. 연결 설정에서 다시 입력하세요."; }
         check.Tick += (_, _) =>
         {
+            if (WindowState == WindowState.Minimized) return;
             for (int i = 0; i < dashboards.Length; i++)
                 if (dashboards[i] is { Ready: true, Connected: false } page) Disconnected(i, page);
         };
-        Loaded += (_, _) => { check.Start(); ShowTarget(0); };
+        ContentRendered += StartConnection;
+        void StartConnection(object? sender, EventArgs args)
+        {
+            ContentRendered -= StartConnection;
+            check.Start();
+            if (dashboards[selected] == null) ShowTarget(selected);
+        }
         Closed += (_, _) =>
         {
             closing = true;
@@ -69,8 +75,7 @@ public partial class MainWindow : Window
                 $"{label} 화면 열기", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
                 == MessageBoxResult.Yes && dashboards[target] == page && page.Connected)
             {
-                try { page.Browser.Reload(); }
-                catch (InvalidOperationException) { RemovePage(target); }
+                RemovePage(target);
             }
         }
         ShowTarget(target);
@@ -94,7 +99,7 @@ public partial class MainWindow : Window
         var page = dashboards[index];
         dashboards[index] = null;
         if (page == null) return;
-        Pages.Children.Remove(page.Browser);
+        Pages.Children.Remove(page.View);
         page.Dispose();
     }
 
@@ -122,8 +127,8 @@ public partial class MainWindow : Window
         {
             page = new Dashboard();
             dashboards[index] = page;
-            Pages.Children.Add(page.Browser);
-            page.Lost += () => Disconnected(index, page);
+            Pages.Children.Add(page.View);
+            page.ProgressChanged += () => { if (selected == index && !closing) Render(); };
             Render();
             await page.ConnectAsync(index == 0 ? null : profile);
         }
@@ -133,9 +138,9 @@ public partial class MainWindow : Window
             RemovePage(index);
             failures[index] = e switch
             {
-                WebView2RuntimeNotFoundException => "Microsoft Edge WebView2 런타임을 설치한 뒤 다시 실행하세요.",
                 UserErrorException => e.Message,
-                TimeoutException or OperationCanceledException => "연결 시간이 초과됐습니다. 잠시 후 다시 연결하세요.",
+                TimeoutException or OperationCanceledException => "허브 응답 시간이 초과됐습니다. 잠시 후 다시 연결하세요.",
+                System.Net.Http.HttpRequestException => "허브에서 응답하지 않습니다. 잠시 후 다시 연결하세요.",
                 _ => "관리 화면을 불러오지 못했습니다. 설치와 연결 상태를 확인한 뒤 다시 시도하세요."
             };
         }
@@ -158,14 +163,15 @@ public partial class MainWindow : Window
         bool ready = dashboards[selected]?.Ready == true;
         for (int i = 0; i < dashboards.Length; i++)
             if (dashboards[i] is { } page)
-                page.Browser.Visibility = selected == i && ready ? Visibility.Visible : Visibility.Collapsed;
+                page.View.Visibility = selected == i && ready ? Visibility.Visible : Visibility.Collapsed;
 
         Message.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
         ConnectionStatus.Text = ready ? (isLocal ? "로컬 연결됨" : "SSH 연결됨")
             : error != null ? "연결 안 됨" : "연결 중";
         Indicator.Fill = ready ? Brushes.Aquamarine : error != null ? Brushes.LightSalmon : Brushes.Khaki;
         Headline.Text = error != null ? "연결을 확인해 주세요" : name + "에 연결 중";
-        Details.Text = error ?? (isLocal ? "계정 관리 화면을 준비하고 있습니다." : "SSH로 서버의 허브를 확인하고 있습니다.");
+        Details.Text = error ?? dashboards[selected]?.Progress ?? "";
+        ConnectionStatus.ToolTip = dashboards[selected]?.Timing;
         Retry.Visibility = error == null ? Visibility.Collapsed : Visibility.Visible;
         Progress.Visibility = error == null ? Visibility.Visible : Visibility.Collapsed;
     }

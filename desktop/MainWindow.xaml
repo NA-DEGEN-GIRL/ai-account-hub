@@ -52,9 +52,9 @@
     <StackPanel x:Name="Message" Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center"
                 MaxWidth="490" Margin="36,20">
       <Image Source="Hub.ico" Width="52" Height="52" HorizontalAlignment="Center"/>
-      <TextBlock x:Name="Headline" Text="Account Hub" FontSize="22" FontWeight="SemiBold"
+      <TextBlock x:Name="Headline" Text="이 PC에 연결 중" FontSize="22" FontWeight="SemiBold"
                  TextAlignment="Center" Margin="0,17,0,9" TextWrapping="Wrap"/>
-      <TextBlock x:Name="Details" AutomationProperties.AutomationId="Details"
+      <TextBlock x:Name="Details" Text="이 PC의 허브를 확인하고 있습니다." AutomationProperties.AutomationId="Details"
                  Foreground="#53706B" TextAlignment="Center" TextWrapping="Wrap" LineHeight="23"/>
       <ProgressBar x:Name="Progress" IsIndeterminate="True" Background="#DCE9E5" Foreground="#08735B"
                    Width="190" Height="3" Margin="0,26,0,0" BorderThickness="0"/>

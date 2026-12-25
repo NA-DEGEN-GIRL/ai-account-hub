@@ -2,14 +2,17 @@
 
 바탕화면 또는 시작 메뉴에서 **AI Account Hub**를 엽니다. **이 PC**는 이 컴퓨터의 계정과 호출 순서를, **SSH 연결**은 원격 서버의 계정과 호출 순서를 표시합니다. SSH 연결을 저장한 뒤에는 직접 지정한 이름이 버튼에 표시됩니다.
 
+- Windows 앱은 네이티브 WPF 화면으로 계정, 호출 순서, 모델·CLI, 최근 활동을 표시합니다. 로그인 링크를 열 때만 기본 브라우저로 이동합니다. 기존 웹 관리 화면도 계속 사용할 수 있습니다.
 - 앱을 다시 실행하면 기존 창을 앞으로 가져옵니다. 허브가 꺼져 있으면 숨겨진 창에서 시작합니다. 처음에는 이 PC의 관리 화면을 엽니다.
 - 상단 버튼으로 두 화면을 오가도 선택한 탭과 작성 중인 설정은 각 창에 유지됩니다. 앱을 닫기 전에 변경사항을 저장하세요.
 - 앱을 닫으면 앱이 만든 SSH 터널이 닫힙니다. 로컬 허브와 원격 허브는 중지하지 않습니다. 별도 MCP 클라이언트가 원격 HTTP 연결을 계속 사용해야 한다면 앱의 터널 수명에 유의하세요.
+- 목록이 먼저 표시되고 로그인 이름은 한 번에 두 개까지 조회합니다. 모델과 CLI 정보는 해당 탭을 열 때 조회합니다. 상단 연결 상태에 마우스를 올리면 이번 연결의 단계별 경과 시간을 볼 수 있습니다.
+- 일시적으로 응답이 늦을 때 로컬 서비스 확인과 계정 목록 조회를 각각 한 번 더 시도합니다. 계정 변경이나 CLI 업데이트를 자동으로 다시 실행하지 않습니다. 결과가 불분명하면 먼저 새로고침하세요.
 - 연결이 끊어지면 **다시 연결**을 누릅니다. 연결 대상을 바꾸거나 삭제하려면 **연결 설정**을 엽니다. 연결 삭제는 서버 계정, SSH 키, 서버 데이터에 영향을 주지 않습니다.
 
 ## 최초 설치
 
-64비트 Windows에서 .NET 10 SDK, WebView2 Runtime, PowerShell 7, Node.js 22.13 이상이 필요합니다. 일반 사용자 권한으로 프로젝트 루트에서 실행합니다.
+64비트 Windows에서 .NET 10 SDK, PowerShell 7, Node.js 22.13 이상이 필요합니다. 일반 사용자 권한으로 프로젝트 루트에서 실행합니다.
 
 ```powershell
 # 새 허브를 처음 설치할 때만 실행
@@ -17,6 +20,8 @@
 # 이미 허브를 설치했다면 아래 명령만 실행
 .\scripts\install-desktop.ps1
 ```
+
+처음 네이티브 버전으로 전환할 때는 이전 버전 옆의 `Manager` 폴더에 설치하고 바탕화면과 시작 메뉴의 바로가기를 바꿉니다. 기존 창이 열려 있으면 편집 중인 내용을 저장하고 창을 닫으세요. 다음 실행부터 새 버전이 열립니다. 이전 버전의 프로그램과 브라우저 데이터는 자동 삭제하지 않습니다.
 
 설치 스크립트는 사용자 전용 앱 폴더에 .NET 런타임을 포함한 실행 파일을 만들고 바탕화면과 시작 메뉴에 바로가기를 추가합니다. 로컬 허브는 원래 프로젝트의 Node.js 코드와 계정 저장소를 사용합니다. 프로젝트를 옮겼거나 앱을 업데이트할 때는 앱 창을 닫고 `install-desktop.ps1`을 다시 실행합니다. SSH 설정을 덮어쓰지 않습니다.
 
@@ -79,10 +84,10 @@ Windows 앱과 양쪽 허브를 0.9.2 이상으로 업데이트하고 SSH 연결
 
 | 저장 위치 | 내용 |
 | --- | --- |
-| `%LOCALAPPDATA%\Programs\AI Account Hub` | 설치한 Windows 프로그램과 런타임 |
+| `%LOCALAPPDATA%\Programs\AI Account Hub\Manager` | 설치한 Windows 프로그램과 런타임 |
 | `%LOCALAPPDATA%\AI Account Hub\installation.json` | 이 PC의 프로젝트 및 Node 실행 경로 |
 | `%LOCALAPPDATA%\AI Account Hub\desktop.json` | 개인 표시 이름, SSH 별칭, 원격 허브 포트 |
-| `%LOCALAPPDATA%\AI Account Hub\WebView2` | 로컬·SSH별 WebView2 데이터 디렉터리 |
+| `%LOCALAPPDATA%\AI Account Hub\WebView2` | 이전 버전에서만 사용한 데이터 폴더입니다. 새 앱은 이 폴더를 읽지 않습니다. |
 | `%USERPROFILE%\.ssh` | OpenSSH가 관리하는 SSH 환경 |
 | 각 호스트의 `~/.local/state/ai-account-hub` | 기본 허브 데이터. `AI_HUB_HOME`으로 변경 가능 |
 
@@ -90,6 +95,8 @@ Windows 앱과 양쪽 허브를 0.9.2 이상으로 업데이트하고 SSH 연결
 
 ## 확인 방법
 
+- `dotnet run --project test/desktop/native/Hub.NativeChecks.csproj -c Release -p:SelfContained=true`는 모의 HTTP 응답으로 WPF 화면, 계정과 키 변경, 호출 순서, 모델 설정, CLI 업데이트 복구를 확인합니다. 실제 계정에는 접근하지 않습니다.
+- 위 테스트 명령 끝에 `-- --live`를 붙이면 실제 로컬 허브에 연결하고 화면 표시 시간과 테스트 프로세스의 전용 메모리를 측정합니다. `-- --live --ssh`를 사용하면 저장된 서버 연결과 로컬 복귀도 확인합니다. 이 경우 앱의 SSH 터널을 먼저 닫으세요.
 - `node test/desktop/startup.js`는 임시 저장소와 별도 포트에서 두 Windows 셸의 동시 실행, 잘못된 기록 복구와 포트 충돌 처리를 확인합니다.
 - `dotnet run --file test/desktop/settings.cs`는 임시 폴더에서 개인 설정의 저장과 삭제, 프로세스 식별, 로그인 주소 제한을 검사합니다.
 - `dotnet run --file test/desktop/ssh.cs`는 네트워크 연결 없이 임시 SSH 설정으로 별칭 입력, 포트 소유자, 추가 전달 규칙 처리를 확인합니다.

@@ -1,0 +1,142 @@
+<UserControl x:Class="AccountHub.Desktop.OverviewPanel" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:AccountHub.Desktop">
+  <UserControl.Resources>
+    <Style TargetType="TextBlock" x:Key="Meta">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="#536D69"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+    <Style TargetType="Button" x:Key="Small" BasedOn="{StaticResource Secondary}">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="10,7"/>
+      <Setter Property="Margin" Value="5,0,0,0"/>
+    </Style>
+    <DataTemplate DataType="{x:Type local:ProviderHeading}">
+      <Border Background="#ECF4F2" CornerRadius="10,10,0,0" Padding="12,7,15,7" Margin="0,12,0,0"
+              BorderThickness="1" BorderBrush="#DCE6E4">
+        <DockPanel>
+          <Button DockPanel.Dock="Right" Content="{Binding Shortcut}" Foreground="#086C57" FontSize="13"
+                  Click="Configure" Padding="10,5" ToolTip="{Binding Title}"/>
+          <Button Click="ToggleGroup" Padding="0,2" HorizontalAlignment="Left" AutomationProperties.Name="{Binding Title}">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="{Binding FoldIcon}" Foreground="#53736B" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                         FontSize="12" Width="25" VerticalAlignment="Center"/>
+              <Path Data="{Binding Symbol}" Stroke="{Binding Ink}" StrokeThickness="2" StrokeLineJoin="Round"
+                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" Stretch="Uniform" Width="19" Height="19" VerticalAlignment="Center"/>
+              <TextBlock Text="{Binding Title}" FontSize="16" FontWeight="Bold" Margin="10,0,9,0" VerticalAlignment="Center"/>
+              <TextBlock Text="{Binding Count}" FontSize="13" Foreground="#53736B" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
+        </DockPanel>
+      </Border>
+    </DataTemplate>
+    <DataTemplate DataType="{x:Type local:OverviewAccount}">
+      <Border Background="White" BorderThickness="1,0,1,1" BorderBrush="#DCE6E4" Padding="17,12">
+        <Grid IsEnabled="{Binding Available}">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/><ColumnDefinition Width="128"/><ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+            <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding Title}" Foreground="{Binding NameInk}"/>
+            <TextBlock Text="{Binding Info}" Style="{StaticResource Meta}" Margin="0,3,0,0" ToolTip="{Binding Info}"/>
+            <Button Content="{Binding Limit}" Visibility="{Binding CanCheckLimits}" IsEnabled="{Binding CanProbe}"
+                    HorizontalAlignment="Left" Foreground="#09725C" Click="Limits" Padding="0,2" FontSize="12"/>
+          </StackPanel>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <Border Background="{Binding StatusFill}" CornerRadius="5" HorizontalAlignment="Left" Padding="7,3" MaxWidth="124">
+              <TextBlock Text="{Binding Status}" ToolTip="{Binding Status}" TextTrimming="CharacterEllipsis"
+                         FontSize="12" FontWeight="SemiBold" Foreground="{Binding StatusInk}"/>
+            </Border>
+            <TextBlock Style="{StaticResource Meta}" Text="{Binding Time}" Margin="1,4,0,0"/>
+          </StackPanel>
+          <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="2,0,10,0">
+            <TextBlock Style="{StaticResource Meta}" Text="우선순위" HorizontalAlignment="Center"/>
+            <TextBox Text="{Binding Priority, Mode=OneWay}" Padding="4,3" Margin="0,3,0,0" Width="60"
+                     MaxLength="4" HorizontalContentAlignment="Center" LostKeyboardFocus="PriorityLostFocus"
+                     KeyDown="PriorityKey" AutomationProperties.Name="{Binding PriorityLabel}"
+                     ToolTip="0에서 9999까지 입력 후 Enter로 저장합니다. 낮은 번호가 우선합니다."/>
+          </StackPanel>
+          <WrapPanel Grid.Column="3" Width="{Binding ActionsWidth, RelativeSource={RelativeSource AncestorType=local:OverviewPanel}}"
+                     VerticalAlignment="Center" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Width="89" Style="{StaticResource Small}" Content="{Binding Probe}" Click="Check"
+                    IsEnabled="{Binding CanProbe}" AutomationProperties.AutomationId="{Binding ProbeId}"/>
+            <Button Width="105" Style="{StaticResource Small}" Content="{Binding Manage}" Click="Edit"
+                    AutomationProperties.AutomationId="{Binding ManageId}"/>
+          </WrapPanel>
+          <Button Grid.Column="4" Content="{Binding Toggle}" Background="{Binding ToggleFill}" Foreground="{Binding ToggleInk}"
+                  Width="70" Margin="14,0,0,0" VerticalAlignment="Center" FontSize="13" Padding="5,8"
+                  ToolTip="Hub 호출만 켜거나 끕니다. 로그인 상태와 모델 서버는 유지됩니다."
+                  Click="ToggleEnabled" AutomationProperties.AutomationId="{Binding ToggleId}"/>
+        </Grid>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
+  <Grid Margin="24,18,20,12">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <DockPanel Margin="0,0,5,12">
+      <Button DockPanel.Dock="Right" Content="＋ 계정 추가" AutomationProperties.AutomationId="AddAccount"
+              Style="{StaticResource Primary}" Padding="15,10" VerticalAlignment="Center" Click="Add"/>
+      <StackPanel>
+        <TextBlock Text="계정 관리" FontSize="22" FontWeight="Bold"/>
+        <TextBlock x:Name="Summary" Foreground="#526B67" Margin="0,6,0,0" FontSize="13" TextWrapping="Wrap"/>
+      </StackPanel>
+    </DockPanel>
+    <DockPanel Grid.Row="1">
+      <Button x:Name="Fold" DockPanel.Dock="Right" Click="ToggleAll" FontSize="13" Padding="10,5"
+              Foreground="#54726A" VerticalAlignment="Center" Margin="4,0,5,0"/>
+      <ListBox x:Name="Filters" Background="Transparent" BorderThickness="0" SelectionChanged="ApplyFilter"
+               ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+        <ListBox.ItemsPanel>
+          <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+        </ListBox.ItemsPanel>
+        <ListBox.ItemTemplate>
+          <DataTemplate><TextBlock Text="{Binding Value}" FontWeight="SemiBold" FontSize="13"/></DataTemplate>
+        </ListBox.ItemTemplate>
+        <ListBox.ItemContainerStyle>
+          <Style TargetType="ListBoxItem">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                  <Border x:Name="Pill" Padding="12,6" CornerRadius="14" Background="White" BorderThickness="1"
+                          BorderBrush="#D8E3E0" Margin="0,2,6,2" Cursor="Hand">
+                    <ContentPresenter/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsSelected" Value="True">
+                      <Setter TargetName="Pill" Property="Background" Value="#156C59"/>
+                      <Setter TargetName="Pill" Property="BorderBrush" Value="#156C59"/>
+                      <Setter Property="Foreground" Value="White"/>
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Pill" Property="BorderBrush" Value="#24B894"/></Trigger>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Pill" Property="BorderBrush" Value="#329D83"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </ListBox.ItemContainerStyle>
+      </ListBox>
+    </DockPanel>
+    <ListBox Grid.Row="2" x:Name="Rows" BorderThickness="0" Background="Transparent" Padding="0,0,4,0"
+             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True"
+             VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.VirtualizationMode="Recycling">
+      <ListBox.ItemContainerStyle>
+        <Style TargetType="ListBoxItem">
+          <Setter Property="Focusable" Value="False"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="ListBoxItem"><ContentPresenter HorizontalAlignment="Stretch"/></ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Style>
+      </ListBox.ItemContainerStyle>
+    </ListBox>
+    <TextBlock Grid.Row="2" x:Name="Empty" Text="등록된 계정이 없습니다. 계정 추가를 눌러 연결하세요."
+               Foreground="#53716A" Margin="0,60" HorizontalAlignment="Center" VerticalAlignment="Top"/>
+  </Grid>
+</UserControl>

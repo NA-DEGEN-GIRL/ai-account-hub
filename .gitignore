@@ -30,7 +30,9 @@ coverage/
 playwright-report/
 test-results/
 
-# The desktop client keeps connection details and browser data in LocalAppData.
+# The desktop client keeps connection details in LocalAppData.
+/test/desktop/native/bin/
+/test/desktop/native/obj/
 /desktop/bin/
 /desktop/obj/
 /desktop/publish/

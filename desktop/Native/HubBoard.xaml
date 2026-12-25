@@ -1,0 +1,61 @@
+<UserControl x:Class="AccountHub.Desktop.HubBoard" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <Style x:Key="Tab" TargetType="RadioButton">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="#526864"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Line" BorderBrush="Transparent" BorderThickness="0,3,0,3" Padding="13,0">
+              <ContentPresenter VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Foreground" Value="#05725B"/>
+                <Setter TargetName="Line" Property="BorderBrush" Value="#08735B"/>
+                <Setter TargetName="Line" Property="BorderThickness" Value="0,0,0,3"/>
+                <Setter TargetName="Line" Property="Padding" Value="13,3,13,0"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Line" Property="Background" Value="#F1F8F6"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </UserControl.Resources>
+  <DockPanel Background="#F5F7F8">
+    <Border DockPanel.Dock="Top" Background="White" BorderBrush="#DDE6E4" BorderThickness="0,0,0,1">
+      <DockPanel Margin="20,0" Height="54">
+        <Button DockPanel.Dock="Right" x:Name="Refresh" AutomationProperties.AutomationId="Refresh"
+                Click="RefreshClick" VerticalAlignment="Center" Padding="8,6" ToolTip="현재 허브 새로고침">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE72C;" VerticalAlignment="Center"/>
+            <TextBlock Text="새로고침" Margin="7,0,0,0"/>
+          </StackPanel>
+        </Button>
+        <StackPanel Orientation="Horizontal" x:Name="Brand" Margin="4,0,28,0" VerticalAlignment="Center">
+          <Image Source="/Hub.ico" Width="28" Height="28"/>
+          <TextBlock Text="Account Hub" FontSize="18" FontWeight="Bold" Margin="9,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal">
+          <RadioButton x:Name="Accounts" Style="{StaticResource Tab}" Content="계정" Tag="0" Click="SelectTab"/>
+          <RadioButton x:Name="Routes" Style="{StaticResource Tab}" Content="호출 순서" Tag="1" Click="SelectTab"/>
+          <RadioButton x:Name="Models" Style="{StaticResource Tab}" Content="모델 · CLI" Tag="2" Click="SelectTab"/>
+          <RadioButton x:Name="Activity" Style="{StaticResource Tab}" Content="최근 활동" Tag="3" Click="SelectTab"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Border x:Name="Notice" DockPanel.Dock="Top" Visibility="Collapsed" Background="#FFF3DF" Padding="20,6">
+      <DockPanel>
+        <Button DockPanel.Dock="Right" Content="닫기" Click="Dismiss" Padding="10,3"/>
+        <TextBlock x:Name="Warning" VerticalAlignment="Center" Foreground="#8E4D1C" TextWrapping="Wrap"/>
+      </DockPanel>
+    </Border>
+    <Grid x:Name="Panels"/>
+  </DockPanel>
+</UserControl>

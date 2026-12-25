@@ -100,12 +100,26 @@ internal sealed record LocalServer(int ProcessId, int Port, long Started)
             }
             using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
                 { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 256 * 1024 };
-            using var response = await client.GetAsync(service.Origin, token);
-            if (response.StatusCode != HttpStatusCode.OK ||
-                !(await response.Content.ReadAsStringAsync(token)).Contains("<title>AI Account Hub</title>") ||
-                !service.IsAlive)
-                throw new UserErrorException("이 PC에서 실행 중인 허브를 확인하지 못했습니다. 잠시 후 다시 연결하세요.");
-            return service;
+            for (int attempt = 0; ; attempt++)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    if (!service.IsAlive) throw new UserErrorException("로컬 허브와의 연결이 끊겼습니다.");
+                    using var response = await client.GetAsync(service.Origin, token);
+                    if (response.StatusCode != HttpStatusCode.OK ||
+                        !(await response.Content.ReadAsStringAsync(token)).Contains("<title>AI Account Hub</title>") ||
+                        !service.IsAlive)
+                        throw new UserErrorException("이 PC에서 실행 중인 허브를 확인하지 못했습니다. 잠시 후 다시 연결하세요.");
+                    return service;
+                }
+                catch (Exception e) when (attempt == 0 && !token.IsCancellationRequested &&
+                    e is HttpRequestException or OperationCanceledException)
+                {
+                    // Retry only the health read against the same owner. Do not restart the service.
+                    await Task.Delay(1200, token);
+                }
+            }
         }
         finally { Startup.Release(); }
     }

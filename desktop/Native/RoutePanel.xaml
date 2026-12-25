@@ -1,0 +1,147 @@
+<UserControl x:Class="AccountHub.Desktop.RoutePanel" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#557069"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Step" TargetType="Button" BasedOn="{StaticResource Secondary}">
+      <Setter Property="Padding" Value="9,4"/>
+      <Setter Property="MinWidth" Value="34"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="Margin" Value="5,0,0,0"/>
+    </Style>
+    <DataTemplate x:Key="AccountRow">
+      <Border x:Name="Line" BorderBrush="#E4EDE9" BorderThickness="0,1,0,0" Background="White">
+        <Grid Margin="0,11">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <StackPanel x:Name="RankBox" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,13,0">
+            <Border x:Name="Handle" Background="Transparent" Cursor="SizeNS" Focusable="True"
+                    KeyboardNavigation.IsTabStop="False" ToolTip="드래그해서 이동" Padding="7,10" Margin="0,0,5,0"
+                    MouseLeftButtonDown="DragStart" MouseLeftButtonUp="DragEnd" PreviewKeyDown="DragKey"
+                    MouseMove="DragMove" LostMouseCapture="DragCancelled">
+              <UniformGrid Columns="2" Rows="3" Width="12" Height="18">
+                <UniformGrid.Resources>
+                  <Style TargetType="Ellipse">
+                    <Setter Property="Fill" Value="#78978E"/>
+                    <Setter Property="Width" Value="3"/>
+                    <Setter Property="Height" Value="3"/>
+                  </Style>
+                </UniformGrid.Resources>
+                <Ellipse/><Ellipse/><Ellipse/><Ellipse/><Ellipse/><Ellipse/>
+              </UniformGrid>
+            </Border>
+            <Border Background="#E4F5EE" CornerRadius="7" MinWidth="30" Padding="5,5" VerticalAlignment="Center">
+              <TextBlock Text="{Binding Rank}" HorizontalAlignment="Center" FontWeight="SemiBold" Foreground="#08684F"/>
+            </Border>
+          </StackPanel>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+            <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{Binding Detail}" ToolTip="{Binding Detail}" Margin="0,3,0,0"
+                       Foreground="#61766F" FontSize="12" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+            <Border x:Name="Disabled" VerticalAlignment="Center" Background="#F0F3F3" CornerRadius="5" Padding="8,4" Margin="0,0,6,0">
+              <TextBlock Text="꺼짐" Foreground="#5D6C69" FontSize="12"/>
+            </Border>
+            <Button x:Name="Up" Content="↑" Style="{StaticResource Step}" IsEnabled="{Binding CanMoveUp}"
+                    ToolTip="위로 이동" AutomationProperties.Name="{Binding CallId, StringFormat={}{0} 위로}" Click="MoveUp"/>
+            <Button x:Name="Down" Content="↓" Style="{StaticResource Step}" IsEnabled="{Binding CanMoveDown}"
+                    ToolTip="아래로 이동" AutomationProperties.Name="{Binding CallId, StringFormat={}{0} 아래로}" Click="MoveDown"/>
+            <Button x:Name="Toggle" Content="제외" Style="{StaticResource Step}" Foreground="#A14637"
+                    ToolTip="이 기능의 호출 순서에서만 제외" Click="ToggleAccount"
+                    AutomationProperties.Name="{Binding CallId, StringFormat={}{0} 제외}"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Included}" Value="False">
+          <Setter TargetName="RankBox" Property="Visibility" Value="Collapsed"/>
+          <Setter TargetName="Up" Property="Visibility" Value="Collapsed"/>
+          <Setter TargetName="Down" Property="Visibility" Value="Collapsed"/>
+          <Setter TargetName="Toggle" Property="Content" Value="추가"/>
+          <Setter TargetName="Toggle" Property="Foreground" Value="#08735B"/>
+          <Setter TargetName="Toggle" Property="ToolTip" Value="호출 순서 맨 아래에 추가"/>
+          <Setter TargetName="Toggle" Property="AutomationProperties.Name" Value="{Binding CallId, StringFormat={}{0} 추가}"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Enabled}" Value="True">
+          <Setter TargetName="Disabled" Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Draggable}" Value="False">
+          <Setter TargetName="Handle" Property="IsEnabled" Value="False"/>
+          <Setter TargetName="Handle" Property="Opacity" Value=".35"/>
+          <Setter TargetName="Handle" Property="Cursor" Value="Arrow"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+  </UserControl.Resources>
+  <Grid Margin="24,18,24,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Grid Margin="0,0,0,15">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="0.64*" MaxWidth="220"/>
+        <ColumnDefinition Width="1*" MaxWidth="295"/>
+      </Grid.ColumnDefinitions>
+      <TextBlock Text="기능별 호출 순서" FontSize="22" FontWeight="Bold" VerticalAlignment="Center"/>
+      <StackPanel Grid.Column="1" Margin="0,0,12,0">
+        <TextBlock Text="서비스" Style="{StaticResource Hint}" Margin="1,0,0,4"/>
+        <ComboBox x:Name="Service" AutomationProperties.Name="서비스" Padding="9,6" MinHeight="34"
+                  DisplayMemberPath="Value" SelectedValuePath="Key" SelectionChanged="ServiceChanged"/>
+      </StackPanel>
+      <StackPanel Grid.Column="2">
+        <TextBlock Text="기능" Style="{StaticResource Hint}" Margin="1,0,0,4"/>
+        <ComboBox x:Name="Purpose" AutomationProperties.Name="기능" Padding="9,6" MinHeight="34"
+                  DisplayMemberPath="Label" SelectedValuePath="Purpose" SelectionChanged="PurposeChanged"/>
+      </StackPanel>
+    </Grid>
+    <ScrollViewer Grid.Row="1" x:Name="Viewport" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel>
+        <Border CornerRadius="12" BorderThickness="1" BorderBrush="#D9E5E1" Background="White" Padding="18,14,18,4">
+          <StackPanel>
+            <DockPanel LastChildFill="False">
+              <Button DockPanel.Dock="Right" x:Name="Reset" Content="기본 순서로 복원" Style="{StaticResource Secondary}"
+                      Padding="12,6" Click="ResetOrder"/>
+              <TextBlock Text="호출할 계정" VerticalAlignment="Center" FontSize="17" FontWeight="Bold"/>
+              <Border Background="#E4F5EE" CornerRadius="6" Padding="9,4" Margin="10,0,0,0" VerticalAlignment="Center">
+                <TextBlock x:Name="Mode" FontWeight="SemiBold" FontSize="13" Foreground="#08735B"/>
+              </Border>
+            </DockPanel>
+            <TextBlock Text="위에서부터 사용 가능한 계정을 찾습니다. 손잡이를 드래그하거나 화살표로 옮기세요."
+                       Style="{StaticResource Hint}" Margin="0,5,0,14"/>
+            <ItemsControl x:Name="Included" AutomationProperties.Name="호출할 계정" ItemTemplate="{StaticResource AccountRow}"/>
+            <TextBlock x:Name="Empty" Style="{StaticResource Hint}" Margin="4,15,4,24" TextAlignment="Center"/>
+          </StackPanel>
+        </Border>
+        <Border x:Name="Remaining" CornerRadius="12" BorderThickness="1" BorderBrush="#D9E5E1" Background="White"
+                Padding="18,15,18,4" Margin="0,12,0,0">
+          <StackPanel>
+            <TextBlock Text="제외된 계정" FontSize="17" FontWeight="Bold"/>
+            <TextBlock Text="호출 순서에서 제외해도 계정 설정은 유지됩니다." Style="{StaticResource Hint}" Margin="0,5,0,14"/>
+            <ItemsControl x:Name="Excluded" AutomationProperties.Name="제외된 계정" ItemTemplate="{StaticResource AccountRow}"/>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+    <DockPanel Grid.Row="2" Margin="0,15,0,0">
+      <Button DockPanel.Dock="Right" x:Name="Save" Style="{StaticResource Primary}" VerticalAlignment="Center"
+              Margin="9,0,0,0" MinWidth="104" Click="SaveOrder" Content="순서 저장"/>
+      <Button DockPanel.Dock="Right" x:Name="Discard" Style="{StaticResource Secondary}" VerticalAlignment="Center"
+              Margin="8,0,0,0" Click="DiscardOrder" Content="변경 취소"/>
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock x:Name="Notice" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        <TextBlock x:Name="Billing" Style="{StaticResource Hint}"/>
+      </StackPanel>
+    </DockPanel>
+  </Grid>
+</UserControl>
