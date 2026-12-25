@@ -83,11 +83,12 @@ test("local dashboard manages one profile, never returning CLI output or publish
     return JSON.parse(text);
   };
   const id = "one";
-  assert.equal((await call("alias", { id, alias: "  업무  " })).accounts[0].alias, "업무");
-  await call("alias", { id, alias: "\u202eABC" }, 400);
-  await call("alias", { id, alias: "a".repeat(51) }, 400);
-  await call("auth", { id, action: "logout" }, 400);
-  await call("auth", { id, action: "login", confirm: true, command: "arbitrary" }, 400);
+  const target = { id, expectedRegistration: (await call("summary")).accounts[0].registration };
+  assert.equal((await call("alias", { ...target, alias: "  업무  " })).accounts[0].alias, "업무");
+  await call("alias", { ...target, alias: "\u202eABC" }, 400);
+  await call("alias", { ...target, alias: "a".repeat(51) }, 400);
+  await call("auth", { ...target, action: "logout" }, 400);
+  await call("auth", { ...target, action: "login", confirm: true, command: "arbitrary" }, 400);
   assert.equal((await call("identity", { id })).identity, null);
   const release = acquire(h, "auth:" + id);
   try {
@@ -98,9 +99,9 @@ test("local dashboard manages one profile, never returning CLI output or publish
   }
   const change = async (action) => {
     const oldRevision = (await call("summary")).accounts[0].loginRevision;
-    assert.equal((await call("auth", { id, action, confirm: true })).state, "pending");
+    assert.equal((await call("auth", { ...target, action, confirm: true })).state, "pending");
     await Promise.allSettled([...h.activeRequests]);
-    const result = await call("auth/status", { id });
+    const result = await call("auth/status", target);
     assert.equal(result.state, "done", JSON.stringify(result));
     const account = (await call("summary")).accounts[0];
     assert.equal(account.auth, null);
@@ -122,16 +123,16 @@ test("local dashboard manages one profile, never returning CLI output or publish
   assert.equal(h.get(id).status, "login-required");
   assert.equal((await call("identity", { id })).identity, null);
   assert.equal((await call("summary")).accounts[0].alias, "업무");
-  assert.equal((await call("alias", { id, alias: "" })).accounts[0].alias, "");
-  const names = { id, expectedAlias: "", expectedCallId: id, alias: "업무용", callId: "codex-01" };
+  assert.equal((await call("alias", { ...target, alias: "" })).accounts[0].alias, "");
+  const names = { ...target, expectedAlias: "", expectedCallId: id, alias: "업무용", callId: "codex-01" };
   const renamed = await call("names", names);
   assert.equal(renamed.accounts[0].id, id);
   assert.equal(renamed.accounts[0].alias, "업무용");
   assert.equal(renamed.accounts[0].callId, "codex-01");
   assert.equal(renamed.suggestedIds.codex, "codex-02");
   await call("names", { ...names, alias: "stale" }, 409);
-  await call("names", { id, callId: "con" }, 400);
-  const restored = await call("names", { id, callId: id });
+  await call("names", { ...target, callId: "con" }, 400);
+  const restored = await call("names", { ...target, callId: id });
   assert.equal(restored.accounts[0].callId, id);
   assert.equal(restored.accounts[0].alias, "업무용");
   assert.equal(restored.suggestedIds.codex, "codex-02");
@@ -141,11 +142,15 @@ test("local dashboard manages one profile, never returning CLI output or publish
     "login --device-auth\nlogout\nlogin --device-auth\nlogout\n",
   );
   const key = h.add({ id: "key", provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST" });
-  await call("names", { id: key.id, callId: "codex-01" }, 400);
-  await call("names", { id: key.id, callId: "api-test" });
+  const keyTarget = {
+    id: key.id,
+    expectedRegistration: (await call("summary")).accounts.find((a) => a.id === key.id).registration,
+  };
+  await call("names", { ...keyTarget, callId: "codex-01" }, 400);
+  await call("names", { ...keyTarget, callId: "api-test" });
   await call("probe", { id: "api-test" });
   assert.ok(h.get(key.id).checkedAt);
-  await call("auth", { id: key.id, action: "login", confirm: true }, 400);
+  await call("auth", { ...keyTarget, action: "login", confirm: true }, 400);
   assert.equal((await call("identity", { id: key.id })).identity, null);
 });
 
@@ -270,7 +275,8 @@ if (IS_WINDOWS)
       const result = await runCommand(command, args, {
         env: extra,
         allowFailure: true,
-        timeoutMs: 30000,
+        // The mock starts two Windows PowerShell processes on a cold host.
+        timeoutMs: 90000,
         killTree: true,
       });
       assert.equal(result.code, code);

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { probeUnderLock } from "./accounts.js";
-import { readIdentity } from "./identity.js";
+import { identityTimeoutMs, readIdentity } from "./identity.js";
 import { privateDir } from "./store.js";
 
 // This is a one-time file-login migration between two trusted personal hosts.
@@ -122,7 +122,8 @@ export async function installLogin(hub, a, data, expected) {
       save(config, JSON.stringify({ oauthAccount: login.oauthAccount }));
       save(file, JSON.stringify({ claudeAiOauth: login.claudeAiOauth }));
     }
-    const signal = AbortSignal.any([hub.stopping.signal, AbortSignal.timeout(45000)]);
+    // Allow both the 25 s status probe and the subsequent identity lookup.
+    const signal = AbortSignal.any([hub.stopping.signal, AbortSignal.timeout(33000 + identityTimeoutMs)]);
     const status = await probeUnderLock(hub, a, "chat", signal);
     const key = emailKey(a.provider, await readIdentity(hub, a, signal));
     if (

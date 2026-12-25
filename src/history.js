@@ -1,4 +1,5 @@
 import { current } from "./hub/context.js";
+import { requestOwners } from "./hub/call-id-view.js";
 import { localTokenUsage } from "./hub/local-config.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -61,7 +62,13 @@ export async function reserveRequest(dir, fields) {
   const base = safeFilePart(nonce);
   const responseDir = path.resolve(dir, "../..", "responses", provider);
   await ensurePrivateDir(dir);
-  const record = { ...summary(fields), accountId: current()?.account?.id, status: "running", startedAt: new Date().toISOString(), pid: process.pid };
+  const { hub, account } = current() ?? {};
+  const accountRegistration = account && hub.registration(account.id);
+  if (account && !accountRegistration) throw new LlmRouterError("The request account is no longer registered");
+  const record = {
+    ...summary(fields), accountId: account?.id, accountRegistration,
+    status: "running", startedAt: new Date().toISOString(), pid: process.pid
+  };
   try {
     // Include artifacts written before the router had a request index.
     for (const [folder, suffixes] of [
@@ -105,7 +112,10 @@ export async function finishRequest(dir, record, result) {
     const current = await getRequest(dir, record.nonce);
     if (current?.status === "completed") return;
   }
-  const value = { ...summary(record), ...summary(result), mode: record.mode, status, finishedAt: new Date().toISOString() };
+  const value = {
+    ...summary(record), ...summary(result), accountId: record.accountId, accountRegistration: record.accountRegistration,
+    mode: record.mode, status, finishedAt: new Date().toISOString()
+  };
   await writeJson(recordPath(dir, record.nonce), value);
 }
 
@@ -154,11 +164,18 @@ export async function listRequests(options = {}) {
       if ((provider && provider !== item.provider) || (options.mode && item.mode !== options.mode) ||
           (options.sessionName && item.sessionName !== options.sessionName) ||
           (options.nonce && item.nonce !== options.nonce) || (options.status && status !== options.status)) continue;
-      requests.push({ ...summary(item), status });
+      requests.push({ ...summary(item), status, accountRegistration: item.accountRegistration });
     }
   }
   requests.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  return { requests: requests.slice(0, limit), total: requests.length };
+  const hub = current()?.hub;
+  const ownerOf = hub && requestOwners(hub);
+  const page = requests.slice(0, limit).map((row) => {
+    if (ownerOf && row.accountId) row.accountId = ownerOf(row)?.callId ?? null;
+    delete row.accountRegistration;
+    return row;
+  });
+  return { requests: page, total: requests.length };
 }
 
 /**

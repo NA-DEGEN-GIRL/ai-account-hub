@@ -4,7 +4,7 @@ import { z } from "zod";
 import { EFFORT_LEVELS } from "../providers.js";
 import { current } from "./context.js";
 import { NotSubmitted } from "./accounts.js";
-import { codexModel, codexNative } from "./codex.js";
+import { codexNative } from "./codex.js";
 import { analysisInstructions, metadataAnswer } from "./analysis-instructions.js";
 import { videoEvidence } from "./analysis-evidence.js";
 export { videoEvidence };
@@ -77,8 +77,8 @@ async function prepare(input) {
     }),
   );
   const { mode, question, startSeconds, endSeconds, audio } = options;
-  // An updated dashboard default must not invalidate a prior request.
-  const requested = options.model ?? codexModel();
+  // The general Codex model is independent of the verified video plugin model.
+  const model = options.model ?? analysisModel;
   const hash = fingerprint({
     metadata,
     mode,
@@ -86,10 +86,9 @@ async function prepare(input) {
     startSeconds,
     endSeconds,
     audio,
-    model: requested,
+    model,
     effort: options.effort,
   });
-  const model = options.model ?? input.modelDefaults?.model ?? requested;
   const effort = options.effort ?? input.modelDefaults?.effort;
   return { options, files, metadata, model, effort, hash };
 }

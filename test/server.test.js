@@ -242,7 +242,7 @@ test("stdio MCP server can ask a provider through a tmux-backed fake session", {
         }
       },
       CallToolResultSchema,
-      { onprogress: (notification) => progress.push(notification) }
+      { timeout: 240000, onprogress: (notification) => progress.push(notification) }
     )
   );
 

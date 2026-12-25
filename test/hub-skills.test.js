@@ -57,6 +57,11 @@ test("only managed MCP exposes the four Hub skills and their Markdown references
       const { contents } = await client.readResource({ uri });
       const text = await fs.readFile(path.join("skills", uri.slice(base.length)), "utf8");
       assert.deepEqual(contents, [{ uri, mimeType, text }]);
+      for (const [, ref] of text.matchAll(/\]\((references\/[^)]+)\)/g)) {
+        const link = new URL(ref, uri).href;
+        assert.ok(expected.includes(link), link);
+        assert.equal((await client.readResource({ uri: link })).contents[0].uri, link);
+      }
     }
     for (const rel of [
       "hub-imagegen/agents/openai.yaml",

@@ -2,7 +2,7 @@ import { mkdirSync, readdirSync, rmdirSync } from "node:fs";
 import path from "node:path";
 import { setImmediate as pollIO } from "node:timers/promises";
 import { z } from "zod";
-import { readIdentity } from "./identity.js";
+import { identityTimeoutMs, readIdentity } from "./identity.js";
 import { accountId, accountInput, cliProviders as providers } from "./store.js";
 import { acquire, serialized, withStableLogin, withCliUse } from "./locks.js";
 import { emailKey, fingerprint, installLogin, loginDescriptor, selectedLogin } from "./transfer-login.js";
@@ -19,6 +19,10 @@ import {
   summaries,
   summarizeSettings,
 } from "./transfer-existing.js";
+
+// Leave room for the probe lease and cleanup around an identity CLI call.
+const identitySignal = (hub) =>
+  AbortSignal.any([hub.stopping.signal, AbortSignal.timeout(identityTimeoutMs + 8000)]);
 
 const options = z.strictObject({
   names: z.boolean(),
@@ -141,7 +145,7 @@ export async function inventory(hub, source = false, env = process.env, includeS
           busy = true;
         }
       } else {
-        const signal = AbortSignal.timeout(20000);
+        const signal = identitySignal(hub);
         try {
           identity = await withStableLogin(hub, a, () =>
             serialized(hub, "probe:" + a.id, signal, () => readIdentity(hub, a, signal), 2500),
@@ -272,7 +276,7 @@ async function existingSettings(hub, inv, selection, env, operation) {
       rows
         .filter((a) => a.mode !== "key" && !a.subject)
         .map(async (a) => {
-          const signal = AbortSignal.any([hub.stopping.signal, AbortSignal.timeout(20000)]);
+          const signal = identitySignal(hub);
           const email = await serialized(
             hub,
             "probe:" + a.id,

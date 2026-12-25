@@ -103,7 +103,7 @@ async function api(url, data) {
     headers: { "X-AI-Hub": "local-ui", "Content-Type": "application/json" },
     body: data ? JSON.stringify(data) : undefined,
     signal: /^\/api\/(auth|identity|private-key|remove|local)\b/.test(url)
-      ? AbortSignal.timeout(20000)
+      ? AbortSignal.timeout(url === "/api/identity" ? 35000 : 20000)
       : undefined,
   });
   const json = await r.json();
@@ -210,6 +210,7 @@ const identities = new Map();
 const lookups = new Map();
 const byId = (id) => view.accounts.find((a) => a.id === id);
 const callId = (a) => a.callId ?? a.id;
+const accountTarget = (a) => ({ id: a.id, expectedRegistration: a.registration });
 function clearIdentity(id) {
   clearTimeout(lookups.get(id)?.timer);
   lookups.delete(id);
@@ -226,7 +227,10 @@ async function refreshIdentity(id, attempt = 0) {
   clearTimeout(lookups.get(id)?.timer);
   const lookup = { attempt };
   lookups.set(id, lookup);
-  const result = await api("/api/identity", { id }).catch(() => null);
+  const result = await api("/api/identity", accountTarget(byId(id))).catch((error) => {
+    if (error.status === 409 && lookups.get(id) === lookup) notice(error.message);
+    return null;
+  });
   if (lookups.get(id) !== lookup || pendingAction(byId(id))) return;
   if (!result || result.busy) {
     identities.delete(id);
@@ -481,7 +485,7 @@ function account(a) {
       async () => {
         limits.textContent = "한도 확인 중";
         try {
-          await request("/api/limits", { id: a.id });
+          await request("/api/limits", accountTarget(a));
         } finally {
           limits.textContent = text ? "사용 " + text : "사용 한도 조회";
         }
@@ -509,7 +513,7 @@ function account(a) {
     try {
       if (!num.value || !num.checkValidity()) throw Error("0에서 9999 사이의 숫자를 입력하세요.");
       await request("/api/update", {
-        id: a.id,
+        ...accountTarget(a),
         patch: { priority: Number(num.value) },
       });
     } catch (e) {
@@ -523,7 +527,7 @@ function account(a) {
   const check = button(probeLabel, async () => {
     check.textContent = "확인 중";
     try {
-      await request("/api/probe", { id: a.id });
+      await request("/api/probe", accountTarget(a));
     } finally {
       check.textContent = probeLabel;
     }
@@ -540,7 +544,7 @@ function account(a) {
   actions.append(check, manage);
   const toggle = button(
     a.enabled ? "사용 중" : "꺼짐",
-    () => request("/api/update", { id: a.id, patch: { enabled: !a.enabled } }),
+    () => request("/api/update", { ...accountTarget(a), patch: { enabled: !a.enabled } }),
     "switch",
   );
   toggle.id = "enabled-" + a.id;
@@ -615,7 +619,11 @@ function showManagedAccount(a) {
 }
 let originalNames;
 function fillNames(a) {
-  originalNames = { expectedAlias: a.alias || "", expectedCallId: callId(a) };
+  originalNames = {
+    expectedAlias: a.alias || "",
+    expectedCallId: callId(a),
+    expectedRegistration: a.registration,
+  };
   $("alias").value = originalNames.expectedAlias;
   $("callId").value = originalNames.expectedCallId;
 }
@@ -793,7 +801,7 @@ function openManager(id) {
   if (!action && a.authFallback && !manualSteps.has(id)) restoreManual(id, dialogVersion);
 }
 async function restoreManual(id, version) {
-  const result = await api("/api/auth/status", { id }).catch(() => null);
+  const result = await api("/api/auth/status", accountTarget(byId(id))).catch(() => null);
   if (version !== dialogVersion || pendingAction(byId(id)) || !byId(id).authFallback) return;
   if (!result) $("authError").textContent = "터미널 안내를 불러오지 못했습니다. 다시 열어 확인하세요.";
   else if (result.state === "pending") runAuth(id, result.action, "status");
@@ -854,7 +862,7 @@ $("localForm").onsubmit = async (event) => {
   $("saveLocal").disabled = $("removeAccount").disabled = true;
   $("localMessage").textContent = "";
   try {
-    await request("/api/update", { id, patch });
+    await request("/api/update", { ...accountTarget(byId(id)), patch });
     if (version !== dialogVersion) return;
     const account = byId(id);
     showManagedAccount(account);
@@ -1160,12 +1168,31 @@ async function runAuth(id, action, op, resume = false) {
   }
   let result;
   try {
+    const target = accountTarget(byId(id));
     result =
       op === "start"
-        ? await api("/api/auth", { id, action, confirm: true })
-        : await api("/api/auth/" + op, { id });
+        ? await api("/api/auth", { ...target, action, confirm: true })
+        : await api("/api/auth/" + op, target);
   } catch (error) {
     if (authJobs.get(id) !== job) return;
+    if (error.status === 409) {
+      // A replaced registration has no job left to poll. Refresh even if a
+      // preceding network failure left the original login outcome uncertain.
+      authJobs.delete(id);
+      lastAuthChange.set(id, ++authRevision);
+      manualSteps.delete(id);
+      clearIdentity(id);
+      Object.assign(byId(id), { auth: null, authFallback: false });
+      syncAccount(id);
+      if (managedId === id) showAuth({ state: "error", action, message: error.message });
+      try {
+        await request("/api/summary", undefined, id);
+      } catch {
+        // The registration conflict still needs to be visible after a failed refresh.
+      }
+      notice(error.message);
+      return;
+    }
     if (op !== "start" || !error.status || error.status >= 500) {
       // A failed poll is not evidence of a failed login. Keep the account
       // locked until we have a result, with a bounded, user-restartable retry.
@@ -1259,7 +1286,7 @@ $("checkLogin").onclick = async () => {
   if (!manual || pendingAction(byId(id))) return;
   $("checkLogin").disabled = true;
   try {
-    await request("/api/probe", { id });
+    await request("/api/probe", accountTarget(byId(id)));
     if (manualSteps.get(id) !== manual || pendingAction(byId(id))) return;
     const a = byId(id);
     const verified =
@@ -1504,6 +1531,7 @@ $("save").onclick = async () => {
     await request("/api/routes", {
       provider: $("service").value,
       purpose: $("purpose").value,
+      expectedRouteRevision: view.routeRevisions?.[$("service").value],
       order: manual ?? [],
       ...(manual?.length === 0 ? { excludeAll: true } : {}),
     });

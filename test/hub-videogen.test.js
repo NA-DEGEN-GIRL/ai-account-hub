@@ -380,6 +380,17 @@ test("managed MCP advertises distinct frame inputs and rejects ambiguous, unsupp
     await server.close();
   });
   const tools = (await client.listTools()).tools;
+  for (const [name, fields] of [
+    ["llm_muse_video", { firstFramePath: "start.png", lastFramePath: "end.png" }],
+    ["llm_muse_video", { keyframes: [{ path: "middle.png", timestampSeconds: 3 }] }],
+    ["llm_grok_video", { previous_video: { id: "existing-clip" } }],
+    ["llm_grok_video", { keyframes: [{ path: "middle.png", timestampSeconds: 3, role: "extra" }] }],
+  ]) {
+    const reply = await client.callTool({ name, arguments: { prompt: "fill", ...fields } });
+    assert.equal(reply.isError, true, name);
+    // The SDK must reject the inputs before dispatch, even on a host with no accounts.
+    assert.match(reply.content[0].text, /unrecognized key/i, name);
+  }
   const { inputSchema: schema } = tools.find((t) => t.name === "video_generate");
   assert.ok(schema.required.includes("idempotencyKey"));
   assert.deepEqual(schema.properties.provider.enum, ["auto", "muse", "grok"]);

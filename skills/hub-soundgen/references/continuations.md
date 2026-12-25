@@ -5,7 +5,7 @@ An extension adds time to an existing effect, ambience or instrumental recording
 ## Select the source and plan the new part
 
 - For a native clip, stay with the original Sound account and workspace. Follow the official continuation guide. Use `extend_audio` with the matching signed continuation as `source_state`, omitting `voice_id`. If needed, recover the original pair once using the original task. Never read, encode, paste or replace the continuation file.
-- For a Hub clip, recover the completed source on the original Hub with `sound_status`. Keep its `nonce`. A file path from the client or another Hub does not identify that job.
+- For a Hub clip, recover the completed source on the original Hub with `sound_status`. Keep its `nonce`. If `warnings` reports a missing or unusable continuation, preserve the WAV and report the limitation. A file path from the client or another Hub does not identify that job.
 - Count the entire latest source clip plus the new part against 180 seconds. Previously joined playback audio does not count. For a chain, continue from the most recent clip. For alternative endings, use the same original source for each requested take.
 - Set `seconds` to just the added time, in tenths. Describe the current sound, the transition and the new section together. The model can hear up to the last 30 seconds and does not receive previous prompts. Start new cue times at zero at the join.
 

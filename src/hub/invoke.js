@@ -5,7 +5,9 @@ import { createServer } from "../server.js";
 // A one-shot CLI call goes through the same MCP schema and routing as a client.
 export async function invoke(hub, name, args) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  const server = createServer(hub);
+  // A one-shot process cannot keep a render alive after returning "running".
+  // Wait for its receipt here. Long-lived MCP servers can still reply early.
+  const server = createServer(hub, { waitForSound: true });
   const client = new Client({ name: "account-hub-cli", version: "1" });
   await server.connect(serverSide);
   try {
@@ -25,8 +27,14 @@ export async function invoke(hub, name, args) {
     if (r.isError) process.exitCode = 1;
     return body;
   } finally {
-    await client.close();
-    await server.close();
+    try {
+      await client.close();
+      await server.close();
+    } finally {
+      // The CLI owns the database. A client timeout may leave dispatched
+      // work saving its receipt after the in-memory transport has closed.
+      await Promise.allSettled(hub.activeRequests);
+    }
   }
 }
 export async function jsonInput() {

@@ -1,4 +1,5 @@
 import { current } from "./hub/context.js";
+import { requestOwners } from "./hub/call-id-view.js";
 import { askLocal } from "./hub/local-chat.js";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -179,10 +180,33 @@ export async function hasSession(options = {}) {
     allowFailure: true,
     timeoutMs: TMUX_TIMEOUT_MS
   });
-  if (options.strict && result.code !== 0 && !/no server running|no sessions|can't find session|no such file or directory|connection refused/i.test(result.stderr || "")) {
-    throw new Error("Cannot determine whether the old tmux session is still running");
+  if (options.strict && result.code !== 0) {
+    // Match only tmux's own absence diagnostics. A broken wrapper or a
+    // refused connection can also mention a missing file or server.
+    const absent = /^(?:no server running(?: on .+)?|no sessions|can't find session: .+|error connecting to .+ \(No such file or directory\))$/i;
+    if (result.code !== 1 || result.signal || !absent.test(result.stderr.trim()))
+      throw new Error("Cannot determine whether the old tmux session is still running");
   }
   return result.code === 0;
+}
+
+// Provider request directories are shared by all registrations. A nonce and
+// session name alone cannot prove that the current account owns an answer.
+async function sessionRequest(dir, nonce, provider, sessionName) {
+  const record = await getRequest(dir, nonce);
+  const { hub, account } = current() ?? {};
+  if (record && (record.nonce !== nonce || record.mode !== "tmux" || record.sessionName !== sessionName || record.provider !== provider))
+    throw new LlmRouterError("This nonce belongs to a different request", { nonce, provider, sessionName });
+  if (account && !record)
+    throw new LlmRouterError(
+      "Cannot verify this nonce because its request metadata is missing or expired. Inspect llm_tmux_status without a nonce. " +
+      "Only if the active nonce matches and you have confirmed the CLI is idle, use llm_tmux_release with that nonce. " +
+      "Never release a running or unverified turn.",
+      { code: "TMUX_REQUEST_UNVERIFIED", status: "unknown", retryable: false, nonce, provider, sessionName }
+    );
+  if (account && (record.accountId !== account.id || requestOwners(hub)(record)?.id !== account.id))
+    throw new LlmRouterError("Cannot verify this nonce for the selected account and session", { nonce, provider, sessionName });
+  return record;
 }
 
 export async function killSession(options = {}) {
@@ -199,7 +223,7 @@ async function closeSession(sessionName, info) {
     timeoutMs: TMUX_TIMEOUT_MS
   });
   if (result.code === 0 && info?.active && info.requestDir) {
-    const record = await getRequest(info.requestDir, info.active.nonce).catch(() => null);
+    const record = await sessionRequest(info.requestDir, info.active.nonce, info.active.provider, sessionName).catch(() => null);
     if (record?.mode === "tmux" && record.sessionName === sessionName && record.status === "running") {
       const fallbackPath = await writeFallbackFile({
         provider: record.provider, nonce: record.nonce, stateDir: path.resolve(info.requestDir, "../.."),
@@ -227,8 +251,8 @@ export async function releaseSessionTurn(options = {}) {
   }
   await releaseTurn(runTmux, sessionName, info.active);
   const requestDir = info.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir());
-  const record = await getRequest(requestDir, nonce);
-  if (record?.mode === "tmux" && record.sessionName === sessionName && record.status === "running") {
+  const record = await sessionRequest(requestDir, nonce, provider, sessionName).catch(() => null);
+  if (record?.status === "running") {
     await finishRequest(requestDir, record, { status: "released" });
   }
   return { provider, sessionName, nonce, released: true };
@@ -568,6 +592,8 @@ export async function sendInput(options = {}) {
       // A send can be followed by a later, independent send without a wait.
       // Only collect an unambiguous completion. An interrupted wait leaves
       // the live turn in place until its actual output appears.
+      if (current()?.account)
+        await sessionRequest(session.requestDir || requestDirFor(provider, stateDir), session.activeNonce, provider, sessionName);
       const markers = markerSet(provider, session.activeNonce);
       const found = locateMarkers(await capturePaneText(sessionName, DEFAULT_CAPTURE_LINES),
         markers.startMarker, markers.doneMarker);
@@ -681,6 +707,45 @@ export async function sendInput(options = {}) {
   }, options.signal);
 }
 
+const resumeWait = "Do not resend the request. Use llm_tmux_wait with the same provider, sessionName and nonce.";
+
+// Both capture-pane and display-message can fail during a temporary socket
+// outage. An inconclusive has-session is not an exit and must not end a turn.
+function waitObserver(provider, sessionName, deadline, pollMs, signal) {
+  return async (read) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (signal?.aborted) return { failure: { cancelled: true } };
+      try {
+        const value = await read();
+        if (value !== null) return { value };
+      } catch (error) {
+        if (!error.details?.command) throw error;
+      }
+      const live = await hasSession({ provider, sessionName, strict: true }).catch(() => null);
+      if (live === false) return { failure: { sessionEnded: true } };
+      if (signal?.aborted) return { failure: { cancelled: true } };
+      const left = deadline - Date.now();
+      if (attempt === 2 || left <= 0) break;
+      await sleep(Math.min(pollMs, 500, left));
+    }
+    return { failure: {
+      status: "unknown", retryable: false, captureFailed: true,
+      error: "Cannot verify the tmux turn because pane inspection failed. " + resumeWait
+    } };
+  };
+}
+
+// Saved replies remain available even when tmux cannot be contacted. The
+// live capture loop below handles retries if a reply still needs collecting.
+async function initialWaitPane(sessionName) {
+  try {
+    return await paneInfo(sessionName);
+  } catch (error) {
+    if (!error.details?.command) throw error;
+    return null;
+  }
+}
+
 export async function waitForResponse(options = {}) {
   const provider = normalizeProvider(options.provider);
   const config = providerConfig(provider);
@@ -710,20 +775,17 @@ export async function waitForResponse(options = {}) {
   let nextPaneCheckAt = Date.now() + PROGRESS_INTERVAL_MS;
   let previousAnswer = null;
   let stableSince = 0;
-  let captureErrors = 0;
+  const observe = waitObserver(provider, sessionName, hardDeadline, pollMs, options.signal);
 
   validateSessionName(sessionName);
-  const sessionInfo = await paneInfo(sessionName);
+  const sessionInfo = await initialWaitPane(sessionName);
   const readyPattern = readyPatternFor(config, isCustomSession(sessionInfo, config));
   const promptIsStable = createPromptDetector(readyPattern);
   const requestDir = sessionInfo?.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir());
   if (sessionInfo?.provider && sessionInfo.provider !== provider) {
     throw new LlmRouterError("This session belongs to a different provider", { sessionName, provider: sessionInfo.provider });
   }
-  const record = await getRequest(requestDir, nonce);
-  if (record && (record.mode !== "tmux" || record.sessionName !== sessionName || record.provider !== provider)) {
-    throw new LlmRouterError("This nonce belongs to a different request", { nonce, provider, sessionName });
-  }
+  const record = await sessionRequest(requestDir, nonce, provider, sessionName);
   const stateDir = record ? path.resolve(requestDir, "../..") : path.resolve(options.stateDir || defaultStateDir());
   const answerPath = answerPathFor(requestDir, nonce);
   const expectFile = record?.outputMode !== "pane";
@@ -745,7 +807,7 @@ export async function waitForResponse(options = {}) {
   // any two pane captures. Recheck before recording a less conclusive state.
   const saved = async (snapshot) => {
     if (!record) return null;
-    const latest = snapshot ?? await getRequest(requestDir, nonce);
+    const latest = snapshot ?? await sessionRequest(requestDir, nonce, provider, sessionName);
     if (!latest || latest.status === "running") return null;
     const base = {
       ...summary(latest), provider, sessionName, nonce, startMarker, doneMarker,
@@ -817,6 +879,12 @@ export async function waitForResponse(options = {}) {
     });
   };
 
+  const inspectionFailed = (failure) => incomplete(failure,
+    failure.sessionEnded ? "tmux session ended before done marker" :
+      failure.cancelled ? "tmux wait was cancelled before done marker" : "could not inspect the pane",
+    failure.error
+  );
+
   for (;;) {
     if (options.signal?.aborted) {
       return await incomplete({ cancelled: true }, "tmux wait was cancelled before done marker");
@@ -827,24 +895,8 @@ export async function waitForResponse(options = {}) {
       if (collected) return collected;
       nextRecordCheck = Date.now() + 1000;
     }
-    let pane;
-    try {
-      pane = await capturePaneText(sessionName, captureLines);
-      captureErrors = 0;
-    } catch (error) {
-      if (!(await hasSession({ provider, sessionName }))) {
-        return await incomplete(
-          { sessionEnded: true },
-          "tmux session ended before done marker",
-          error
-        );
-      }
-      if (++captureErrors > 2 || Date.now() >= hardDeadline) {
-        return incomplete({ captureFailed: true }, "could not capture the pane", error);
-      }
-      await sleep(Math.min(pollMs, 500));
-      continue;
-    }
+    const { value: pane, failure } = await observe(() => capturePaneText(sessionName, captureLines));
+    if (failure) return inspectionFailed(failure);
     if (pane !== lastPane) {
       lastPane = pane;
       lastChangeAt = Date.now();
@@ -955,8 +1007,9 @@ export async function waitForResponse(options = {}) {
 
     if (Date.now() >= nextPaneCheckAt) {
       nextPaneCheckAt = Date.now() + PROGRESS_INTERVAL_MS;
-      const info = await paneInfo(sessionName);
-      if (!info || info.dead) {
+      const { value: info, failure } = await observe(() => paneInfo(sessionName));
+      if (failure) return inspectionFailed(failure);
+      if (info.dead) {
         return await incomplete(
           { sessionEnded: true, exitStatus: info?.deadStatus ?? null },
           info?.deadStatus != null
@@ -1006,7 +1059,11 @@ export async function waitForStart(options = {}) {
 
   validateSessionName(sessionName);
   const config = providerConfig(provider);
-  const readyPattern = readyPatternFor(config, isCustomSession(await paneInfo(sessionName), config));
+  const observe = waitObserver(provider, sessionName, deadline, pollMs, options.signal);
+  const info = await initialWaitPane(sessionName);
+  if (current()?.account)
+    await sessionRequest(info?.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir()), nonce, provider, sessionName);
+  const readyPattern = readyPatternFor(config, isCustomSession(info, config));
 
   const result = (state) => ({
     provider,
@@ -1028,17 +1085,11 @@ export async function waitForStart(options = {}) {
     if (options.signal?.aborted) {
       return result({ cancelled: true });
     }
-    try {
-      lastPane = await capturePaneText(
-        sessionName,
-        options.captureLines || DEFAULT_CAPTURE_LINES
-      );
-    } catch (error) {
-      if (!(await hasSession({ provider, sessionName }))) {
-        return result({ sessionEnded: true, error: error.message });
-      }
-      throw error;
-    }
+    const { value: pane, failure } = await observe(() =>
+      capturePaneText(sessionName, options.captureLines || DEFAULT_CAPTURE_LINES)
+    );
+    if (failure) return result(failure);
+    lastPane = pane;
     const found = locateMarkers(lastPane, startMarker, doneMarker);
 
     if (found.started || found.completed || found.doneWithoutStart) {
@@ -1060,10 +1111,9 @@ export async function waitForStart(options = {}) {
 
     if (Date.now() >= nextPaneCheckAt) {
       nextPaneCheckAt = Date.now() + PROGRESS_INTERVAL_MS;
-      const info = await paneInfo(sessionName);
-      if (!info || info.dead) {
-        return result({ sessionEnded: true, exitStatus: info?.deadStatus ?? null });
-      }
+      const { value: info, failure } = await observe(() => paneInfo(sessionName));
+      if (failure) return result(failure);
+      if (info.dead) return result({ sessionEnded: true, exitStatus: info.deadStatus });
     }
 
     await sleep(Math.min(pollMs, Math.max(1, deadline - Date.now())));
@@ -1075,21 +1125,18 @@ export async function waitForStart(options = {}) {
 
 export async function tmuxAsk(options = {}) {
   const sent = await sendInput(options);
-  options.onSent?.();
-  const waited = await waitForResponse({
-    provider: sent.provider,
-    sessionName: sent.sessionName,
-    nonce: sent.nonce,
-    timeoutMs: options.timeoutMs,
-    maxWaitMs: options.maxWaitMs,
-    stallMs: options.stallMs,
-    pollMs: options.pollMs,
-    captureLines: options.captureLines,
-    stateDir: options.stateDir,
-    onProgress: options.onProgress,
-    signal: options.signal
-  });
-  return { ...sent, ...waited, mode: "tmux" };
+  try {
+    options.onSent?.();
+    const waited = await waitForResponse({ ...options, provider: sent.provider, sessionName: sent.sessionName, nonce: sent.nonce });
+    return { ...sent, ...waited, mode: "tmux" };
+  } catch (error) {
+    // The paste succeeded. Even an unexpected wait failure must retain the
+    // recovery handle and must never cause the provider to be called again.
+    return publicResult({
+      ...sent, mode: "tmux", completed: false, status: "unknown", retryable: false,
+      error: error.message + " " + resumeWait
+    });
+  }
 }
 
 // HTTP chat takes the user text directly. CLI prompts contain filesystem
@@ -1268,7 +1315,9 @@ export async function status(options = {}) {
     const { nonce, startMarker, doneMarker } = markerSet(provider, options.nonce);
     const found = locateMarkers(pane, startMarker, doneMarker);
     const dir = info?.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir());
-    const record = await getRequest(dir, nonce);
+    const record = current()?.account
+      ? await sessionRequest(dir, nonce, provider, sessionName)
+      : await getRequest(dir, nonce);
     const related = record?.mode === "tmux" && record.sessionName === sessionName && record.provider === provider;
     const answerPath = answerPathFor(dir, nonce);
     const fileAvailable = (!record || related && record.outputMode === "file") && Boolean(await readAnswerFile(answerPath));

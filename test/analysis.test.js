@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { analyze, videoEvidence } from "../src/hub/analysis.js";
 import { withAccount } from "../src/hub/context.js";
+import { readSettings } from "../src/hub/model-defaults.js";
 import { Hub } from "../src/hub/store.js";
 import { lookupJob } from "../src/hub/jobs.js";
 import { NotSubmitted } from "../src/hub/accounts.js";
@@ -171,6 +172,15 @@ test("Codex-only launch, durable replay and failure on unsupported tools", async
   });
   const a = h.add({ id: "codex-02", provider: "codex" });
   const file = path.join(dir, "fixture.mp4");
+  const oldModel = process.env.AI_HUB_CODEX_MODEL;
+  t.after(() => {
+    if (oldModel === undefined) delete process.env.AI_HUB_CODEX_MODEL;
+    else process.env.AI_HUB_CODEX_MODEL = oldModel;
+  });
+  process.env.AI_HUB_CODEX_MODEL = "other-chat-model";
+  const { features } = readSettings(h, "codex");
+  assert.equal(features.find((f) => f.purpose === "analysis").inherited.model, "gpt-6.3-astra");
+  assert.equal(features.find((f) => f.purpose === "image").inherited.model, "other-chat-model");
   await writeFile(file, "f");
   const opts = {
     videoPath: file,
@@ -181,6 +191,7 @@ test("Codex-only launch, durable replay and failure on unsupported tools", async
   const run = async (cmd, args, options) => {
     assert.equal(cmd, "codex");
     assert.ok(args.includes("read-only"));
+    assert.equal(args[args.indexOf("-m") + 1], "gpt-6.3-astra");
     assert.ok(args.includes("--json"));
     assert.ok(options.input.includes("video_understanding.video_view"));
     assert.match(options.input, /8[–-]12 frames.*0\.2 fps.*5 minutes/);
@@ -202,6 +213,7 @@ test("Codex-only launch, durable replay and failure on unsupported tools", async
     assert.equal(r.status, "completed");
     assert.equal(r.clips[0].frames, 1);
     assert.equal(lookupJob(h, "analysis", { nonce: r.nonce }).answer, r.answer);
+    process.env.AI_HUB_CODEX_MODEL = "changed-chat-model";
     assert.equal((await analyze(opts, () => assert.fail())).reused, true);
     await assert.rejects(analyze({ ...opts, question: "New inputs" }, run), /different inputs/);
     await assert.rejects(

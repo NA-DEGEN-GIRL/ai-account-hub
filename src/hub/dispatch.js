@@ -5,7 +5,6 @@ import { pinExtension } from "./sound-extension.js";
 import { soundReplay } from "./sound.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
-import { callIdView } from "./call-id-view.js";
 import { readDefaults } from "./model-defaults.js";
 import { modelEfforts } from "./model-catalog.js";
 import { agyEffortSuffix, resolveModel, resolveEffort } from "../providers.js";
@@ -178,14 +177,9 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     const [provider] = destination(name, input);
     return provider === "local" ? run() : withCliUse(hub, provider, run);
   };
-  const request = guarded().then((result) => {
-    if (name === "llm_requests")
-      return {
-        ...result,
-        requests: result.requests.map(callIdView(hub).record),
-      };
-    return result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result;
-  });
+  const request = guarded().then((result) =>
+    result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result,
+  );
   // Let cancelled analysis jobs and local requests finish recording status before closing SQLite.
   if (!http && !paid && name !== "video_understand" && !purposeSound(name) && !localChat) return request;
   hub.activeRequests.add(request);
@@ -203,6 +197,12 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     release?.();
   }
 }
+
+// A failed client, busy socket or permission error is not evidence of exit.
+async function confirmedGone(args) {
+  return (await hasSession({ ...args, strict: true }).catch(() => true)) === false;
+}
+
 async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   const args = scopedInput(hub, input, http);
   if (args.account) args.account = hub.resolveId(args.account);
@@ -290,7 +290,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
         const body = await call();
         return { ...body, accountId: body.accountId ?? a.id };
       } catch (e) {
-        if (session && !args.sent && (await hasSession(args).catch(() => true)) === false)
+        if (session && !args.sent && (await confirmedGone(args)))
           unpin(hub, provider, session, a.id);
         throw e;
       }
@@ -304,13 +304,11 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     if (bound && name === "llm_tmux_start") {
       // A reboot may leave only the pin. Only an explicit start can switch
       // accounts, and only after querying the former account's own socket.
-      let alive = true;
+      let gone = false;
       try {
-        alive = await withAccount(hub, hub.get(bound), () => hasSession({ ...args, strict: true }), {
-          localOnly: true,
-        });
+        gone = await withAccount(hub, hub.get(bound), () => confirmedGone(args), { localOnly: true });
       } catch {}
-      if (alive === false) {
+      if (gone) {
         unpin(hub, provider, session, bound);
         bound = undefined;
       }
@@ -337,11 +335,16 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
         a,
         async () => {
           const body = await call();
-          if (
-            name === "llm_tmux_kill" &&
-            (body.killed || (await hasSession(args).catch(() => true)) === false)
-          )
+          if (name === "llm_tmux_kill") {
+            if (body !== true && body.killed !== true && !(await confirmedGone(args)))
+              throw new LlmRouterError("Could not confirm tmux session termination. Check llm_tmux_status.", {
+                code: "TMUX_KILL_UNCONFIRMED",
+                status: "unknown",
+                provider,
+                sessionName: session,
+              });
             unpin(hub, provider, session, id);
+          }
           return { ...body, accountId: id };
         },
         { localOnly: true },

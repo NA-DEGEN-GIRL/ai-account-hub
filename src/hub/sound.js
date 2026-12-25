@@ -2,7 +2,7 @@ import { z } from "zod";
 import { current, withAccount } from "./context.js";
 import { NotSubmitted } from "./accounts.js";
 import { supports } from "./store.js";
-import { serialized, withCliUse, withStableLogin } from "./locks.js";
+import { BusyError, serialized, withCliUse, withStableLogin } from "./locks.js";
 import {
   fingerprint,
   requestKey,
@@ -107,6 +107,7 @@ export function soundPlan(input) {
 // A v0.12 speech reservation may still carry instructions for a handoff that
 // is no longer available. Keep the original job and its receipt intact.
 function visibleJob(hub, job) {
+  if (job?.status === "running") return { ...job, pollAfterSeconds: 5 };
   if (job?.status !== "requires_native_sound") return job;
   const row = hub.db.prepare("SELECT details FROM recovery WHERE nonce=?").get(job.nonce);
   if (!row || !hasSpeech(JSON.parse(row.details))) return job;
@@ -179,8 +180,15 @@ const blocked = "Sound blocked this clip.";
 function failure(error = unresolved, status = "unknown") {
   return new IncompleteJob(status, { error });
 }
-function pending(seconds) {
-  return new IncompleteJob("pending", { pollAfterSeconds: seconds });
+function pending(seconds, warning) {
+  return new IncompleteJob("pending", { pollAfterSeconds: seconds, ...(warning && { warnings: [warning] }) });
+}
+function interruptedLookup({ hub, nonce, proof }) {
+  const delay = proof.pollAfterSeconds ?? 10;
+  proof.checking = false;
+  proof.nextCheck = Date.now() + delay * 1000;
+  checkpoint(hub, nonce, proof);
+  throw pending(delay, "Status check delayed. Wait and check the same Sound job again.");
 }
 async function deliver(ctx, files, warning) {
   const { io, hub, nonce, signal, proof } = ctx;
@@ -210,9 +218,18 @@ async function check(ctx, reason) {
   if (reason === "missing" && proof.checkedFiles) throw failure();
   if (reason === "unknown") proof.checkedUnknown = true;
   if (reason === "missing") proof.checkedFiles = true;
+  // A crash during an ordinary poll must still respect the last requested
+  // interval. The one-shot unknown and missing-file checks stay consumed.
+  if (reason === "pending") proof.nextCheck = Date.now() + (proof.pollAfterSeconds ?? 10) * 1000;
   proof.checking = true;
   checkpoint(hub, nonce, proof);
-  const raw = await rpc.call(lookup, { task_id: proof.id });
+  let raw;
+  try {
+    raw = await rpc.call(lookup, { task_id: proof.id });
+  } catch (error) {
+    if (reason === "pending") interruptedLookup(ctx);
+    throw error;
+  }
   proof.checking = false;
   return consume(ctx, raw, reason === "unknown" ? ctx.original : undefined);
 }
@@ -255,6 +272,7 @@ async function consume(ctx, raw, original) {
     )
   )
     proof.extensionClip = true;
+  if (r.status === "pending") proof.pollAfterSeconds = r.wait;
   proof.nextCheck = Date.now() + r.wait * 1000;
   checkpoint(hub, nonce, proof);
   if (r.status === "unconfirmed") {
@@ -305,20 +323,26 @@ export async function soundReply(hub, input, work, waitMs = 30000) {
   let timer;
   try {
     const early = new Promise((resolve) => {
-      timer = setTimeout(() => {
+      const inspect = () => {
         try {
           const account = input.account ? hub.resolveId(input.account) : undefined;
           const job = replayJob(hub, "sound", input.idempotencyKey, fingerprint(soundPlan(input)), {
             account,
           });
-          if (job?.status === "running")
-            resolve({
+          if (job?.status === "running") {
+            // This is a progress report, not a second call reusing the job.
+            delete job.reused;
+            return resolve({
               ...job,
               accountId: hub.callId(job.accountId),
               pollAfterSeconds: 5,
             });
+          }
         } catch {}
-      }, waitMs);
+        // Preflight or an account queue may outlast the first check.
+        timer = setTimeout(inspect, Math.min(1000, Math.max(1, waitMs)));
+      };
+      timer = setTimeout(inspect, waitMs);
     });
     return await Promise.race([work, early]);
   } finally {
@@ -393,6 +417,9 @@ async function restore(hub, job, signal, io) {
   const ctx = { hub, nonce, proof, io, signal };
   const files = await io.files(hub, nonce);
   if (files.wav && (files.state || proof.checkedFiles || !proof.id)) return deliver(ctx, files);
+  // The per-nonce recovery lease is held. A previous reader may have died
+  // between its checkpoint and RPC reply. Only confirmed pending polls repeat.
+  if (proof.state === "pending") proof.checking = false;
   if (
     !proof.id ||
     proof.stopped ||
@@ -410,7 +437,13 @@ async function restore(hub, job, signal, io) {
   return withCliUse(hub, "codex", () =>
     withStableLogin(hub, account, () =>
       withAccount(hub, account, async () => {
-        const rpc = await io.open({ cwd: hub.exchange, signal, requiredTools: [lookup] });
+        let rpc;
+        try {
+          rpc = await io.open({ cwd: hub.exchange, signal, requiredTools: [lookup] });
+        } catch (error) {
+          if (proof.state === "pending") interruptedLookup(ctx);
+          throw error;
+        }
         try {
           if (rpc.identity !== proof.identity || proof.login !== loginStamp(hub, accountId))
             throw failure("The original Sound login or workspace has changed.");
@@ -424,7 +457,12 @@ async function restore(hub, job, signal, io) {
         }
       }),
     ),
-  );
+  ).catch((error) => {
+    // A CLI upgrade or login operation delays lookup without changing the
+    // provider's last confirmed state. Never bypass a login stamp check.
+    if (error instanceof BusyError && proof.state === "pending") interruptedLookup(ctx);
+    throw error;
+  });
 }
 export async function soundStatus(hub, query, signal, io = defaults) {
   const { nonce } = lookupJob(hub, "sound", query);
@@ -437,14 +475,19 @@ export async function soundStatus(hub, query, signal, io = defaults) {
       result = await restore(hub, job, signal, io);
       if (result === job) return job;
     } catch (e) {
+      // A cancelled local read or export says nothing about the recording.
+      // Preserve the last receipt unless we learned a new provider state.
+      if (!(e instanceof IncompleteJob)) signal?.throwIfAborted();
       state = e instanceof IncompleteJob ? e.status : "unknown";
       result = e instanceof IncompleteJob ? e.result : { error: unresolved };
     }
+    // Re-exporting an existing recording does not change when it finished.
+    const finished = state === job.status && job.finishedAt ? Date.parse(job.finishedAt) : Date.now();
     hub.db
       .prepare(
         "UPDATE job SET state=?,finished=?,result=? WHERE kind='sound' AND nonce=? AND state IN ('running','pending','unknown','completed')",
       )
-      .run(state, Date.now(), JSON.stringify(result), nonce);
+      .run(state, state === "pending" ? null : finished, JSON.stringify(result), nonce);
     return lookupJob(hub, "sound", { nonce });
   });
 }

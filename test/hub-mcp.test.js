@@ -11,6 +11,7 @@ import { createServer } from "../src/server.js";
 import { listen, serviceToken } from "../src/hub/web.js";
 import { httpHandler } from "../src/hub/mcp.js";
 import { dispatch } from "../src/hub/dispatch.js";
+import { invoke } from "../src/hub/invoke.js";
 import { current } from "../src/hub/context.js";
 import { pin, pinned, acquire } from "../src/hub/locks.js";
 import { allowedPath, scopedInput } from "../src/hub/paths.js";
@@ -39,9 +40,29 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   });
   const { tools } = await c.listTools();
   const names = tools.map((x) => x.name);
+  const requested = tools.filter((tool) => tool.description?.includes("solely for cost or quota"));
+  assert.deepEqual(requested.map((t) => t.name).sort(), [
+    "image_edit",
+    "image_generate",
+    "llm_grok_video",
+    "llm_muse_video",
+    "sound_extend",
+    "sound_generate",
+    "video_generate",
+    "video_understand",
+  ]);
   const old = Object.keys(legacy._registeredTools);
   assert.equal(old.length, 17);
   for (const name of old) assert.ok(names.includes(name));
+  const progress = [];
+  const unconfigured = await c.callTool(
+    { name: "llm_tmux_ask", arguments: { provider: "codex", markdown: "private fixture text" } },
+    undefined,
+    { onprogress: (event) => progress.push(event) },
+  );
+  assert.equal(unconfigured.isError, true);
+  assert.equal(progress[0]?.progress, 1, "report progress during account selection");
+  assert.doesNotMatch(JSON.stringify(progress), /private fixture text/);
   const muse = tools.find((x) => x.name === "llm_muse_video");
   for (const key of ["account", "referenceImages", "previous_video"])
     assert.ok(muse.inputSchema.properties[key]);
@@ -185,7 +206,7 @@ test("the UI and MCP refuse cross-origin browser preflights and writes, even wit
   }
   assert.deepEqual(h.list(), []);
 });
-test("authenticated stateless MCP works through the SDK and cannot use admin credentials", async (t) => {
+test("authenticated HTTP MCP works through the SDK and cannot use admin credentials", async (t) => {
   const h = await setup(t);
   const server = await listen(h, 0, { mcp: httpHandler(h) });
   const url = new URL("http://127.0.0.1:" + server.address().port + "/mcp");
@@ -281,6 +302,33 @@ test("workspace policy rejects canonical escapes and access to account state", a
   const alias = path.join(exchange, "alias");
   await fs.symlink(h.home, alias, process.platform === "win32" ? "junction" : "dir");
   assert.throws(() => allowedPath(h, path.join(alias, "hub.sqlite"), true));
+});
+
+test("workspace aliases accept their real root without admitting redirected or private targets", async (t) => {
+  const h = await setup(t);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "hub-workspace-"));
+  const original = process.env.AI_HUB_WORKSPACES;
+  t.after(async () => {
+    if (original === undefined) delete process.env.AI_HUB_WORKSPACES;
+    else process.env.AI_HUB_WORKSPACES = original;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const real = path.join(root, "real");
+  const alias = path.join(root, "alias");
+  const type = process.platform === "win32" ? "junction" : "dir";
+  await fs.mkdir(real);
+  await fs.symlink(real, alias, type);
+  process.env.AI_HUB_WORKSPACES = alias;
+  const clip = path.join(real, "clip.mp4");
+  await fs.writeFile(clip, "clip");
+  assert.equal(allowedPath(h, path.join(alias, "clip.mp4"), true), await fs.realpath(clip));
+  assert.equal(allowedPath(h, await fs.realpath(clip), true), await fs.realpath(clip));
+  assert.equal(allowedPath(h, await fs.realpath(real), true, true), await fs.realpath(real));
+  assert.throws(() => allowedPath(h, alias, true, true));
+  await fs.symlink(h.home, path.join(real, "other"), type);
+  assert.throws(() => allowedPath(h, path.join(real, "other", "hub.sqlite"), true));
+  await fs.writeFile(path.join(real, ".env"), "private");
+  assert.throws(() => allowedPath(h, path.join(real, ".env"), true));
 });
 
 test("managed paid video replay requires no enabled account and does not submit twice", async (t) => {
@@ -487,6 +535,22 @@ test("managed stdio shutdown drains paid execution after the caller disconnects"
   await drain;
   assert.equal((await job).status, "completed");
   assert.equal(h.activeRequests.size, 0);
+});
+
+test("one-shot CLI timeouts drain outstanding receipts before the database closes", async (t) => {
+  const h = await setup(t);
+  h.db.exec("CREATE TEMP TABLE receipt (tool TEXT)");
+  t.mock.method(Client.prototype, "callTool", async ({ name }) => {
+    const work = new Promise((resolve) => setImmediate(resolve)).then(() =>
+      h.db.prepare("INSERT INTO receipt VALUES (?)").run(name),
+    );
+    h.activeRequests.add(work);
+    throw Error("mock client timeout");
+  });
+  for (const name of ["image_generate", "video_generate", "video_understand", "sound_generate"]) {
+    await assert.rejects(invoke(h, name, {}), /mock client timeout/);
+    assert.equal(h.db.prepare("SELECT tool FROM receipt WHERE tool=?").get(name)?.tool, name);
+  }
 });
 
 test("unapproved HTTP paths give the same error for missing and existing files", async (t) => {

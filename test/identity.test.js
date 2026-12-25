@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { installFakeClis, IS_WINDOWS, shellQuote, tempDir } from "./helpers.js";
+import { installFakeClis, IS_WINDOWS, npmShim, shellQuote, tempDir } from "./helpers.js";
 import { readIdentity } from "../src/hub/identity.js";
 import { environment } from "../src/hub/context.js";
 import { probe, route } from "../src/hub/accounts.js";
 import { changeLogin } from "../src/hub/auth.js";
-import { BusyError } from "../src/hub/locks.js";
+import { acquire, BusyError } from "../src/hub/locks.js";
+import { listen } from "../src/hub/web.js";
 import { Hub } from "../src/hub/store.js";
 
 const profile = (provider, id = provider + "-a") => ({ provider, id, mode: "profile" });
@@ -28,6 +29,59 @@ const codexLogin = (email) => ({
     account_id: "opaque",
   },
 });
+
+for (const endpoint of ["identity", "probe"]) {
+  test(endpoint + " queues are isolated by registration, even for callers without a UUID", async (t) => {
+    const h = new Hub(await tempDir(t, "hub-registration-"));
+    const id = "shared";
+    if (endpoint === "identity") {
+      const a = h.add(profile("codex", id));
+      await setJSON(path.join(environment(h, a).CODEX_HOME, "auth.json"), codexLogin("fresh@example.test"));
+    } else {
+      h.add({ id, provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST_MISSING_REGISTRATION" });
+    }
+    const server = await listen(h, 0);
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const send = (expectedRegistration) =>
+      fetch(origin + "/api/" + endpoint, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json", "X-AI-Hub": "local-ui" },
+        body: JSON.stringify({ id, expectedRegistration }),
+      });
+    const original = h.registration(id);
+    const release = acquire(h, "probe:" + id);
+    const started = Promise.withResolvers();
+    const verify = h.assertRegistration.bind(h);
+    const recorded = t.mock.method(h, "recordProbe");
+    t.mock.method(h, "assertRegistration", (account, expected) => {
+      verify(account, expected);
+      // Let each request join its queue before dispatching the next event.
+      if (expected === original) queueMicrotask(started.resolve);
+      else queueMicrotask(release);
+    });
+    try {
+      const old = send();
+      await Promise.race([started.promise, old]);
+      // Simulate replacement after lookup and before probe-lock acquisition.
+      // The normal removal path would itself wait for the test's held lease.
+      h.db.prepare("UPDATE account_registration SET registration=lower(hex(randomblob(16))) WHERE accountId=?").run(id);
+      const [prior, current] = await Promise.all([old, send(h.registration(id))]);
+      assert.equal(prior.status, 409);
+      assert.match((await prior.json()).error, /새로고침/);
+      assert.equal(current.status, 200);
+      const data = await current.json();
+      if (endpoint === "identity") assert.equal(data.identity, "fresh@example.test");
+      else {
+        assert.equal(data.accounts[0].status, "key-missing");
+        assert.equal(recorded.mock.callCount(), 1);
+      }
+    } finally {
+      release();
+      await new Promise((resolve) => server.close(resolve));
+      h.close();
+    }
+  });
+}
 
 test("Codex reads only the selected profile's ID token email and forgets it immediately upon logout", async (t) => {
   const hub = await fixture(t);
@@ -95,10 +149,7 @@ async function mockStatus(t) {
   );
   for (const exe of ["claude", "grok", "agy"]) {
     if (IS_WINDOWS) {
-      await fs.writeFile(
-        path.join(bin, exe + ".cmd"),
-        '@echo off\r\n"' + process.execPath + '" "' + script + '" %*\r\n',
-      );
+      await fs.writeFile(path.join(bin, exe + ".cmd"), npmShim(path.basename(script)));
     } else {
       await fs.writeFile(
         path.join(bin, exe),

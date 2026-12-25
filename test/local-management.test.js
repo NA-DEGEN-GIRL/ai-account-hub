@@ -248,18 +248,19 @@ test("dashboard discovers models, persists edits and never follows model server 
   assert.equal(created.baseUrl, baseUrl);
   assert.equal(created.alias, local.alias);
   assert.equal(created.model, "small");
-  assert.equal((await post("probe", { id })).accounts[0].status, "ready");
-  await post("update", { id, patch: { baseUrl: "http://remote.test/v1", model: "other" } }, 400);
+  const target = { id, expectedRegistration: created.registration };
+  assert.equal((await post("probe", target)).accounts[0].status, "ready");
+  await post("update", { ...target, patch: { baseUrl: "http://remote.test/v1", model: "other" } }, 400);
   assert.equal(hub.get(id).model, "small");
   const {
     accounts: [edited],
-  } = await post("update", { id, patch: { baseUrl, model: "large" } });
+  } = await post("update", { ...target, patch: { baseUrl, model: "large" } });
   assert.equal(edited.status, "unchecked");
   assert.equal(edited.model, "large");
   assert.equal(edited.alias, created.alias);
   assert.equal(edited.registration, created.registration);
   assert.deepEqual(await post("identity", { id }), { identity: null });
-  await post("auth", { id, confirm: true, action: "login" }, 400);
+  await post("auth", { ...target, confirm: true, action: "login" }, 400);
   await post("private-key/add", { provider: "local", mode: "key", id: "other", key: "hidden" }, 400);
   redirect = true;
   const failed = await post("local/models", { baseUrl }, 502);

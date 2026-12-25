@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Hub } from "../src/hub/store.js";
-import { AuthError } from "../src/hub/auth.js";
+import { AuthError, changeLogin } from "../src/hub/auth.js";
 import { withAccount, withHub } from "../src/hub/context.js";
 import { lookupJob, performJob, replayJob } from "../src/hub/jobs.js";
 import { acquire, pin, pinned } from "../src/hub/locks.js";
@@ -11,6 +11,7 @@ import { managePrivateKey, resolveApiKey } from "../src/hub/private-keys.js";
 import { removeAccount } from "../src/hub/remove-account.js";
 import { listen } from "../src/hub/web.js";
 import { videoStatus } from "../src/video-jobs.js";
+import { listRequests } from "../src/history.js";
 import { IS_WINDOWS, tempDir } from "./helpers.js";
 
 async function fixture(t) {
@@ -36,6 +37,90 @@ test("stale deletion cannot remove a newly registered account with the same ID",
   assert.equal(h.get(data.id).provider, "codex");
 });
 
+test("dashboard edits reject a reused ID, including empty automatic and exclusion orders", async (t) => {
+  const h = await fixture(t);
+  const id = "desk";
+  const data = { id, provider: "local", mode: "local", baseUrl: "http://127.0.0.1:8010/v1", model: "fake" };
+  h.add(data);
+  const server = await listen(h, 0);
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const send = async (route, data, status = 200) => {
+    const r = await fetch(origin + "/api/" + route, {
+      method: data ? "POST" : "GET",
+      headers: { Origin: origin, "Content-Type": "application/json", "X-AI-Hub": "local-ui" },
+      body: data && JSON.stringify(data),
+    });
+    const result = await r.json();
+    assert.equal(r.status, status, route + " " + JSON.stringify(result));
+    if (status === 409) assert.match(result.error, /새로고침/);
+    return result;
+  };
+  try {
+    const old = await send("summary");
+    for (const op of [
+      "alias",
+      "names",
+      "update",
+      "auth",
+      "auth/cancel",
+      "routes",
+      "remove",
+      "private-key/convert",
+      "private-key/replace",
+      "private-key/delete",
+    ])
+      await send(op, { id }, 409);
+    const target = { id, expectedRegistration: old.accounts[0].registration };
+    const route = { provider: "local", purpose: "chat", expectedRouteRevision: old.routeRevisions.local };
+    await remove(h, id);
+    const current = h.add(data);
+    for (const patch of [{ enabled: false }, { priority: 1 }, { model: "other", effort: "high" }])
+      await send("update", { ...target, patch }, 409);
+    await send("alias", { ...target, alias: "old" }, 409);
+    await send("remove", { ...request(id), ...target }, 409);
+    const oldNames = { ...target, alias: "old", callId: "other", expectedAlias: "", expectedCallId: id };
+    await send("names", oldNames, 409);
+    await send("auth", { ...target, action: "logout", confirm: true }, 409);
+    for (const op of ["auth/status", "auth/cancel", "identity", "limits", "probe"])
+      await send(op, target, 409);
+    for (const edit of [{ order: [id] }, { order: [] }, { order: [], excludeAll: true }])
+      await send("routes", { ...route, ...edit }, 409);
+    assert.deepEqual(h.get(id), current);
+    assert.equal(h.callId(id), id);
+    assert.deepEqual(h.routes(), []);
+    const fresh = await send("summary");
+    assert.equal(fresh.accounts[0].alias, "");
+    const expectedRegistration = fresh.accounts[0].registration;
+    await send("update", { id, expectedRegistration, patch: { priority: 1 } });
+    await send("names", { id, expectedRegistration, alias: "current" });
+    h.add({ provider: "codex", id: "another-provider" });
+    await send("routes", { ...route, order: [id], expectedRouteRevision: fresh.routeRevisions.local });
+    assert.deepEqual(h.routes(), [{ provider: "local", purpose: "chat", order: [id] }]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("login rechecks registration after taking its lease and before running any CLI", async (t) => {
+  const h = await fixture(t);
+  const account = h.add({ id: "profile", provider: "codex" });
+  const { registration } = h.db.prepare("SELECT registration FROM account_registration").get();
+  await remove(h, account.id);
+  h.add({ id: account.id, provider: account.provider });
+  const calls = [];
+  await assert.rejects(
+    changeLogin(h, account, "relogin", {
+      expectedRegistration: registration,
+      start: async () => calls.push("login"),
+      end: async () => calls.push("logout"),
+      check: async () => calls.push("check"),
+    }),
+    /새로고침/,
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(h.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
+});
+
 test("account removal requires explicit confirmation and the current call ID", async (t) => {
   const h = await fixture(t);
   h.add({ id: "primary", provider: "codex", alias: "Test" });
@@ -58,7 +143,12 @@ test("account removal requires explicit confirmation and the current call ID", a
         headers: { Origin: origin, "Content-Type": "application/json", "X-AI-Hub": "local-ui" },
         body: JSON.stringify(data),
       });
-    const current = { ...request("primary"), expectedCallId: "latest" };
+    const summary = await fetch(origin + "/api/summary", { headers: { "X-AI-Hub": "local-ui" } });
+    const current = {
+      ...request("primary"),
+      expectedCallId: "latest",
+      expectedRegistration: (await summary.json()).accounts[0].registration,
+    };
     assert.equal((await post({ ...current, confirm: false })).status, 400);
     assert.equal(h.callId(h.get("primary").id), "latest");
     assert.deepEqual(await (await post(current)).json(), { ok: true });
@@ -253,6 +343,7 @@ test("file-backed video receipts stay addressable without consulting a replaceme
     sessionId: "session",
     provider: "muse",
     mode: "video",
+    startedAt: new Date().toISOString(),
     status: "running",
     pid: process.pid,
     deadline: Date.now() + 60000,
@@ -274,6 +365,8 @@ test("file-backed video receipts stay addressable without consulting a replaceme
   const saved = await check();
   assert.match(saved.accountId, /^removed-/);
   assert.equal(saved.status, "unknown");
+  const history = await withHub(h, () => listRequests({ stateDir: h.state, nonce }));
+  assert.equal(history.requests[0].accountId, saved.accountId);
   assert.equal(consulted, 0);
   await assert.rejects(check("one"), /different account/);
   assert.equal(await fs.readFile(file, "utf8"), JSON.stringify(data));

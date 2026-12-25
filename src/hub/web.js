@@ -1,5 +1,5 @@
 import http from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -12,11 +12,22 @@ import { localBaseUrl } from "./local-config.js";
 import { localModelCatalog, localProbeFailure } from "./local-chat.js";
 import { removeAccount } from "./remove-account.js";
 import { BusyError, serialized } from "./locks.js";
-import { providers } from "./store.js";
+import { providers, RegistrationChangedError } from "./store.js";
 import { maintenance } from "./maintenance.js";
 import { SettingsError } from "./model-defaults.js";
 
 const localModelsRequest = z.strictObject({ baseUrl: localBaseUrl });
+const accountEdits = new Set([
+  "/api/update",
+  "/api/alias",
+  "/api/names",
+  "/api/auth",
+  "/api/auth/cancel",
+  "/api/remove",
+  "/api/private-key/convert",
+  "/api/private-key/replace",
+  "/api/private-key/delete",
+]);
 const assets = new Map([
   ["/", "index.html"],
   ["/app.js", "app.js"],
@@ -73,6 +84,38 @@ async function body(req) {
   }
   return JSON.parse(Buffer.concat(chunks).toString());
 }
+// A reset or "exclude all" has no ordered IDs to check. Bind all route
+// edits to the provider's visible registrations without enlarging the POST
+// body for long orders. Priority changes alone do not replace accounts.
+function routeRevision(accounts, provider) {
+  const ids = accounts
+    .filter((a) => a.provider === provider)
+    .map((a) => a.registration)
+    .sort();
+  return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
+}
+function saveRoute(hub, { expectedRouteRevision, ...route }) {
+  if (expectedRouteRevision === undefined) return hub.setRoute(route);
+  return hub.transaction(() => {
+    const accounts = hub.db
+      .prepare(
+        "SELECT a.provider,r.registration FROM account a " +
+          "JOIN account_registration r ON r.accountId=a.id WHERE a.mode!='archived' AND a.provider=?",
+      )
+      .all(z.enum(providers).parse(route.provider));
+    if (expectedRouteRevision !== routeRevision(accounts, route.provider))
+      throw new RegistrationChangedError();
+    return hub.setRoute(route);
+  });
+}
+// Legacy probes use a public call ID with no UUID. Pin the current registration
+// before queuing so two lifetimes of the same ID never share an in-flight result.
+function lookupTarget(hub, id, expected) {
+  const registration = expected ?? hub.registration(id);
+  if (!registration) throw new RegistrationChangedError();
+  hub.assertRegistration(id, registration);
+  return { a: hub.get(id), registration, key: id + ":" + registration };
+}
 export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
   const manage = maintenance(hub, { cliManager, loadCatalog });
   const client = mcp ? serviceToken(hub, "mcp") : null;
@@ -80,6 +123,15 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
   const identities = new Map();
   const auth = authManager(hub);
   function snapshot() {
+    // Keep the account rows, names and registration UUIDs on one SQLite snapshot.
+    hub.db.exec("SAVEPOINT dashboard_snapshot");
+    try {
+      return readSnapshot();
+    } finally {
+      hub.db.exec("RELEASE dashboard_snapshot");
+    }
+  }
+  function readSnapshot() {
     const data = hub.snapshot();
     const callIds = hub.callIds();
     const existing = new Map(
@@ -125,7 +177,8 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
       a.authFallback =
         progress.state === "error" && !!progress.command && progress.loginRevision === a.loginRevision;
     }
-    return { ...data, cliPath, suggestedIds };
+    const routeRevisions = Object.fromEntries(providers.map((p) => [p, routeRevision(data.accounts, p)]));
+    return { ...data, cliPath, suggestedIds, routeRevisions };
   }
   return http.createServer({ requestTimeout: 120000, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -171,6 +224,15 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
       if (req.method === "GET" && route === "/api/summary") return reply(res, 200, snapshot());
       if (req.method !== "POST") return reply(res, 405, { error: "Method not allowed" });
       const data = await body(req);
+      // Old tabs can outlive a server upgrade. They must reload before editing.
+      // Bearer scripts may continue to use the original ID-only API.
+      if (authorization === undefined) {
+        if (route === "/api/routes" && !data?.expectedRouteRevision) throw new RegistrationChangedError();
+        if (accountEdits.has(route)) {
+          if (!data?.expectedRegistration) throw new RegistrationChangedError();
+          hub.assertRegistration(data.id, data.expectedRegistration);
+        }
+      }
       if (route.startsWith("/api/cli/") || route === "/api/settings" || route.startsWith("/api/settings/"))
         return reply(res, 200, await manage(route, data));
       switch (route) {
@@ -197,28 +259,35 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
           }
         }
         case "/api/identity": {
-          const a = hub.get(data.id);
+          const { a, registration, key } = lookupTarget(hub, data.id, data.expectedRegistration);
           if (a.mode === "key" || a.mode === "local") return reply(res, 200, { identity: null });
           const busy = { identity: null, busy: true };
           if (auth.status(a.id).state === "pending") return reply(res, 200, busy);
-          if (!identities.has(a.id)) {
+          if (!identities.has(key)) {
             const lookup = serialized(
               hub,
               "probe:" + a.id,
               hub.stopping.signal,
-              () => readIdentity(hub, a, hub.stopping.signal),
+              () => {
+                hub.assertRegistration(a.id, registration);
+                return readIdentity(hub, a, hub.stopping.signal);
+              },
               1500,
             )
               .then((identity) => ({ identity }))
-              .catch((e) => (e instanceof BusyError ? busy : { identity: null }))
-              .finally(() => identities.delete(a.id));
-            identities.set(a.id, lookup);
+              .catch((e) => {
+                if (e instanceof RegistrationChangedError) throw e;
+                return e instanceof BusyError ? busy : { identity: null };
+              })
+              .finally(() => identities.delete(key));
+            identities.set(key, lookup);
           }
-          const result = await identities.get(a.id);
+          const result = await identities.get(key);
+          hub.assertRegistration(a.id, registration);
           return reply(res, 200, auth.status(a.id).state === "pending" ? busy : result);
         }
         case "/api/alias":
-          hub.setAlias(data.id, data.alias);
+          hub.setAlias(data.id, data.alias, data.expectedRegistration);
           break;
         case "/api/names": {
           const { id, ...names } = data;
@@ -228,9 +297,11 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
         case "/api/auth":
           return reply(res, 200, auth.begin(data));
         case "/api/auth/status":
-          return reply(res, 200, auth.status(hub.get(data.id).id));
-        case "/api/auth/cancel":
-          return reply(res, 200, auth.cancel(hub.get(data.id).id));
+        case "/api/auth/cancel": {
+          hub.assertRegistration(data.id, data.expectedRegistration);
+          const { id } = hub.get(data.id);
+          return reply(res, 200, route === "/api/auth/status" ? auth.status(id) : auth.cancel(id));
+        }
         case "/api/private-key/add":
         case "/api/private-key/convert":
         case "/api/private-key/replace":
@@ -246,24 +317,30 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
           return reply(res, 200, result);
         }
         case "/api/update":
-          hub.update(data.id, data.patch);
+          hub.update(data.id, data.patch, data.expectedRegistration);
           break;
         case "/api/routes":
-          hub.setRoute(data);
+          saveRoute(hub, data);
           break;
         case "/api/limits":
+          hub.assertRegistration(data.id, data.expectedRegistration);
           await refreshLimits(hub, hub.get(data.id));
           break;
         case "/api/probe": {
           // The service checker probes the public call IDs returned by hub_accounts.
-          const a = hub.get(hub.resolveId(data.id));
-          if (!checking.has(a.id))
+          const id = hub.resolveId(data.id);
+          const { a, registration, key } = lookupTarget(hub, id, data.expectedRegistration);
+          if (!checking.has(key))
             checking.set(
-              a.id,
-              probe(hub, a, "chat", hub.stopping.signal).finally(() => checking.delete(a.id)),
+              key,
+              probe(hub, a, "chat", hub.stopping.signal, registration).finally(() => checking.delete(key)),
             );
-          auth.checked(a.id, await checking.get(a.id));
-          break;
+          const status = await checking.get(key);
+          hub.assertRegistration(id, registration);
+          auth.checked(id, status);
+          const result = snapshot();
+          hub.assertRegistration(id, registration);
+          return reply(res, 200, result);
         }
         default:
           return reply(res, 404, { error: "Not found" });
@@ -274,6 +351,7 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
         res.end();
         return;
       }
+      if (e instanceof RegistrationChangedError) return reply(res, 409, { error: e.message });
       if (route.startsWith("/api/private-key/")) {
         // Never echo parser errors, request fields, filesystem paths or provider output.
         if (e instanceof BusyError || e instanceof AuthError)

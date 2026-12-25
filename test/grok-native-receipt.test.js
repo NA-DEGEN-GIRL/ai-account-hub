@@ -178,6 +178,22 @@ test("recovers only the exact success and does not create SQLite sidecars or alt
   assert.equal(readGrokNativeReceipt(params), null, "two completions cannot establish a single render");
 });
 
+test("a checkpointed WAL database is readable without creating sidecars in the session", (t) => {
+  const { params, expected, receipt, add, file, folder } = fixture(t);
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA journal_mode=WAL");
+  } finally {
+    db.close();
+  }
+  add(receipt());
+  const files = readdirSync(folder);
+  const original = readFileSync(file);
+  assert.deepEqual(readGrokNativeReceipt(params), expected);
+  assert.deepEqual(readdirSync(folder), files);
+  assert.deepEqual(readFileSync(file), original);
+});
+
 test("rejects mismatched receipts, unrecognized fields, malformed frames and forged digests", (t) => {
   const { params, receipt, add, file } = fixture(t);
   for (const [reason, value] of [

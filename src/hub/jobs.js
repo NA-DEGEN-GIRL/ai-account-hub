@@ -143,9 +143,10 @@ export async function performJob(kind, key, hash, timeoutMs, execute, options = 
   });
   if (previous) return previous;
   const finish = (state, result) => {
+    const waiting = kind === "sound" && ["pending", "requires_native_sound"].includes(state);
     db.prepare("UPDATE job SET state=?,finished=?,result=? WHERE nonce=? AND state='running'").run(
       state,
-      Date.now(),
+      waiting ? null : Date.now(),
       JSON.stringify(result),
       nonce,
     );

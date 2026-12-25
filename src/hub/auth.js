@@ -9,7 +9,7 @@ import { PROVIDERS } from "../providers.js";
 import { login, probeUnderLock, usable } from "./accounts.js";
 import { withAccount } from "./context.js";
 import { acquire, BusyError, pinned, serialized, unpin } from "./locks.js";
-import { accountId, privateDir } from "./store.js";
+import { accountId, privateDir, registrationId, RegistrationChangedError } from "./store.js";
 
 export const cliPath = fileURLToPath(new URL("../../bin/ai-account-hub.js", import.meta.url));
 const request = z
@@ -17,6 +17,7 @@ const request = z
     id: accountId,
     action: z.enum(["login", "relogin", "logout"]),
     confirm: z.literal(true),
+    expectedRegistration: registrationId.optional(),
   })
   .strict();
 export class AuthError extends Error {}
@@ -232,6 +233,7 @@ export async function changeLogin(
   action,
   {
     signal = hub.stopping.signal,
+    expectedRegistration,
     interactive = false,
     device = false,
     publish = () => {},
@@ -247,6 +249,7 @@ export async function changeLogin(
   const release = acquire(hub, "auth:" + a.id, { excludes: "use:" + a.id + ":*" });
   if (!release) throw new AuthError("이 계정으로 진행 중인 작업이 있습니다. 완료 후 다시 시도하세요.");
   try {
+    hub.assertRegistration(a.id, expectedRegistration);
     await checkPins(hub, a, signal, sessionExists);
     return await serialized(
       hub,
@@ -288,6 +291,7 @@ export async function changeLogin(
       20000,
     );
   } catch (e) {
+    if (e instanceof RegistrationChangedError) throw new AuthError(e.message);
     if (e instanceof AuthError) throw e;
     if (e instanceof BusyError)
       throw new AuthError("인증 상태 확인이 진행 중입니다. 잠시 후 다시 시도하세요.");
@@ -301,7 +305,8 @@ export function authManager(hub, perform = changeLogin) {
   const jobs = new Map();
   const status = (id) => jobs.get(id)?.result ?? { state: "idle" };
   function begin(data) {
-    const { id, action } = request.parse(data);
+    const { id, action, expectedRegistration } = request.parse(data);
+    hub.assertRegistration(id, expectedRegistration);
     const a = hub.get(id);
     if (a.mode === "local") throw new AuthError("로컬 모델은 로그인 없이 사용합니다.");
     if (a.mode === "key") throw new AuthError("API 키 계정은 계정 관리에서 설정하세요.");
@@ -327,7 +332,7 @@ export function authManager(hub, perform = changeLogin) {
     };
     const work = (async () => {
       try {
-        await perform(hub, a, action, { signal, publish });
+        await perform(hub, a, action, { signal, publish, expectedRegistration });
         job.result = {
           state: "done",
           action,

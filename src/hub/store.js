@@ -16,6 +16,12 @@ export const accountId = z
   .string()
   .regex(/^[a-z][a-z0-9_-]{0,47}$/)
   .refine((s) => !/^(?:con|aux|prn|nul|com\d|lpt\d)$/.test(s), "Reserved account name");
+export const registrationId = z.string().regex(/^[0-9a-f]{32}$/);
+export class RegistrationChangedError extends Error {
+  constructor() {
+    super("계정 등록 정보가 변경되었습니다. 새로고침한 뒤 다시 시도하세요.");
+  }
+}
 const accountAlias = z
   .string()
   .trim()
@@ -27,6 +33,7 @@ const namesInput = z
     callId: accountId.optional(),
     expectedAlias: accountAlias.optional(),
     expectedCallId: accountId.optional(),
+    expectedRegistration: registrationId.optional(),
   })
   .strict()
   .refine((names) => names.alias !== undefined || names.callId !== undefined, "Provide an alias or call ID");
@@ -227,9 +234,21 @@ export class Hub {
       .all()
       .map(readAccount);
   }
-  update(id, patch) {
+  registration(id) {
+    return this.db
+      .prepare("SELECT registration FROM account_registration WHERE accountId=?")
+      .get(accountId.parse(id))?.registration;
+  }
+  // Reused account IDs must not inherit actions from an older dashboard.
+  // Call under a write transaction or lifecycle lease for mutations.
+  assertRegistration(id, expected) {
+    if (expected === undefined) return; // CLI and older clients have no snapshot.
+    if (registrationId.parse(expected) !== this.registration(id)) throw new RegistrationChangedError();
+  }
+  update(id, patch, expectedRegistration) {
     const p = accountPatch.parse(patch);
     return this.transaction(() => {
+      this.assertRegistration(id, expectedRegistration);
       const a = this.get(id);
       if (p.baseUrl !== undefined || p.model !== undefined || p.effort !== undefined) {
         if (a.mode !== "local") throw Error("Incompatible account for local model");
@@ -291,12 +310,13 @@ export class Hub {
     if (value) this.db.prepare("INSERT OR REPLACE INTO account_alias VALUES (?,?)").run(id, value);
     else this.db.prepare("DELETE FROM account_alias WHERE accountId=?").run(id);
   }
-  setAlias(id, alias) {
-    this.setNames(id, { alias });
+  setAlias(id, alias, expectedRegistration) {
+    this.setNames(id, { alias, expectedRegistration });
   }
   setNames(id, input) {
-    const { alias, callId, expectedAlias, expectedCallId } = namesInput.parse(input);
+    const { alias, callId, expectedAlias, expectedCallId, expectedRegistration } = namesInput.parse(input);
     this.transaction(() => {
+      this.assertRegistration(id, expectedRegistration);
       this.get(id);
       const current = this.callId(id);
       const label = this.db.prepare("SELECT alias FROM account_alias WHERE accountId=?").get(id)?.alias ?? "";
@@ -540,4 +560,21 @@ CREATE TABLE IF NOT EXISTS model_catalog(provider TEXT PRIMARY KEY, catalog TEXT
 CREATE TABLE IF NOT EXISTS activity(sequence INTEGER PRIMARY KEY,accountId TEXT REFERENCES account(id),
   purpose TEXT NOT NULL,status TEXT NOT NULL,elapsed INTEGER NOT NULL,at INTEGER NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS recent_activity ON activity(at);
+
+-- Legacy request files have no registration stamp. Keep the earliest proof
+-- for this registration before probes replace checkedAt or activity expires.
+CREATE TABLE IF NOT EXISTS account_registration_seen(
+  accountId TEXT PRIMARY KEY REFERENCES account_registration(accountId) ON DELETE CASCADE,
+  at INTEGER NOT NULL CHECK(at>0)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS remember_registration AFTER INSERT ON account_registration
+BEGIN
+  INSERT INTO account_registration_seen VALUES(NEW.accountId,CAST(round(unixepoch('subsec')*1000) AS INTEGER));
+END;
+WITH migration(t) AS (SELECT CAST(round(unixepoch('subsec')*1000) AS INTEGER))
+INSERT INTO account_registration_seen(accountId,at)
+SELECT a.id,min(t,CASE WHEN a.checkedAt>0 THEN a.checkedAt ELSE t END,
+  coalesce((SELECT min(at) FROM activity WHERE accountId=a.id AND at>0),t))
+FROM account a CROSS JOIN migration
+WHERE NOT EXISTS(SELECT 1 FROM account_registration_seen s WHERE s.accountId=a.id);
 `;

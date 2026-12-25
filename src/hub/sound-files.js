@@ -269,7 +269,9 @@ export async function saveSoundFiles(hub, nonce, result, { signal, fetchImpl = f
     const stems = new Set(candidates.map((x) => x.stem));
     const stem = saved.stem ?? (stems.size === 1 ? candidates[0].stem : null);
     for (const kind of ["wav", "state"]) {
-      const link = links.find((x) => x.kind === kind && x.stem === stem);
+      const matching = links.filter((x) => x.kind === kind && x.stem === stem);
+      // Only the current continuation format can be passed to native Sound.
+      const link = matching.find((x) => x.name.endsWith(".dat")) ?? matching[0];
       if (!link || saved[kind] || signal?.aborted) continue;
       try {
         await download(dir, link, signal, fetchImpl);
@@ -364,7 +366,9 @@ export async function exportSoundFiles(
       publishOriginal(wavPath, bytes);
     }
     const warnings = [];
-    if (!saved.state) warnings.push("The continuation file was unavailable.");
+    if (!saved.state) warnings.push("The continuation file was unavailable. This clip cannot be extended.");
+    else if (!saved.state.endsWith(".dat"))
+      warnings.push("The legacy continuation format cannot be used to extend this clip.");
     if (stats.nearSilent) warnings.push("The recording is nearly silent.");
     if (stats.quietTailSeconds > Math.max(1, stats.seconds * 0.35))
       warnings.push("Check the long quiet tail.");

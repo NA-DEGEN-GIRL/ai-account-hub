@@ -90,6 +90,8 @@ Restart the client or refresh its skills. Run the same command after an update. 
 
 A skill first checks whether the current model and the available tool come from the same provider and can handle the entire request. If they can, it uses the current login. Otherwise, it looks for a suitable Hub route before starting work. Say **“via Hub MCP”** or **“use my Hub account order”** to go straight to Hub. Direct MCP calls always run on Hub.
 
+**A direct request is enough.** The skills proceed with the requested outputs using eligible logins, API keys and configured fallback without asking again just because usage may cost money. You can say “login only”, “no uploads” or set a budget. If a submission is uncertain, the skill checks the original job before doing anything else. Your client may have its own tool permissions.
+
 For example, in Antigravity with Gemini, `$hub-imagegen` prefers the built-in Nano Banana tool. Asking for GPT sends the job to OpenAI through Hub. Asking for “Gemini via Hub MCP” uses an Antigravity account registered in Hub.
 
 Asking for “both Muse and Grok” or “one image each from GPT and Nano Banana” creates two independent jobs. Each may incur a charge. If one fails, the other result is still available.
@@ -396,6 +398,8 @@ node scripts/install-skills.js --target "$HOME/.agents/skills"
 ## Hub 스킬 사용하기
 
 **스킬 이름만 부르면 현재 대화에서 쓸 수 있는 자체 도구를 우선합니다.** 현재 모델과 도구의 공급자가 일치하고 요청한 기능을 모두 지원해야 합니다. 조건이 맞지 않으면 실행 전에 Hub MCP를 선택합니다. **“Hub MCP로”** 또는 **“허브의 호출 순서대로”**라고 지정하면 처음부터 허브에서 실행합니다. MCP 도구를 직접 호출해도 허브에서 실행합니다.
+
+**작업을 요청하면 별도의 과금 확인 없이 진행합니다.** 스킬은 요청한 수량만큼 설정된 로그인·API 키와 허용된 폴백을 사용합니다. “로그인만 사용”, “외부 전송 금지”, 예산 같은 조건을 지정할 수 있습니다. 접수 여부가 불확실하면 원래 작업부터 조회합니다. 클라이언트 자체의 도구 권한 설정은 별도로 적용됩니다.
 
 예를 들어 Antigravity의 Gemini에서 `$hub-imagegen`으로 그림을 요청하면 자체 Nano Banana를 우선합니다. “GPT로”를 붙이면 Hub의 OpenAI를, “Hub MCP로 Gemini를 써 줘”라고 하면 허브에 등록한 Antigravity 계정을 사용합니다. [스킬별 요청 예시와 설치 방법](docs/skills.md)
 

@@ -5,6 +5,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { Hub } from "../src/hub/store.js";
 import { withAccount } from "../src/hub/context.js";
+import { acquire } from "../src/hub/locks.js";
 import { route, NotSubmitted } from "../src/hub/accounts.js";
 import {
   generateSound,
@@ -200,8 +201,10 @@ test("a second key cannot double-submit a running task and follows the original 
   const work = withAccount(hub, login, () => generateSound(input, undefined, io));
   const early = await soundReply(hub, input, work, 5);
   assert.equal(early.status, "running");
+  assert.equal(early.reused, undefined);
   const prior = soundReplay(hub, { ...input, idempotencyKey: "alias" });
   assert.equal(prior.nonce, early.nonce);
+  assert.equal(prior.reused, true);
   assert.equal((await status("alias")).status, "running");
   finish(done);
   assert.equal((await work).status, "completed");
@@ -209,20 +212,120 @@ test("a second key cannot double-submit a running task and follows the original 
   assert.equal(calls.length, 0);
 });
 
+test("progress waits for a real reservation even when preflight exceeds the initial wait", async (t) => {
+  const result = Promise.withResolvers();
+  const { hub, run, calls } = setup(t, [result.promise]);
+  const ready = Promise.withResolvers();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const work = ready.promise.then(() => run());
+  const reply = soundReply(hub, input, work, 30000);
+  t.mock.timers.tick(30000);
+  assert.equal(hub.db.prepare("SELECT count(*) AS n FROM job").get().n, 0);
+  ready.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1000);
+  result.resolve(done);
+  const early = await reply;
+  assert.equal(early.status, "running");
+  assert.equal(early.pollAfterSeconds, 5);
+  assert.equal(early.reused, undefined);
+  assert.equal((await work).nonce, early.nonce);
+});
+
 test("pending receipt observes delay, serializes recovery and never renders a second time", async (t) => {
   const { run, hub, calls, status } = setup(t, [result("pending", { poll_after_seconds: 30 }), done]);
   const job = await run();
   assert.equal(job.status, "pending");
+  assert.equal(job.finishedAt, null);
   assert.equal(job.pollAfterSeconds, 30);
   assert.equal((await status()).status, "pending");
   assert.equal(calls.length, 1);
   hub.db.exec("UPDATE recovery SET details=json_set(details,'$.nextCheck',0)");
   const outcomes = await Promise.all([status(), status()]);
   assert.ok(outcomes.every((o) => o.status === "completed"));
+  assert.ok(outcomes[0].finishedAt);
+  assert.equal(outcomes[1].finishedAt, outcomes[0].finishedAt);
   assert.deepEqual(
     calls.map((c) => c.tool),
     ["sound.generate_audio", "sound.get_audio_result"],
   );
+});
+
+test("a dropped pending lookup backs off and recovers the original without rendering again", async (t) => {
+  const { hub, calls, run, status } = setup(t, [
+    result("pending", { poll_after_seconds: 47 }),
+    Error("private connection detail"),
+    done,
+  ]);
+  const { nonce } = await run();
+  const due = () => hub.db.exec("UPDATE recovery SET details=json_set(details,'$.nextCheck',0)");
+  due();
+  const failedPoll = await status();
+  assert.equal(failedPoll.status, "pending");
+  assert.equal(failedPoll.pollAfterSeconds, 47);
+  assert.equal(failedPoll.finishedAt, null);
+  assert.doesNotMatch(JSON.stringify(failedPoll), /private connection detail|ag_aaaa/);
+  assert.equal((await status()).status, "pending");
+  assert.equal((await run({ idempotencyKey: "other" })).nonce, nonce);
+  assert.equal(calls.length, 2);
+  due();
+  assert.equal((await status("other")).status, "completed");
+  assert.deepEqual(
+    calls.map((c) => c.tool),
+    ["sound.generate_audio", "sound.get_audio_result", "sound.get_audio_result"],
+  );
+  assert.deepEqual(calls[1].args, calls[2].args);
+});
+
+test("pending lookup can resume after a failed connection or an old checking checkpoint", async (t) => {
+  const { hub, calls, run, status, io } = setup(t, [result("pending"), done]);
+  await run();
+  hub.db.exec("UPDATE recovery SET details=json_set(details,'$.nextCheck',0)");
+  const open = io.open;
+  io.open = async () => {
+    throw Error("connection lost");
+  };
+  assert.equal((await status()).status, "pending");
+  io.open = open;
+  // Simulate a previous version exiting mid-lookup and persisting "unknown".
+  hub.db.exec("UPDATE job SET state='unknown'; UPDATE recovery SET details=json_set(details,'$.checking',1)");
+  assert.equal((await status()).status, "pending");
+  assert.equal(calls.length, 1);
+  hub.db.exec("UPDATE recovery SET details=json_set(details,'$.nextCheck',0)");
+  const jobs = await Promise.all([status(), status()]);
+  assert.ok(jobs.every((job) => job.status === "completed"));
+  assert.deepEqual(
+    calls.map((c) => c.tool),
+    ["sound.generate_audio", "sound.get_audio_result"],
+  );
+});
+
+test("completed recording keeps its completion time on repeated exports", async (t) => {
+  const { hub, run, status } = setup(t, [done]);
+  await run();
+  const finished = Date.now() - 5000;
+  hub.db.prepare("UPDATE job SET finished=?").run(finished);
+  assert.equal((await status()).finishedAt, new Date(finished).toISOString());
+  assert.equal(hub.db.prepare("SELECT finished FROM job").get().finished, finished);
+});
+
+test("cancelling a Sound export preserves the last result and its completion time", async (t) => {
+  const { hub, io, run, status, calls } = setup(t, [done]);
+  await run();
+  const controller = new AbortController();
+  const read = () => hub.db.prepare("SELECT state,finished,result FROM job").get();
+  const before = read();
+  const original = io.export;
+  io.export = () => {
+    controller.abort();
+    controller.signal.throwIfAborted();
+  };
+  await assert.rejects(soundStatus(hub, { idempotencyKey: key }, controller.signal, io), { name: "AbortError" });
+  assert.deepEqual(read(), before);
+  io.export = original;
+  assert.equal((await status()).finishedAt, new Date(before.finished).toISOString());
+  assert.equal(calls.length, 1);
 });
 
 test("legacy speech is recoverable by lookup without starting a new render", async (t) => {
@@ -307,6 +410,35 @@ test("recover only the missing file once, retain usable WAV and handle interrupt
   assert.ok(job.warnings.length);
   assert.equal(calls.length, 2);
   assert.equal(calls[1].tool, "sound.get_audio_result");
+});
+
+test("a CLI update or authentication lease delays only the lookup of a pending Sound task", async (t) => {
+  for (const name of ["cli-update:codex", "auth:login"]) {
+    const { hub, run, status, calls } = setup(t, [result("pending", { poll_after_seconds: 5 }), done]);
+    const first = await run();
+    assert.equal(first.status, "pending");
+    const ready = () => hub.db.exec("UPDATE recovery SET details=json_set(details,'$.nextCheck',0)");
+    ready();
+    const release = acquire(hub, name);
+    assert.ok(release);
+    try {
+      const delayed = await status();
+      assert.equal(delayed.status, "pending", name);
+      assert.equal(delayed.nonce, first.nonce);
+      assert.equal(delayed.finishedAt, null);
+      assert.equal(delayed.pollAfterSeconds, 5);
+      assert.match(delayed.warnings[0], /delayed/);
+    } finally {
+      release();
+    }
+    assert.equal((await status()).status, "pending");
+    assert.equal(calls.length, 1);
+    ready();
+    const completed = await status();
+    assert.equal(completed.status, "completed");
+    assert.equal(completed.nonce, first.nonce);
+    assert.deepEqual(calls.map((c) => c.tool), ["sound.generate_audio", "sound.get_audio_result"]);
+  }
 });
 
 test("pending recovery refuses a disabled account, changed login revision or changed workspace", async (t) => {

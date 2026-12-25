@@ -10,7 +10,7 @@ import { readSettings, saveDefaults } from "../src/hub/model-defaults.js";
 import { managePrivateKey, resolveApiKey } from "../src/hub/private-keys.js";
 import { inventory, prepare, preview, receive } from "../src/hub/transfer.js";
 import { exchange, serveTransfer, sshArgs, frames, send } from "../src/hub/transfer-ssh.js";
-import { IS_WINDOWS, tempDir, installFakeClis, shellQuote } from "./helpers.js";
+import { IS_WINDOWS, tempDir, installFakeClis, npmShim, shellQuote } from "./helpers.js";
 
 const destination = { host: "hub-test", port: 4766 };
 const opts = { names: true, credentials: true, routes: false, defaults: false };
@@ -74,11 +74,7 @@ async function setup(t) {
     ].join("\n"),
   );
   for (const name of ["codex", "claude"]) {
-    if (IS_WINDOWS)
-      writeFileSync(
-        path.join(bin, name + ".cmd"),
-        '@echo off\r\n"' + process.execPath + '" "' + cmd + '" %*\r\n',
-      );
+    if (IS_WINDOWS) writeFileSync(path.join(bin, name + ".cmd"), npmShim(path.basename(cmd)));
     else
       writeFileSync(
         path.join(bin, name),

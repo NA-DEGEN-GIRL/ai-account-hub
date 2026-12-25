@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -125,9 +126,9 @@ function snapshot(file) {
 }
 
 // Invoke only after the CLI exits, when its stream has already established a
-// successful generation in this session. No discovery, writes or network I/O.
+// successful generation in this session. Never modify the source session.
 export function readGrokNativeReceipt(options) {
-  let db;
+  let db, scratch;
   try {
     const { grokHome, sessionId, media } = options;
     requireValid(typeof sessionId === "string" && uuid.test(sessionId));
@@ -145,7 +146,19 @@ export function readGrokNativeReceipt(options) {
     }
     const file = path.join(dir, "session.sqlite");
     const before = snapshot(file);
-    db = new DatabaseSync(pathToFileURL(file).href + "?mode=ro&immutable=1", { readOnly: true });
+    try {
+      db = new DatabaseSync(pathToFileURL(file).href + "?mode=ro&immutable=1", { readOnly: true });
+    } catch (err) {
+      // Early node:sqlite versions treat a file: URI as a literal filename
+      // (SQLITE_CANTOPEN). A plain read-only open may create WAL sidecars.
+      // Give those versions a private, short-lived copy of the checkpoint.
+      if (err.code !== "ERR_SQLITE_ERROR" || err.errcode !== 14) throw err;
+      requireValid(snapshot(file) === before);
+      scratch = mkdtempSync(path.join(tmpdir(), "hub-receipt-"));
+      const copy = path.join(scratch, "receipt.sqlite");
+      writeFileSync(copy, readFileSync(file), { flag: "wx", mode: 0o600 });
+      db = new DatabaseSync(copy, { readOnly: true });
+    }
     const schema = db
       .prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='cursorDiskKV'")
       .get();
@@ -172,6 +185,19 @@ export function readGrokNativeReceipt(options) {
       db?.close();
     } catch {
       // Closing a read-only handle must not obscure an unavailable receipt.
+    }
+    if (scratch) {
+      try {
+        rmSync(scratch, { recursive: true, force: true, maxRetries: 4 });
+      } catch {
+        // A transient Windows file lock must not invalidate verified output.
+        // Retry after native handles have closed. Never log the scratch path.
+        process.once("exit", () => {
+          try {
+            rmSync(scratch, { recursive: true, force: true });
+          } catch {}
+        });
+      }
     }
   }
 }

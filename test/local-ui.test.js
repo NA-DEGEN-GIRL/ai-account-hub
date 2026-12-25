@@ -195,6 +195,7 @@ browserTest(
     await page.selectOption(edit, "");
     const [saved] = await Promise.all([page.waitForRequest("**/api/update"), page.click("#saveLocal")]);
     assert.equal(saved.postDataJSON().patch.effort, null);
+    assert.match(saved.postDataJSON().expectedRegistration, /^[a-f0-9]{32}$/);
     await page.locator("#managedAccount").getByText("추론 강도 서버 기본값").waitFor();
     assert.equal(hub.get("desk").effort ?? null, null);
     await page.click("#closeManager");

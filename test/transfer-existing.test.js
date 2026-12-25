@@ -224,6 +224,42 @@ test("disabled key-only source preserves key order but never adds keys to automa
   assert.equal(server.candidates(provider, "chat")[0].id, "api");
   assert.throws(() => server.candidates(provider, "analysis"), /requires a Codex login/);
 });
+for (const direction of ["push", "pull"]) {
+  test(direction + " preserves Grok video fallback consent when automatic key priorities differ", async (t) => {
+    const { pc, server, run } = await pair(t, false);
+    const [source, dest] = direction === "push" ? [pc, server] : [server, pc];
+    const provider = "grok";
+    const order = ["first", "second"];
+    for (const hub of [source, dest])
+      for (const [index, id] of order.entries())
+        await managePrivateKey(hub, "add", {
+          id,
+          provider,
+          mode: "key",
+          key: key + "-" + id,
+          priority: hub === source ? index : 1 - index,
+        });
+    const copy = async () => {
+      const { stamp } = await run({ action: "preview" });
+      return run(settings(stamp, { direction, providers: [provider], defaults: false }));
+    };
+    const fallback = () => dest.candidates(provider, "video", undefined, { grokFallback: true });
+    assert.throws(fallback, /explicit Grok/);
+    assert.deepEqual(await copy(), { results: [], routes: 2, defaults: 0, skipped: 1 });
+    assert.throws(fallback, /explicit Grok/);
+    assert.deepEqual(dest.routes(), ["chat", "search"].map((purpose) => ({ provider, purpose, order })));
+    assert.deepEqual(dest.candidates(provider, "video").map((a) => a.id), [...order].reverse());
+
+    source.setRoute({ provider, purpose: "video", order });
+    assert.equal((await copy()).skipped, 0);
+    assert.deepEqual(fallback().map((a) => a.id), order);
+
+    source.setRoute({ provider, purpose: "video", order: [] });
+    dest.update("second", { priority: 2 });
+    assert.equal((await copy()).skipped, 0);
+    assert.throws(fallback, /explicit Grok/);
+  });
+}
 test("a long automatic order never hides paid routes and only skips oversized manual conversions", async (t) => {
   const { pc } = await pair(t, false);
   for (let i = 0; i < 129; i++) pc.add({ id: "user" + i, provider });

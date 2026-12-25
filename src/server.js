@@ -166,7 +166,7 @@ const outputModeSchema = z
     "Read the answer from a Markdown file (default) or the tmux pane between the markers. Scoped Muse Code defaults to pane because its file writes are workspace-limited.",
   );
 
-export function createServer(hub, { http = false } = {}) {
+export function createServer(hub, { http = false, waitForSound = false } = {}) {
   const server = new McpServer({
     name: hub ? "ai-account-hub" : "llm-router-mcp",
     version,
@@ -179,20 +179,21 @@ export function createServer(hub, { http = false } = {}) {
 
   const register = (name, spec, handler) => {
     const managed = hub ? managedSchema(name, spec) : spec;
+    const mediaRequest = [
+      "llm_muse_video",
+      "llm_grok_video",
+      "image_generate",
+      "image_edit",
+      "video_understand",
+      "video_generate",
+      "sound_generate",
+      "sound_extend",
+    ].includes(name);
+    if (hub && mediaRequest)
+      managed.description +=
+        " Proceed with requested outputs on configured routes without asking again solely for cost or quota. Respect explicit limits. Check uncertain jobs without resubmitting.";
     // A silently stripped mask, reference or interval could change a paid request.
-    if (
-      hub &&
-      [
-        "image_generate",
-        "image_edit",
-        "video_understand",
-        "video_generate",
-        "video_status",
-        "sound_generate",
-        "sound_extend",
-        "sound_status",
-      ].includes(name)
-    )
+    if (hub && (mediaRequest || name === "video_status" || name === "sound_status"))
       managed.inputSchema = z.strictObject(managed.inputSchema);
     if (hub && name === "llm_headless_ask") {
       // Preserve the CLI's unknown-key stripping. Reject unexpected local
@@ -212,7 +213,7 @@ export function createServer(hub, { http = false } = {}) {
     return server.registerTool(
       name,
       managed,
-      tool(hub ? (args, extra) => dispatch(hub, name, args, extra, handler, http) : handler, hub, name),
+      tool(hub ? (args, extra) => dispatch(hub, name, args, extra, handler, http) : handler, hub, name, waitForSound),
     );
   };
   if (hub)
@@ -526,7 +527,7 @@ export function createServer(hub, { http = false } = {}) {
     {
       title: "Check or recover a video job",
       description:
-        "Look up one Muse or Grok video by nonce or idempotencyKey. Recheck the local MP4 without generating or billing another clip.",
+        "Look up one Muse or Grok video by nonce or idempotencyKey. Recheck the local MP4 without generating or billing another clip. ok indicates lookup success. Require status=completed and a verified videoPath for a finished clip.",
       inputSchema: {
         nonce: nonceSchema,
         idempotencyKey,
@@ -541,7 +542,7 @@ export function createServer(hub, { http = false } = {}) {
     {
       title: "Generate a video with Grok Imagine",
       description:
-        "Request one clip with Grok Build's GenerateVideo tool. Accepts text, first and last frames, up to 14 reference images and 4 timed keyframes. Uses your Grok allowance and may take several minutes. Returns a local MP4 path. Check the session before retrying an interrupted request.",
+        "Request one clip with Grok Build's GenerateVideo tool. Accepts text, first and last frames, up to 14 reference images and 4 timed keyframes. Use <IMAGE_0> numbering. No previous_video or continuation. Uses your Grok allowance and may take several minutes. Returns a local MP4 path. Check the session before retrying an interrupted request.",
       inputSchema: {
         ...grokVideoSchema,
         model: optionalCommon.model,
@@ -564,7 +565,7 @@ export function createServer(hub, { http = false } = {}) {
     {
       title: "Generate a video with Muse Code",
       description:
-        "Ask Muse Code 1.5+ for one Muse Video 2 clip from text and optionally 1–20 reference images. referenceImages can guide the opening, middle and last frames with roles such as First frame, State at about 5 seconds and Last frame. Example: Open directly on @Image1 … reaching the state in @Image2 around 5 seconds … ending on @Image3. These are instructions, not guaranteed frame locks. Optional previous_video continues a local clip or existing video ID. Uses subscription allowance or API billing and may take several minutes. Returns a local MP4 path. Check for an existing job before retrying an interrupted request.",
+        "Ask Muse Code 1.5+ for one Muse Video 2 clip from text and optionally 1–20 reference images. Use referenceImages instead of firstFramePath, keyframes or lastFramePath to guide the opening, middle and last frames with roles such as First frame, State at about 5 seconds and Last frame. Example: Open directly on @Image1 … reaching the state in @Image2 around 5 seconds … ending on @Image3. These are instructions, not guaranteed frame locks. Optional previous_video continues a local clip or existing video ID. Uses subscription allowance or API billing and may take several minutes. Returns a local MP4 path. Check for an existing job before retrying an interrupted request.",
       inputSchema: {
         prompt: z.string().trim().min(1).describe("Scene, action, camera, style and sound for one shot."),
         referenceImages: museReferenceImagesSchema,
@@ -659,7 +660,7 @@ export function createServer(hub, { http = false } = {}) {
       {
         title: "Check a generated video",
         description:
-          "Read a Hub video job by key or nonce on this host without submitting a new render. Check status and videoPath for completion.",
+          "Read a Hub video job by key or nonce on this host without submitting a new render. ok indicates lookup success. Require status=completed and a verified videoPath for a finished clip.",
         inputSchema: { nonce: nonceSchema, idempotencyKey },
       },
       async (args) => ({ ...(await videoStatus(args)), ok: true }),
@@ -795,11 +796,21 @@ export async function main(hub) {
   await server.connect(new StdioServerTransport());
 }
 
-function tool(handler, hub, name) {
+function tool(handler, hub, name, waitForSound) {
   return async (args, extra) => {
+    // The queue heartbeat and provider share one monotonically increasing
+    // counter even when dispatch wraps the notification sender for a paid job.
+    extra = { ...extra, progressCounter: { value: 0 } };
     const report =
       hub &&
       [
+        "llm_tmux_start",
+        "llm_tmux_send",
+        "llm_tmux_ask",
+        "llm_tmux_wait_start",
+        "llm_tmux_wait",
+        "llm_muse_video",
+        "llm_grok_video",
         "image_generate",
         "image_edit",
         "video_understand",
@@ -818,7 +829,9 @@ function tool(handler, hub, name) {
     try {
       const work = handler(args, extra);
       const body = publicResult(
-        await (["sound_generate", "sound_extend"].includes(name) ? soundReply(hub, args, work) : work),
+        await (!waitForSound && ["sound_generate", "sound_extend"].includes(name)
+          ? soundReply(hub, args, work)
+          : work),
       );
       // A wait can stop while the underlying tmux turn is still running.
       const recoverableWait =
@@ -864,9 +877,8 @@ function progressSender(extra) {
   if (progressToken === undefined) {
     return undefined;
   }
-  let progress = 0;
   return async ({ message }) => {
-    progress += 1;
+    const progress = ++extra.progressCounter.value;
     await extra.sendNotification({
       method: "notifications/progress",
       params: { progressToken, progress, message },

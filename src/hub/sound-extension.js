@@ -197,7 +197,7 @@ function update(hub, nonce, proof, state, result) {
   checkpoint(hub, nonce, proof);
   hub.db
     .prepare("UPDATE job SET state=?,result=?,finished=? WHERE kind='sound' AND nonce=?")
-    .run(state, JSON.stringify(result), Date.now(), nonce);
+    .run(state, JSON.stringify(result), state === "pending" ? null : Date.now(), nonce);
 }
 
 // Local non-terminal bridge only. Never expose this return value as an MCP
@@ -282,6 +282,7 @@ export async function finishExtension(hub, nonce, raw, io) {
       );
       if (r.status === "pending") {
         proof.state = "pending";
+        proof.pollAfterSeconds = r.wait;
         proof.nextCheck = Date.now() + r.wait * 1000;
         return update(hub, nonce, proof, "pending", { pollAfterSeconds: r.wait });
       }

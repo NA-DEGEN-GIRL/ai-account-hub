@@ -54,6 +54,8 @@ try {
       requestInit: { headers: mcp, redirect: "error" },
     }),
   );
+  const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(client.getServerVersion()?.version, version, "Restart the service to load this release");
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
   assert.equal(names.length, 28);
@@ -109,6 +111,7 @@ try {
     JSON.stringify(
       {
         url: base,
+        version,
         tools: names.length,
         skills: hubSkills.map(({ name }) => name),
         localDashboard: true,

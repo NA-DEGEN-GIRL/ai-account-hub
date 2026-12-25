@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { once } from "node:events";
 import assert from "node:assert/strict";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -77,7 +77,8 @@ try {
   console.log("Both desktop starts reused one verified local server.");
   const stale = await readFile(file, "utf8");
   const oldRecord = JSON.parse(stale);
-  assert.equal(oldRecord.cliPath, cli);
+  // TEMP may be an 8.3 alias, while PowerShell records its long path.
+  assert.equal(path.relative(await realpath(oldRecord.cliPath), await realpath(cli)), "");
   delete oldRecord.cliPath;
   delete oldRecord.executablePath;
   await writeFile(file, JSON.stringify(oldRecord));

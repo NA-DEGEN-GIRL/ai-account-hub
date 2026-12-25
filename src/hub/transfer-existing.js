@@ -207,9 +207,15 @@ export function importSettings(hub, inv, selection, data, expected) {
       // Reset to automatic only if it reproduces the source order. Otherwise
       // record the exact sequence without copying priorities or enabled flags.
       const reset = mode === "auto" && isDeepStrictEqual(mapped, automatic(hub, name, purpose, current));
-      if (!reset && mapped.length > 128) {
-        // This destination would need an oversized manual order. Keep the
-        // existing one and report just this purpose as skipped.
+      // A manual Grok video order authorizes API keys for Muse fallback.
+      // Materializing an automatic order must never grant that permission.
+      const grantsFallback =
+        name === "grok" &&
+        purpose === "video" &&
+        mode === "auto" &&
+        order.some((id) => byIdentity.get(id).mode === "key");
+      if (!reset && (mapped.length > 128 || grantsFallback)) {
+        // Keep the existing route and skip only this purpose.
         counts.skipped++;
         continue;
       }

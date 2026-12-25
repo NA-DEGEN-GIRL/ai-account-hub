@@ -97,8 +97,10 @@ test("pasted keys are write-only, survive reopening and rotate without changing 
     peer.setRoute({ provider: "codex", purpose: "image", order: ["login", a.id] });
     peer.update(a.id, { enabled: false });
     peer.cool(a.id, 10000);
+    const expectedRegistration = entry.registration;
     const result = await call("private-key/replace", {
       ...replacement,
+      expectedRegistration,
       expectedRevision: entry.loginRevision,
     });
     const changed = result.accounts.find((row) => row.id === a.id);
@@ -107,9 +109,10 @@ test("pasted keys are write-only, survive reopening and rotate without changing 
     assert.equal(peer.cooling(a.id), false);
     assert.equal(peer.get(a.id).keyRef, a.keyRef);
     assert.equal(resolveApiKey(peer, a, vars), rotated);
-    await call("private-key/delete", { ...change, expectedRevision: entry.loginRevision }, 409);
+    const target = { ...change, expectedRegistration };
+    await call("private-key/delete", { ...target, expectedRevision: entry.loginRevision }, 409);
     assert.equal(resolveApiKey(peer, a, vars), rotated);
-    const deleted = await call("private-key/delete", { ...change, expectedRevision: changed.loginRevision });
+    const deleted = await call("private-key/delete", { ...target, expectedRevision: changed.loginRevision });
     const row = deleted.accounts.find((x) => x.id === a.id);
     assert.equal(row.keyStorage, "private");
     assert.equal(row.hasPrivateKey, false);
@@ -119,7 +122,7 @@ test("pasted keys are write-only, survive reopening and rotate without changing 
     assert.equal(resolveApiKey(peer, a, vars), undefined);
     assert.throws(() => environment(peer, a, vars), /Missing API key/);
     assert.equal(await probe(peer, a, "image"), "key-missing");
-    await call("private-key/replace", replacement);
+    await call("private-key/replace", { ...replacement, expectedRegistration });
     assert.equal(resolveApiKey(peer, a), rotated);
     await call("summary");
     assert.equal(peer.get(a.id).enabled, false);
@@ -156,12 +159,13 @@ test("local request guards and strict key management reject unsafe updates witho
   ])
     await call("private-key/add", { ...account, ...patch }, 400);
   assert.deepEqual(hub.list(), []);
-  await call("private-key/add", account);
+  const added = await call("private-key/add", account);
+  const expectedRegistration = added.accounts[0].registration;
   const a = hub.get("api");
   await call("private-key/add", { ...account, key: rotated }, 400);
-  await call("private-key/replace", { ...replacement, confirm: false }, 400);
-  await call("private-key/delete", replacement, 400);
-  await call("private-key/delete", { id: a.id }, 400);
+  await call("private-key/replace", { ...replacement, expectedRegistration, confirm: false }, 400);
+  await call("private-key/delete", { ...replacement, expectedRegistration }, 400);
+  await call("private-key/delete", { id: a.id, expectedRegistration }, 400);
   const ref = "HUB_KEY_PRIVATE_" + "F".repeat(32);
   await call("accounts", { id: "other", provider: "codex", mode: "key", keyRef: ref }, 400);
   assert.throws(() => hub.add({ id: "other", provider: "codex", mode: "key", keyRef: ref }));
@@ -169,8 +173,8 @@ test("local request guards and strict key management reject unsafe updates witho
     const release = acquire(hub, name);
     assert.ok(release);
     try {
-      await call("private-key/replace", replacement, 409);
-      await call("private-key/delete", change, 409);
+      await call("private-key/replace", { ...replacement, expectedRegistration }, 409);
+      await call("private-key/delete", { ...change, expectedRegistration }, 409);
     } finally {
       release();
     }
@@ -222,9 +226,11 @@ test("existing environment accounts remain independent of private storage and ca
   const { call, hub } = await dashboard(t);
   const env = hub.add({ id: "env", provider: "codex", mode: "key", keyRef: "HUB_KEY_EXAMPLE" });
   const login = hub.add({ id: "login", provider: "codex" });
+  const { accounts } = await call("summary");
   for (const a of [env, login]) {
-    await call("private-key/replace", { ...replacement, id: a.id }, 400);
-    await call("private-key/delete", { ...change, id: a.id }, 400);
+    const target = { id: a.id, expectedRegistration: accounts.find((row) => row.id === a.id).registration };
+    await call("private-key/replace", { ...replacement, ...target }, 400);
+    await call("private-key/delete", { ...change, ...target }, 400);
     assert.equal(stagePrivateKeyRemoval(hub, a), null);
   }
   const row = (await call("summary")).accounts.find((a) => a.id === env.id);
@@ -261,7 +267,7 @@ test("explicit conversion uses only the pasted key, keeping existing IDs, routes
     expectedRegistration: row.registration,
   };
   const url = "private-key/convert";
-  await call(url, { ...data, expectedRegistration: undefined }, 400);
+  await call(url, { ...data, expectedRegistration: undefined }, 409);
   await call(url, { ...data, expectedRegistration: "a".repeat(32) }, 409);
   await call(url, { ...data, expectedRevision: 19 }, 409);
   await call(url, { ...data, confirm: false }, 400);
@@ -316,9 +322,11 @@ test("image model discovery uses only the current stored key and makes no reques
 test("a stale account window cannot replace a new registration's key after ID reuse", async (t) => {
   const { hub, call } = await dashboard(t);
   const first = await call("private-key/add", account);
-  await call("remove", { id: account.id, expectedCallId: account.id, confirm: true });
+  const expectedRegistration = first.accounts[0].registration;
+  await call("remove", { id: account.id, expectedCallId: account.id, expectedRegistration, confirm: true });
   await call("private-key/add", { ...account, key: rotated });
-  await call("private-key/delete", { ...change, expectedRevision: first.accounts[0].loginRevision }, 409);
+  const stale = { ...change, expectedRegistration, expectedRevision: first.accounts[0].loginRevision };
+  await call("private-key/delete", stale, 409);
   assert.equal(resolveApiKey(hub, hub.get(account.id)), rotated);
 });
 

@@ -9,6 +9,8 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { IS_WINDOWS, tempDir } from "./helpers.js";
 import { withAccount } from "../src/hub/context.js";
+import { invoke } from "../src/hub/invoke.js";
+import { Hub } from "../src/hub/store.js";
 import { openSound } from "../src/hub/sound-rpc.js";
 
 const generate = "sound.generate_audio";
@@ -83,6 +85,7 @@ function fakeServer(mode, cwd, calls) {
     assert.equal(params.threadId, "ephemeral");
     assert.equal(params.server, "codex_apps");
     calls.push(params.tool);
+    if (typeof mode === "function") return mode(ok);
     if (mode === "broken") return send({ id, error: { message: "https://private.invalid/?signed=secret" } });
     if (mode === "approval") return send({ id, method: "requestApproval", params: {} });
     if (mode === "disconnect") return child.emit("close");
@@ -92,20 +95,32 @@ function fakeServer(mode, cwd, calls) {
   return child;
 }
 
-async function fixture(t) {
+async function fixture(t, { hub, scenario } = {}) {
   const cwd = await tempDir(t, "hub-sound-rpc-");
   const exe = path.join(cwd, IS_WINDOWS ? "codex.exe" : "codex");
   await fs.writeFile(exe, "", { mode: 0o755 });
   process.env.LLM_ROUTER_MCP_PATH_PREFIX = cwd;
-  let scenario;
   const calls = [];
   const mocked = t.mock.method(childProcess, "spawn", (command, argv, options) => {
     assert.equal(command, IS_WINDOWS ? exe : "codex");
+    if (hub && argv[0] === "login") {
+      assert.deepEqual(argv, ["login", "status"]);
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      });
+      queueMicrotask(() => {
+        child.stdout.end("Logged in using ChatGPT");
+        child.emit("close", 0, null);
+      });
+      return child;
+    }
     assert.deepEqual(argv, ["app-server", "--listen", "stdio://"]);
     assert.equal(options.env.CODEX_API_KEY, undefined);
-    assert.equal(options.env.CODEX_HOME, path.join(cwd, "profile", ".codex"));
+    assert.equal(options.env.CODEX_HOME, path.join(hub?.profiles ?? cwd, "profile", ".codex"));
     assert.equal(options.stdio[2], "ignore");
-    return fakeServer(scenario, cwd, calls);
+    return fakeServer(scenario, hub?.exchange ?? cwd, calls);
   });
   syncBuiltinESMExports();
   t.after(() => {
@@ -125,6 +140,42 @@ async function fixture(t) {
   };
   return { open, calls };
 }
+
+test("one-shot CLI waits past the MCP progress timer until the pending receipt is durable", async (t) => {
+  const home = await tempDir(t, "hub-sound-call-");
+  const hub = new Hub(home);
+  try {
+    hub.add({ provider: "codex", id: "profile", mode: "profile" });
+    const { calls } = await fixture(t, {
+      hub,
+      scenario(ok) {
+        t.mock.timers.tick(31000);
+        setImmediate(() => ok({ structuredContent: { task_id, status: "pending" }, content: [] }));
+      },
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const reply = await invoke(hub, "sound_generate", {
+      kind: "sfx",
+      prompt: "a door closes",
+      seconds: 2,
+      idempotencyKey: "one-shot",
+    });
+    assert.deepEqual(calls, [generate]);
+    assert.equal(reply.status, "pending");
+    assert.equal(hub.activeRequests.size, 0);
+    assert.doesNotMatch(JSON.stringify(reply), /ag_1111/);
+  } finally {
+    hub.close();
+  }
+  const reopened = new Hub(home);
+  try {
+    const row = reopened.db.prepare("SELECT state,details FROM job JOIN recovery USING(nonce)").get();
+    assert.equal(row.state, "pending");
+    assert.equal(JSON.parse(row.details).id, task_id);
+  } finally {
+    reopened.close();
+  }
+});
 
 test("Sound confines the ephemeral Codex connection to generation and lookup", async (t) => {
   const { open, calls } = await fixture(t);

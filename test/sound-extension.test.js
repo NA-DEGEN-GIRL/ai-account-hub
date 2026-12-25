@@ -257,9 +257,12 @@ test("failure, blocked, duplicate and ambiguous native results never cause resub
 
 test("native pending receipt enforces the poll interval and keeps account binding", async (t) => {
   const { hub, io, run, prepare, finish, calls } = await setup(t);
-  const { nonce } = await run();
+  const { nonce, finishedAt } = await run();
+  assert.equal(finishedAt, null);
   await prepare(nonce);
-  assert.equal((await finish(nonce, raw(taskId, "pending", "Pending"))).status, "pending");
+  const pending = await finish(nonce, raw(taskId, "pending", "Pending"));
+  assert.equal(pending.status, "pending");
+  assert.equal(pending.finishedAt, null);
   assert.deepEqual(calls, []);
   hub.db.prepare("UPDATE recovery SET details=json_set(details,'$.nextCheck',0) WHERE nonce=?").run(nonce);
   io.identity = "foreign";

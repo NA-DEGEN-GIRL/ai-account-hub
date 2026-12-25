@@ -109,7 +109,8 @@ export function readDefaults(hub, provider) {
 function inherited(provider, purpose) {
   if (purpose === "imageApi") return { model: imageModels[0] };
   if (provider === "antigravity" && purpose === "image") return { model: agyImageModel };
-  if (purpose === "analysis" || purpose === "image") return { model: codexModel() };
+  if (purpose === "analysis") return { model: analysisModel };
+  if (purpose === "image") return { model: codexModel() };
   try {
     const model = resolveModel(provider);
     return {

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Hub } from "../src/hub/store.js";
 import { listen } from "../src/hub/web.js";
+import { removeAccount } from "../src/hub/remove-account.js";
 
 // Use an installed Chrome and a disposable hub. Never touch real accounts.
 const executablePath = process.env.AI_HUB_TEST_CHROME;
@@ -123,6 +124,7 @@ if (executablePath) {
       assert.equal(response.status(), 200);
       await page.getByText("호출 순서를 저장했습니다.").waitFor();
       const posted = response.request().postDataJSON();
+      assert.match(posted.expectedRouteRevision, /^[a-f0-9]{64}$/);
       assert.deepEqual(posted.order, expected);
       assert.equal(posted.excludeAll ?? false, excludeAll);
     };
@@ -299,6 +301,69 @@ if (executablePath) {
     assert.deepEqual(errors, []);
   });
 
+  test("a stale browser cannot enable, rename or route a replacement billing account", async (t) => {
+    const { page, hub, errors, url } = await dashboard(t);
+    const data = { id: "billing", provider: "codex", mode: "key", enabled: false };
+    hub.add({ ...data, keyRef: "HUB_KEY_OLD" });
+    const [response] = await Promise.all([page.waitForResponse("**/api/summary"), page.goto(url)]);
+    const before = await response.json();
+    await page.locator("#enabled-billing").waitFor();
+    await removeAccount(hub, { id: "billing", expectedCallId: "billing", confirm: true });
+    hub.add({ ...data, keyRef: "HUB_KEY_NEW" });
+    const stale = async (route, selector) => {
+      const [response] = await Promise.all([page.waitForResponse("**/api/" + route), page.click(selector)]);
+      assert.equal(response.status(), 409);
+      const posted = response.request().postDataJSON();
+      if (route === "routes") assert.equal(posted.expectedRouteRevision, before.routeRevisions.codex);
+      else assert.equal(posted.expectedRegistration, before.accounts[0].registration);
+    };
+    await stale("update", "#enabled-billing");
+    await page.click("#manage-billing");
+    await page.fill("#alias", "stale");
+    await stale("names", "#saveAlias");
+    await page.click("#closeManager");
+    await page.click("[data-tab=routes]");
+    await page.locator('#available .orderRow[data-id="billing"]').getByText("추가").click();
+    await stale("routes", "#save");
+    assert.equal(hub.get("billing").enabled, false);
+    assert.deepEqual(hub.routes(), []);
+    assert.equal(hub.db.prepare("SELECT count(*) n FROM account_alias").get().n, 0);
+    assert.deepEqual(errors, []);
+  });
+
+  test("registration conflicts during an auth poll or cancellation unlock the row and reload it", async (t) => {
+    const { page, hub, errors, url } = await dashboard(t);
+    const actions = ["status", "cancel"];
+    for (const id of actions) hub.add({ id, provider: "codex" });
+    const conflicts = [];
+    await page.route("**/api/identity", (route) => route.fulfill({ json: { identity: null } }));
+    await page.route("**/api/auth**", async (route) => {
+      const { id } = route.request().postDataJSON();
+      // Never run a login. Send only the old poll/cancel request to the real local server.
+      if (!route.request().url().endsWith("/auth/" + id))
+        return route.fulfill({ json: { state: "pending", action: "login" } });
+      conflicts.push(id);
+      await removeAccount(hub, { id, expectedCallId: id, confirm: true });
+      hub.add({ id, provider: "codex", alias: "replacement-" + id });
+      return route.continue();
+    });
+    await page.goto(url);
+    for (const id of actions) {
+      await page.click("#manage-" + id);
+      const conflict = page.waitForResponse("**/api/auth/" + id, { timeout: 30000 });
+      await confirmAction(page, "#login", true);
+      if (id === "cancel") await page.click("#cancelAuth");
+      assert.equal((await conflict).status(), 409);
+      await page.locator("#rows").getByText("replacement-" + id).waitFor();
+      await page.locator("#toast").getByText(/새로고침/).waitFor();
+      assert.equal(await page.isVisible("#manager"), false);
+      assert.equal(await page.isEnabled("#probe-" + id), true);
+      assert.doesNotMatch(await page.textContent("#manage-" + id), /진행 중/);
+    }
+    assert.deepEqual(conflicts, actions);
+    assert.deepEqual(errors, []);
+  });
+
   test("account actions require confirmation, resume in progress, and clear device data on cancel", async (t) => {
     const { page, hub, errors, url } = await dashboard(t);
     const id = "codex-test";
@@ -306,6 +371,9 @@ if (executablePath) {
     hub.recordProbe(id, "ready");
     hub.add({ id: "key-test", provider: "codex", mode: "key", keyRef: "HUB_KEY_TEST" });
     let identity = "studio@example.test";
+    const { registration: expectedRegistration } = hub.db
+      .prepare("SELECT registration FROM account_registration WHERE accountId=?")
+      .get(id);
     const starts = [],
       cancellations = [],
       lookups = [];
@@ -353,7 +421,7 @@ if (executablePath) {
     assert.deepEqual(starts, []);
     await confirmAction(page, "#relogin", true);
     await page.locator("#authCode").getByText(challenge.code).waitFor();
-    assert.deepEqual(starts, [{ id, action: "relogin", confirm: true }]);
+    assert.deepEqual(starts, [{ id, expectedRegistration, action: "relogin", confirm: true }]);
     assert.equal(await page.getAttribute("#authUrl", "href"), challenge.url);
     assert.equal(await page.isVisible("#authActions"), false);
     await page.click("#closeManager");
@@ -369,14 +437,14 @@ if (executablePath) {
     await page.getByText(challenge.code).waitFor();
     await page.click("#cancelAuth");
     await page.getByText("인증 취소됨").waitFor();
-    assert.deepEqual(cancellations, [{ id }]);
+    assert.deepEqual(cancellations, [{ id, expectedRegistration }]);
     assert.equal(await page.textContent("#authCode"), "");
     assert.equal(await page.getAttribute("#authUrl", "href"), null);
     assert.equal(await page.isVisible("#providerLogout"), true);
     await confirmAction(page, "#providerLogout", true);
     await page.locator("#managedAccount").getByText("로그인 필요").waitFor();
     await page.locator("#managedAccount .accountName b").waitFor({ state: "detached" });
-    assert.deepEqual(starts[1], { id, action: "logout", confirm: true });
+    assert.deepEqual(starts[1], { id, expectedRegistration, action: "logout", confirm: true });
     assert.ok(lookups.length >= 2 && lookups.every((account) => account === id));
     assert.deepEqual(errors, []);
   });

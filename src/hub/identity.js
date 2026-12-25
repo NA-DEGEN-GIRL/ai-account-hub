@@ -31,6 +31,8 @@ async function codexEmail(env) {
   return email(JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"))?.email);
 }
 
+// Windows can cold-start an npm shim and its runtime under a busy desktop.
+export const identityTimeoutMs = process.platform === "win32" ? 25000 : 12000;
 const statusArgs = {
   claude: ["auth", "status", "--json"],
   antigravity: ["--no-server", "login", "--status"],
@@ -52,7 +54,7 @@ async function identity(hub, a, signal) {
     cwd: hub.state,
     allowFailure: true,
     signal,
-    timeoutMs: 12000,
+    timeoutMs: identityTimeoutMs,
     killTree: true,
   });
   if (result.code !== 0) return null;

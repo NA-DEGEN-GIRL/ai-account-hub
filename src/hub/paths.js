@@ -23,7 +23,16 @@ export function allowedPath(hub, filename, http = false, dir = false) {
     Error(
       "Path outside permitted workspaces or unavailable. Use the exchange directory or configure AI_HUB_WORKSPACES.",
     );
-  if (![hub.exchange, ...internal, ...allowedRoots].some((root) => within(path.resolve(root), target)))
+  // Hosts may return a canonical path for a configured junction or symlink.
+  // Resolve trusted roots only, before looking at any caller-supplied path.
+  const roots = allowedRoots.flatMap((root) => {
+    try {
+      return [realpathSync(root)];
+    } catch {
+      return [];
+    }
+  });
+  if (![hub.exchange, ...internal, ...allowedRoots, ...roots].some((root) => within(path.resolve(root), target)))
     throw denied();
   try {
     const st = lstatSync(target);
@@ -33,7 +42,6 @@ export function allowedPath(hub, filename, http = false, dir = false) {
     const exchange = hub.exchange;
     const statePaths = internal;
     if (within(exchange, resolved) || statePaths.some((p) => within(p, resolved))) return resolved;
-    const roots = allowedRoots;
     if (
       within(hub.home, resolved) ||
       (dir && within(resolved, hub.home)) ||
@@ -44,13 +52,7 @@ export function allowedPath(hub, filename, http = false, dir = false) {
             s,
           ),
         ) ||
-      !roots.some((r) => {
-        try {
-          return within(realpathSync(r), resolved);
-        } catch {
-          return false;
-        }
-      })
+      !roots.some((root) => within(root, resolved))
     )
       throw Error(
         "Path outside permitted workspaces. Use the exchange directory or configure AI_HUB_WORKSPACES.",

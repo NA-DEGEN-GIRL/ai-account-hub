@@ -9,6 +9,7 @@ import { allowedPath } from "../src/hub/paths.js";
 import {
   exportSoundFiles,
   preflightSoundFiles,
+  resolveSoundSource,
   saveSoundFiles,
   soundFileState,
 } from "../src/hub/sound-files.js";
@@ -105,6 +106,24 @@ test("a missing continuation is recoverable once by the caller without refetchin
   assert.deepEqual(soundFileState(hub, nonce), { wav: true, state: true });
   const result = await exportSoundFiles(hub, nonce, { run: noMp3 });
   assert.doesNotMatch(result.warnings.join(" "), /continuation/);
+});
+
+test("legacy state warns that extension is unavailable and current state takes precedence", async (t) => {
+  const legacy = setup(t);
+  await legacy.save([wav, link("latents")]);
+  const audio = await exportSoundFiles(legacy.hub, legacy.nonce, { run: noMp3 });
+  assert.match(audio.warnings.join(" "), /legacy continuation format cannot/i);
+  assert.doesNotMatch(JSON.stringify(audio), /latents|0123456789ab/);
+  assert.throws(() => resolveSoundSource(legacy.hub, legacy.nonce), /matching continuation/);
+
+  const current = setup(t);
+  await current.save([link("latents"), wav, state]);
+  const ready = await exportSoundFiles(current.hub, current.nonce, { run: noMp3 });
+  assert.doesNotMatch(ready.warnings.join(" "), /continuation/);
+  assert.equal(
+    resolveSoundSource(current.hub, current.nonce).statePath,
+    path.join(current.original, state.name),
+  );
 });
 
 test("invalid metadata, redirects, truncation, excessive bytes, and bad WAVs are never published", async (t) => {

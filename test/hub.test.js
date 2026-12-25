@@ -236,10 +236,15 @@ test("local UI writes require the UI header, exact Origin and JSON", async (t) =
     assert.equal(res.status, 200);
     return res.json();
   };
-  const updated = await change("/api/update", { id: "preview", patch: { priority: 7 } });
+  const snapshot = await (await fetch(url + "/api/summary", { headers: ui })).json();
+  const updated = await change("/api/update", {
+    id: "preview",
+    expectedRegistration: snapshot.accounts[0].registration,
+    patch: { priority: 7 },
+  });
   assert.equal(updated.accounts[0].priority, 7);
   const route = { provider: "muse", purpose: "video", order: ["preview"] };
-  const saved = await change("/api/routes", route);
+  const saved = await change("/api/routes", { ...route, expectedRouteRevision: updated.routeRevisions.muse });
   assert.deepEqual(saved.routes, [route]);
   assert.equal(fs.existsSync(path.join(h.home, "admin.secret")), false);
 });
@@ -269,6 +274,16 @@ test("the existing admin bearer still works independently of the local UI", asyn
   assert.equal(h.list().length, 0);
   assert.equal((await fetch(url + "/api/accounts", add)).status, 200);
   assert.equal(h.get("preview").provider, "muse");
+  for (const [route, data] of [
+    ["update", { id: "preview", patch: { priority: 7 } }],
+    ["names", { id: "preview", alias: "Legacy" }],
+    ["routes", { provider: "muse", purpose: "video", order: ["preview"] }],
+  ]) {
+    const res = await fetch(url + "/api/" + route, { ...add, body: JSON.stringify(data) });
+    assert.equal(res.status, 200);
+  }
+  assert.equal(h.get("preview").priority, 7);
+  assert.deepEqual(h.routes()[0].order, ["preview"]);
   assert.ok(!(await (await fetch(url)).text()).includes(serviceToken(h)));
 });
 

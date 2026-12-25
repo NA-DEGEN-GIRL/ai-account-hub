@@ -35,9 +35,12 @@ export function adopt(hub) {
   }
   return hub.list();
 }
-export function probe(hub, a, purpose = "chat", signal) {
+export function probe(hub, a, purpose = "chat", signal, expectedRegistration) {
   return withStableLogin(hub, a, () =>
-    serialized(hub, "probe:" + a.id, signal, () => probeUnderLock(hub, a, purpose, signal)),
+    serialized(hub, "probe:" + a.id, signal, () => {
+      if (expectedRegistration !== undefined) hub.assertRegistration(a.id, expectedRegistration);
+      return probeUnderLock(hub, a, purpose, signal);
+    }),
   );
 }
 export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = false) {
