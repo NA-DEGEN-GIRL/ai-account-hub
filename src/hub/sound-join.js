@@ -5,8 +5,7 @@ function check(ok) {
 }
 
 // Validate RIFF boundaries, including metadata after the one audio chunk.
-// Sound renders are PCM16. Public VoiceCaster previews may be IEEE float32.
-function layout(b, preview = false) {
+function layout(b) {
   check(
     b.toString("latin1", 0, 4) === "RIFF" &&
       b.readUInt32LE(4) + 8 === b.length &&
@@ -33,7 +32,7 @@ function layout(b, preview = false) {
         );
         type = b.readUInt32LE(p + 24);
       }
-      check((type === 1 && bits === 16) || (preview && type === 3 && bits === 32));
+      check(type === 1 && bits === 16);
       width = bits / 8;
       check(
         [1, 2].includes(channels) &&
@@ -51,12 +50,7 @@ function layout(b, preview = false) {
   }
   check(start);
   const data = b.subarray(start, start + length);
-  if (width === 4) for (let i = 0; i < data.length; i += 4) check(Number.isFinite(data.readFloatLE(i)));
   return { rate, channels, data };
-}
-
-export function verifyPreview(bytes) {
-  layout(bytes, true);
 }
 
 // The same 100 ms RMS windows run across joins. Count whole and partial

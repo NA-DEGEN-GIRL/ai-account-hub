@@ -16,7 +16,7 @@ const cue = { description: text.max(1600), label: text.max(100).optional() };
 const tags = z.array(text.max(160)).max(5).optional();
 export const extensionSchema = {
   sourceNonce: uuid.describe(
-    "Nonce of a completed Sound job on this host. Never supply a path or provider ID.",
+    "Nonce of completed instrumental music, effects or ambience on this host. Never supply a path or provider ID.",
   ),
   prompt: text.max(6000).describe("Describe the original recording and the desired continuation together."),
   seconds: z
@@ -26,7 +26,6 @@ export const extensionSchema = {
     .multipleOf(0.1)
     .describe("New audio only. The source and continuation together may not exceed 180 seconds."),
   idempotencyKey: requestKey,
-  language: text.max(100).optional(),
   genres: tags,
   instruments: tags,
   keywords: tags,
@@ -41,35 +40,32 @@ export const extensionSchema = {
     .min(1)
     .max(120)
     .optional(),
-  transcript: z
-    .array(z.strictObject({ ...timing, text: text.max(4000) }))
-    .min(1)
-    .max(240)
-    .optional()
-    .describe("New spoken words only, timed relative to the new clip. Required for speech continuations."),
 };
-const parse = z.object(extensionSchema);
+const parse = z.strictObject({
+  ...extensionSchema,
+  account: z.string().optional(),
+  stateDir: z.string().optional(),
+});
 export function extensionPlan(input) {
-  const { sourceNonce, prompt, seconds, sections, transcript, seed, ...extra } = parse.parse(input);
-  for (const rows of [sections, transcript]) {
-    let previous = 0;
-    for (const row of rows ?? []) {
-      if (
-        row.throughout ? rows.length !== 1 : row.start < previous || row.end <= row.start || row.end > seconds
-      )
-        throw Error("Use ordered, non-overlapping times relative to the new audio.");
-      previous = row.end;
-    }
+  const { sourceNonce, prompt, seconds, sections, seed, ...extra } = parse.parse(input);
+  let previous = 0;
+  for (const row of sections ?? []) {
+    if (
+      row.throughout
+        ? sections.length !== 1
+        : row.start < previous || row.end <= row.start || row.end > seconds
+    )
+      throw Error("Use ordered, non-overlapping times relative to the new audio.");
+    previous = row.end;
   }
   const caption = { description: prompt };
-  for (const key of ["language", "genres", "instruments", "keywords"])
+  for (const key of ["genres", "instruments", "keywords"])
     if (extra[key] !== undefined) caption[key] = extra[key];
   return {
     sourceNonce,
     caption,
     seconds,
     ...(sections && { sections }),
-    ...(transcript && { transcript }),
     ...(seed !== undefined && { seed }),
   };
 }
@@ -83,10 +79,32 @@ function record(hub, nonce) {
   if (!row) throw Error("Sound recording unavailable.");
   return { ...row, proof: JSON.parse(row.details) };
 }
-function sourceFor(hub, plan, accountId, io) {
+// Older jobs can still be played and recovered. Never release their speech
+// instructions or voice references to a new native continuation.
+export function hasSpeech(proof) {
+  const plan = proof.extensionPlan;
+  return Boolean(
+    proof.speech ||
+    proof.voice ||
+    proof.voice_id ||
+    proof.transcript ||
+    proof.language ||
+    plan?.speech ||
+    plan?.transcript ||
+    plan?.language ||
+    plan?.caption?.language ||
+    plan?.voice ||
+    plan?.voice_id,
+  );
+}
+function requireNonSpeech(proof) {
+  if (hasSpeech(proof)) throw Error("Speech continuations are unavailable.");
+}
+function sourceFor(hub, plan, accountId, io, receiving = false) {
   const src = record(hub, plan.sourceNonce);
+  if (!receiving) requireNonSpeech(src.proof);
   const account = hub.get(src.accountId);
-  const { id, login, identity, speech, transcript } = src.proof;
+  const { id, login, identity } = src.proof;
   if (src.state !== "completed" || !identity || !/^(?:ag|audiogen)_[a-f0-9]{32}$/.test(id))
     throw Error("Use a completed Sound recording with a verified receipt.");
   if (
@@ -96,8 +114,6 @@ function sourceFor(hub, plan, accountId, io) {
     login !== loginStamp(hub, account.id)
   )
     throw Error("Continuation requires the original enabled Sound login.");
-  if ((speech || transcript) && !plan.transcript)
-    throw Error("A speech continuation needs a timed transcript.");
   const { seconds, statePath } = io.source(hub, plan.sourceNonce);
   if (!(seconds > 0 && seconds + plan.seconds <= 180))
     throw Error("Sound source and extension exceed 180 seconds.");
@@ -144,7 +160,6 @@ export async function extendSound(input, signal, io = defaults) {
           login: source.login,
           seconds: plan.seconds,
           started: Date.now(),
-          transcript: !!plan.transcript,
           state: handoff,
         });
       } catch {
@@ -168,7 +183,8 @@ function bridge(hub, nonce, claimed, io) {
     proof.extensionPlan.sourceNonce !== proof.sourceNonce
   )
     throw Error("This Sound handoff is unavailable or has already been used.");
-  const source = sourceFor(hub, proof.extensionPlan, row.accountId, io);
+  if (!claimed) requireNonSpeech(proof);
+  const source = sourceFor(hub, proof.extensionPlan, row.accountId, io, claimed);
   if (
     proof.identity !== source.identity ||
     proof.login !== source.login ||
@@ -201,8 +217,18 @@ export async function prepareExtension(hub, nonce, io = defaults) {
           proof.state = "unknown";
           proof.started = Date.now();
           update(hub, nonce, proof, "unknown", { error: uncertain });
-          const { sourceNonce, ...args } = proof.extensionPlan;
-          return { sourceTask: verified.id, arguments: { ...args, source_state: verified.statePath } };
+          const { sourceNonce, caption, ...args } = proof.extensionPlan;
+          return {
+            sourceTask: verified.id,
+            arguments: {
+              ...args,
+              caption: {
+                ...caption,
+                description: "No speech, singing or intelligible words. " + caption.description,
+              },
+              source_state: verified.statePath,
+            },
+          };
         });
       }),
     ),

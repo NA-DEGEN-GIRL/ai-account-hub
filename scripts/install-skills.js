@@ -12,16 +12,16 @@ const usage = "Usage: node scripts/install-skills.js --target <client-skills-dir
 // Keep complete inventories here when a published release changes its files.
 // A receipt may attest to old bytes, but cannot authorize new paths.
 const shared = ["SKILL.md", "agents/openai.yaml"];
-const originalLayouts = {
-  "hub-videogen": shared,
+const previousLayouts = {
+  "hub-videogen": [shared],
   "hub-imagegen": [
-    ...shared,
-    "references/hub-controls.md",
-    "references/prompting.md",
-    "references/sample-prompts.md",
+    [...shared, "references/hub-controls.md", "references/prompting.md", "references/sample-prompts.md"],
   ],
-  "hub-video-understanding": shared,
-  "hub-soundgen": shared,
+  "hub-video-understanding": [shared],
+  "hub-soundgen": [
+    shared, // 0.11
+    [...shared, "references/voices.md", "references/continuations.md"], // 0.12
+  ],
 };
 
 function targetDirectory(input) {
@@ -58,7 +58,7 @@ function inspect(dir, skill) {
   if (!info.isDirectory()) throw conflict();
   const owner = stat(path.join(dir, marker));
   if (!owner?.isFile() || owner.nlink !== 1) throw conflict();
-  const layouts = [skill.files, originalLayouts[skill.name]].filter(Boolean);
+  const layouts = [skill.files, ...(previousLayouts[skill.name] ?? [])];
   const allowed = layouts.flat();
   const contents = {};
   let previous;

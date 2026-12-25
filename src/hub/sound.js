@@ -14,9 +14,7 @@ import {
 } from "./jobs.js";
 import { openSound } from "./sound-rpc.js";
 import { preflightSoundFiles, saveSoundFiles, soundFileState, exportSoundFiles } from "./sound-files.js";
-
-import { speechArgs, speechPlan, voicePlan } from "./sound-voices.js";
-import { extensionPlan } from "./sound-extension.js";
+import { extensionPlan, hasSpeech } from "./sound-extension.js";
 
 const defaults = {
   open: openSound,
@@ -72,15 +70,17 @@ export const soundSchema = {
     ),
 };
 
-const parse = z.object(soundSchema);
+const parse = z.strictObject({
+  ...soundSchema,
+  account: z.string().optional(),
+  stateDir: z.string().optional(),
+});
 const instructions = {
   music: "Original instrumental music only. No vocals, speech or lyrics.",
   sfx: "Sound effects only. No music, words or narration.",
   ambience: "Environmental ambience only. No music, intelligible words or narration.",
 };
 export function soundPlan(input) {
-  if (input.voice !== undefined) return speechPlan(input);
-  if (input.confirmed !== undefined) return voicePlan(input);
   if (input.sourceNonce !== undefined) return extensionPlan(input);
   const { kind, prompt, seconds, genres, instruments, keywords, sections, seed } = parse.parse(input);
   let last = 0;
@@ -104,9 +104,19 @@ export function soundPlan(input) {
   };
 }
 
+// A v0.12 speech reservation may still carry instructions for a handoff that
+// is no longer available. Keep the original job and its receipt intact.
+function visibleJob(hub, job) {
+  if (job?.status !== "requires_native_sound") return job;
+  const row = hub.db.prepare("SELECT details FROM recovery WHERE nonce=?").get(job.nonce);
+  if (!row || !hasSpeech(JSON.parse(row.details))) return job;
+  const { instructions, ...rest } = job;
+  return { ...rest, ok: false, status: "unavailable", error: "Speech continuations are unavailable." };
+}
+
 export function soundReplay(hub, input) {
   const hash = fingerprint(soundPlan(input));
-  return hub.transaction(() => bindSoundJob(hub, input.idempotencyKey, hash, input));
+  return hub.transaction(() => visibleJob(hub, bindSoundJob(hub, input.idempotencyKey, hash, input)));
 }
 
 // Never persist the raw plugin response. Its links grant temporary download
@@ -251,7 +261,7 @@ async function consume(ctx, raw, original) {
     if (original && proof.id && !proof.resumed && Date.now() - proof.started < 600000) {
       proof.resumed = true;
       checkpoint(hub, nonce, proof);
-      return consume(ctx, await rpc.call(ctx.method ?? generate, { ...original, retry_task_id: proof.id }));
+      return consume(ctx, await rpc.call(generate, { ...original, retry_task_id: proof.id }));
     }
     throw failure("Sound has not confirmed this request. Do not resubmit.", "unconfirmed");
   }
@@ -318,8 +328,7 @@ export async function soundReply(hub, input, work, waitMs = 30000) {
 export async function generateSound(input, signal, io = defaults) {
   const { hub, account } = current();
   const plan = soundPlan(input);
-  if (plan.sourceNonce || plan.script_hint) throw Error("Invalid Sound render operation");
-  const method = plan.voice ? "sound.extend_audio" : generate;
+  if (plan.sourceNonce) throw Error("Invalid Sound render operation");
   const timeout = 20 * 60000;
   return performJob(
     "sound",
@@ -335,24 +344,20 @@ export async function generateSound(input, signal, io = defaults) {
       const cancel = () => setup.abort();
       signal?.addEventListener("abort", cancel, { once: true });
       try {
-        let proof,
-          payload = plan;
+        let proof;
         try {
           signal?.throwIfAborted();
           await io.prepare(hub, nonce);
           rpc = await io.open({
             cwd: hub.exchange,
             signal: AbortSignal.any([limit, setup.signal]),
-            ...(plan.voice && { requiredTools: [method, lookup, "sound.get_voice"] }),
           });
           if (!rpc.identity) throw Error();
-          if (plan.voice) payload = await speechArgs(hub, account, rpc, plan);
           proof = {
             identity: rpc.identity,
             login: loginStamp(hub, account.id),
             started: Date.now(),
             seconds: plan.seconds,
-            ...(plan.voice && { speech: true, voice: plan.voice }),
           };
           checkpoint(hub, nonce, proof);
           signal?.throwIfAborted();
@@ -364,12 +369,8 @@ export async function generateSound(input, signal, io = defaults) {
           signal?.removeEventListener("abort", cancel);
         }
         try {
-          const raw = await rpc.call(method, payload);
-          return await consume(
-            { hub, nonce, rpc, io, proof, signal: limit, original: payload, method },
-            raw,
-            payload,
-          );
+          const raw = await rpc.call(generate, plan);
+          return await consume({ hub, nonce, rpc, io, proof, signal: limit, original: plan }, raw, plan);
         } catch (e) {
           if (e instanceof IncompleteJob) throw e;
           throw failure();
@@ -429,7 +430,7 @@ export async function soundStatus(hub, query, signal, io = defaults) {
   const { nonce } = lookupJob(hub, "sound", query);
   return serialized(hub, "recovery:" + nonce, signal, async () => {
     const job = lookupJob(hub, "sound", { nonce });
-    if (!["pending", "unknown", "completed"].includes(job.status)) return job;
+    if (!["pending", "unknown", "completed"].includes(job.status)) return visibleJob(hub, job);
     let state = "completed",
       result;
     try {

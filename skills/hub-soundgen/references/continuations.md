@@ -1,19 +1,19 @@
 # Continue an existing Sound recording
 
-An extension adds time to a specific recording. For another standalone line by the same speaker, reuse the existing voice instead. A local edit, mix or WAV alone cannot supply a continuation.
+An extension adds time to an existing effect, ambience or instrumental recording. A local edit, mix or WAV alone cannot supply a continuation.
 
 ## Select the source and plan the new part
 
 - For a native clip, stay with the original Sound account and workspace. Follow the official continuation guide. Use `extend_audio` with the matching signed continuation as `source_state`, omitting `voice_id`. If needed, recover the original pair once using the original task. Never read, encode, paste or replace the continuation file.
 - For a Hub clip, recover the completed source on the original Hub with `sound_status`. Keep its `nonce`. A file path from the client or another Hub does not identify that job.
 - Count the entire latest source clip plus the new part against 180 seconds. Previously joined playback audio does not count. For a chain, continue from the most recent clip. For alternative endings, use the same original source for each requested take.
-- Set `seconds` to just the added time, in tenths. Describe the current sound, the transition and the new section together. The model can hear up to the last 30 seconds and does not receive previous prompts. Start new cue and transcript times at zero at the join. For speech include a timed transcript with only the new words in the same mode. Hub times plain `text` automatically. A native clip with an untimed transcript cannot be extended.
+- Set `seconds` to just the added time, in tenths. Describe the current sound, the transition and the new section together. The model can hear up to the last 30 seconds and does not receive previous prompts. Start new cue times at zero at the join.
 
 ## Hub with same-host native Sound
 
 This workflow needs the official Sound file upload capability in the current host. Before reserving, verify that Code Mode can reach the official Sound lookup and extension tools, a nonterminal pipe, and the trusted Hub CLI on **the same computer and data directory** as the original job. The current Sound login must have access to the original task and workspace. A remote Hub connection or ordinary MCP-only client is insufficient. Respect restrictions against native calls. If unavailable, preserve the recording and explain the limitation before submitting.
 
-Call `sound_extend` once with `sourceNonce`, `prompt`, `seconds` and a fresh `idempotencyKey`. Optional fields are `sections`, timed `transcript`, `language`, `seed` and the original `account`. Never send a continuation path, provider task ID or voice reference to this tool.
+Call `sound_extend` once with `sourceNonce`, `prompt`, `seconds` and a fresh `idempotencyKey`. Optional fields are `sections`, `genres`, `instruments`, `keywords`, `seed` and the original `account`. Never send a continuation path or provider task ID to this tool.
 
 ```json
 {
@@ -77,4 +77,4 @@ Keep `prepare` output and the raw native receipt in host memory only. Pass the r
 
 ## Check the recording
 
-Follow the main guide for pending work and delivery. Append audio only if the result explicitly identifies the new WAV as an extension clip. Hub can do this already. When `joined` is true, `seconds` is the playback duration and `clipSeconds` is the length of the new portion. Never append a joined file again. Without confirmation, keep the available clips separate. Check both sides of every join for missing words, jumps in volume, clicks and unintended changes in timbre.
+Follow the main guide for pending work and delivery. Append audio only if the result explicitly identifies the new WAV as an extension clip. Hub can do this already. When `joined` is true, `seconds` is the playback duration and `clipSeconds` is the length of the new portion. Never append a joined file again. Without confirmation, keep the available clips separate. Check both sides of every join for missing cues, jumps in volume, clicks and unintended changes in timbre.

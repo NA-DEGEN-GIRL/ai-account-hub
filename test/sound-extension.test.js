@@ -91,30 +91,35 @@ async function setup(t, patch = {}) {
 }
 
 test("continuations validate new-clip timing and reject caller-supplied secrets or paths", () => {
-  const valid = { ...base, sourceNonce: randomUUID(), seed: 0, transcript: script, language: "en" };
-  assert.deepEqual(extensionPlan(valid), {
+  const cue = { start: 0, end: 1.5, description: "Branches rustle" };
+  const valid = { ...base, sourceNonce: randomUUID(), seed: 0, sections: [cue], keywords: ["wind"] };
+  const plan = {
     sourceNonce: valid.sourceNonce,
-    caption: { description: base.prompt, language: "en" },
+    caption: { description: base.prompt, keywords: ["wind"] },
     seconds: 2,
+    sections: [cue],
     seed: 0,
-    transcript: script,
-  });
+  };
+  assert.deepEqual(extensionPlan(valid), plan);
+  assert.deepEqual(extensionPlan({ ...valid, stateDir: "/hub/state", account: "primary" }), plan);
   for (const patch of [
     { source_state: "bad" },
     { voice_id: "bad" },
+    { voice: "voice" },
+    { language: "en" },
+    { transcript: script },
     { seconds: 0.01 },
     { sourceNonce: "bad" },
-    { transcript: [{ text: "x" }] },
-  ])
+  ]) {
     assert.throws(() => z.strictObject(extensionSchema).parse({ ...valid, ...patch }));
-  for (const transcript of [[...script, ...script], [{ ...script[0], end: 3 }]])
-    assert.throws(() => extensionPlan({ ...valid, transcript }), /ordered/);
+    assert.throws(() => extensionPlan({ ...valid, ...patch }));
+  }
+  for (const sections of [[cue, cue], [{ ...cue, end: 3 }]])
+    assert.throws(() => extensionPlan({ ...valid, sections }), /ordered/);
 });
 
 test("pinning verifies the source login and counts only the original clip against the 180s budget", async (t) => {
-  const { hub, input, a, io } = await setup(t, { speech: true });
-  assert.throws(() => pinExtension(hub, input, io), /transcript/);
-  input.transcript = script;
+  const { hub, input, a, io } = await setup(t, { transcript: false });
   pinExtension(hub, input, io);
   assert.equal(input.account, a.id);
   assert.throws(() => pinExtension(hub, { ...input, account: "other" }, io), /original/);
@@ -123,6 +128,68 @@ test("pinning verifies the source login and counts only the original clip agains
   io.seconds = 2;
   hub.markLoginChange(a.id);
   assert.throws(() => pinExtension(hub, input, io), /original/);
+});
+
+test("legacy speech and spoken continuations cannot be pinned or reserved", async (t) => {
+  const { hub, input, io, run, proof } = await setup(t);
+  const source = proof(input.sourceNonce);
+  let opens = 0;
+  io.open = () => opens++;
+  for (const patch of [
+    { speech: true },
+    { voice: "private" },
+    { transcript: true },
+    { extensionPlan: { transcript: script } },
+    { extensionPlan: { language: "en" } },
+    { extensionPlan: { caption: { language: "en" } } },
+  ]) {
+    checkpoint(hub, input.sourceNonce, { ...source, ...patch });
+    assert.throws(() => pinExtension(hub, input, io), /Speech/);
+    await assert.rejects(run(), /original recording/);
+    assert.deepEqual(proof(input.sourceNonce), { ...source, ...patch });
+  }
+  assert.equal(opens, 0);
+});
+
+test("legacy speech reservations cannot release native arguments, even with a valid fingerprint", async (t) => {
+  const { hub, input, run, prepare, proof } = await setup(t);
+  const { nonce } = await run();
+  const original = proof(nonce);
+  for (const patch of [
+    { speech: true },
+    { voice: "private" },
+    { transcript: true },
+    { extensionPlan: { transcript: script } },
+    { extensionPlan: { language: "en" } },
+    { extensionPlan: { caption: { description: base.prompt, language: "en" } } },
+  ]) {
+    const plan = { ...original.extensionPlan, ...patch.extensionPlan };
+    const legacy = { ...original, ...patch, extensionPlan: plan };
+    checkpoint(hub, nonce, legacy);
+    hub.db.prepare("UPDATE job SET fingerprint=? WHERE nonce=?").run(fingerprint(plan), nonce);
+    await assert.rejects(prepare(nonce), /Speech/);
+    assert.deepEqual(proof(nonce), legacy);
+  }
+  checkpoint(hub, nonce, { ...original, transcript: false });
+  hub.db
+    .prepare("UPDATE job SET fingerprint=? WHERE nonce=?")
+    .run(fingerprint(original.extensionPlan), nonce);
+  const source = proof(input.sourceNonce);
+  checkpoint(hub, input.sourceNonce, { ...source, speech: true });
+  await assert.rejects(prepare(nonce), /Speech/);
+  checkpoint(hub, input.sourceNonce, source);
+  assert.equal((await prepare(nonce)).sourceTask, sourceId);
+});
+
+test("a previously claimed speech continuation can still recover its receipt without resubmission", async (t) => {
+  const { hub, input, run, prepare, finish, calls, proof } = await setup(t);
+  const { nonce } = await run();
+  await prepare(nonce);
+  checkpoint(hub, input.sourceNonce, { ...proof(input.sourceNonce), speech: true });
+  checkpoint(hub, nonce, { ...proof(nonce), transcript: true });
+  assert.equal((await finish(nonce, raw())).status, "completed");
+  assert.deepEqual(calls, [{ tool: "sound.get_audio_result", args: { task_id: taskId } }]);
+  await assert.rejects(prepare(nonce), /already/);
 });
 
 test("native extension issues exactly one private handoff, then recovers through the original account", async (t) => {
@@ -135,7 +202,11 @@ test("native extension issues exactly one private handoff, then recovers through
   const data = attempts.find((x) => x.status === "fulfilled").value;
   assert.deepEqual(data, {
     sourceTask: sourceId,
-    arguments: { caption: { description: base.prompt }, seconds: 2, source_state: "/private/source.dat" },
+    arguments: {
+      caption: { description: "No speech, singing or intelligible words. " + base.prompt },
+      seconds: 2,
+      source_state: "/private/source.dat",
+    },
   });
   assert.deepEqual(calls, []);
   assert.equal((await run()).status, "unknown");

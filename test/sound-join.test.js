@@ -6,24 +6,18 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { findExecutable } from "../src/process.js";
-import {
-  exportSoundFiles,
-  preflightSoundFiles,
-  resolveSoundSource,
-  saveVoicePreview,
-} from "../src/hub/sound-files.js";
+import { exportSoundFiles, preflightSoundFiles, resolveSoundSource } from "../src/hub/sound-files.js";
 
 // Mono WAV container fixtures. One inaudible sample tag distinguishes
 // each segment so reordering, repetition or a changed join fails the test.
-function fixtureWav(tag = 0, { float = false, rate = 8000 } = {}) {
-  const width = float ? 4 : 2;
+function fixtureWav(tag = 0, { rate = 8000 } = {}) {
+  const width = 2;
   const bytes = Buffer.alloc(44 + (rate * width) / 2);
   Buffer.from(
     "524946460000000057415645666d74201000000001000100401f0000803e0000020010006461746100000000",
     "hex",
   ).copy(bytes);
   bytes.writeUInt32LE(bytes.length - 8, 4);
-  bytes.writeUInt16LE(float ? 3 : 1, 20);
   bytes.writeUInt32LE(rate, 24);
   bytes.writeUInt32LE(rate * width, 28);
   bytes.writeUInt16LE(width, 32);
@@ -164,38 +158,4 @@ test("mismatched labels, identity changes, cycles and incompatible formats canno
   assert.deepEqual(fs.readdirSync(different.output), []);
   hub.db.prepare("UPDATE job SET accountId='other' WHERE nonce=?").run(parent.nonce);
   await assert.rejects(exportSoundFiles(hub, child.nonce, options(parent)), /verified Sound WAV/);
-});
-
-test("public auditions accept one verified VoiceCaster float32 WAV, reject ambiguous or unsafe inputs", async (t) => {
-  const { hub } = fixture(t);
-  const ref = "a".repeat(64);
-  const bytes = fixtureWav(0, { float: true, rate: 48000 });
-  const audio = { type: "audio", mimeType: "audio/wav", data: bytes.toString("base64") };
-  const raw = { content: [{ type: "text", text: "untrusted" }, audio] };
-  const file = await saveVoicePreview(hub, ref, raw);
-  assert.equal(file, path.join(hub.state, "media", "sound-voices", ref + ".wav"));
-  assert.deepEqual(fs.readFileSync(file), bytes);
-  assert.equal(await saveVoicePreview(hub, ref, raw), file);
-  await assert.rejects(saveVoicePreview(hub, "../path", raw));
-  await assert.rejects(saveVoicePreview(hub, ref, raw, { signal: AbortSignal.abort() }));
-  const invalid = Buffer.from(bytes);
-  invalid.writeFloatLE(Infinity, 44);
-  for (const content of [
-    [audio, audio],
-    [{ type: "resource_link" }],
-    [{ ...audio, data: audio.data + "!" }],
-    [{ ...audio, data: invalid.toString("base64") }],
-    [{ ...audio, mimeType: "audio/mpeg" }],
-  ]) {
-    await assert.rejects(saveVoicePreview(hub, "f".repeat(64), { content }), /verified Sound voice preview/);
-  }
-  const copy = path.join(hub.home, "copy.wav");
-  fs.linkSync(file, copy);
-  await assert.rejects(saveVoicePreview(hub, ref, raw), /verified Sound voice preview/);
-  fs.unlinkSync(copy);
-  const dir = path.dirname(file),
-    old = path.join(hub.home, "old");
-  fs.renameSync(dir, old);
-  fs.symlinkSync(old, dir, process.platform === "win32" ? "junction" : "dir");
-  await assert.rejects(saveVoicePreview(hub, ref, raw), /verified Sound voice preview/);
 });

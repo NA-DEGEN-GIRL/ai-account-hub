@@ -113,6 +113,14 @@ test("Sound scope, decimal duration, timed sections, tags and login-only routing
     [{ throughout: true, description: "x" }, sec],
   ])
     assert.throws(() => soundPlan({ ...input, sections }));
+  for (const extra of [
+    { voice: "v" },
+    { voice_id: "v" },
+    { transcript: [] },
+    { text: "line" },
+    { confirmed: true },
+  ])
+    assert.throws(() => soundPlan({ ...input, ...extra }));
   const plan = soundPlan({
     ...input,
     seconds: 3.7,
@@ -215,6 +223,47 @@ test("pending receipt observes delay, serializes recovery and never renders a se
     calls.map((c) => c.tool),
     ["sound.generate_audio", "sound.get_audio_result"],
   );
+});
+
+test("legacy speech is recoverable by lookup without starting a new render", async (t) => {
+  const { run, hub, calls, status } = setup(t, [result("pending"), done]);
+  const { nonce } = await run();
+  hub.db.exec(
+    "UPDATE recovery SET details=json_set(details,'$.speech',1,'$.voice','old-ref','$.nextCheck',0)",
+  );
+  calls.length = 0;
+  const clip = await status();
+  assert.equal(clip.status, "completed");
+  assert.equal(clip.wavPath, "checked.wav");
+  assert.equal((await status()).nonce, nonce);
+  assert.deepEqual(
+    calls.map((c) => c.tool),
+    ["sound.get_audio_result"],
+  );
+  assert.doesNotMatch(JSON.stringify(clip), /old-ref/);
+
+  // Older saved-voice jobs have a result but no audio receipt.
+  hub.db.prepare("DELETE FROM recovery WHERE nonce=?").run(nonce);
+  const saved = JSON.stringify({ voice: "old-ref", name: "Fixture" });
+  hub.db.prepare("UPDATE job SET result=? WHERE nonce=?").run(saved, nonce);
+  assert.equal((await status()).status, "completed");
+  assert.equal(hub.db.prepare("SELECT result FROM job WHERE nonce=?").get(nonce).result, saved);
+  assert.equal(calls.length, 1);
+});
+
+test("an old speech handoff never instructs a client to submit, and its journal stays intact", async (t) => {
+  const { hub, run, status, calls } = setup(t, [done]);
+  const { nonce } = await run();
+  const result = JSON.stringify({ instructions: "Legacy handoff" });
+  hub.db.prepare("UPDATE job SET state='requires_native_sound',result=? WHERE nonce=?").run(result, nonce);
+  hub.db.exec("UPDATE recovery SET details=json_set(details,'$.transcript',1)");
+  for (const job of [await status(), soundReplay(hub, input)]) {
+    assert.equal(job.status, "unavailable");
+    assert.equal(job.ok, false);
+    assert.equal(job.instructions, undefined);
+  }
+  assert.equal(hub.db.prepare("SELECT result FROM job WHERE nonce=?").get(nonce).result, result);
+  assert.equal(calls.length, 1);
 });
 
 test("receipt unavailable, uncertain lookups, and failed tasks stay closed to automatic resubmission", async (t) => {

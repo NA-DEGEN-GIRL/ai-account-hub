@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { runCommand } from "../process.js";
-import { joinWav, measure, verifyPreview } from "./sound-join.js";
+import { joinWav, measure } from "./sound-join.js";
 
 // Mirror Sound's save_track.py validation in-process. Neither the original
 // resource links nor the signed URLs ever leave memory or go to a subprocess.
@@ -182,36 +182,6 @@ function publishOriginal(file, bytes) {
     if (size) check(size === bytes.length && fs.readFileSync(fd).equals(bytes));
     else fs.writeFileSync(fd, bytes);
   });
-}
-
-// VoiceCaster returns one inline WAV. Do not accept a URL, caller-provided
-// filename, path, state or another format as a public voice audition.
-export async function saveVoicePreview(hub, ref, raw, { signal } = {}) {
-  try {
-    signal?.throwIfAborted();
-    check(
-      typeof ref === "string" && /^[a-f0-9]{64}$/.test(ref) && !raw?.isError && Array.isArray(raw?.content),
-    );
-    const clips = raw.content.filter((x) => x?.type === "audio");
-    check(clips.length === 1 && clips[0].mimeType === "audio/wav");
-    const { data } = clips[0];
-    check(
-      typeof data === "string" &&
-        data.length > 0 &&
-        data.length <= Math.ceil(limits.wav / 3) * 4 &&
-        data.length % 4 === 0 &&
-        /^[A-Za-z0-9+/]+={0,2}$/.test(data),
-    );
-    const bytes = Buffer.from(data, "base64");
-    check(bytes.length <= limits.wav && bytes.toString("base64") === data);
-    verifyPreview(bytes);
-    const directory = folder(safeHome(hub), ["state", "media", "sound-voices"]);
-    const wavPath = path.join(directory, ref + ".wav");
-    publishOriginal(wavPath, bytes);
-    return wavPath;
-  } catch {
-    throw Error("Could not save a verified Sound voice preview");
-  }
 }
 
 // Only a trusted receipt identifying the returned WAV as an extension permits

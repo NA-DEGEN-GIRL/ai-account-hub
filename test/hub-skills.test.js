@@ -10,7 +10,6 @@ import { z } from "zod";
 import { createServer } from "../src/server.js";
 import { hubSkills, readSkillFile } from "../src/hub/skills.js";
 import { soundPlan, soundSchema } from "../src/hub/sound.js";
-import { speechPlan, speechSchema } from "../src/hub/sound-voices.js";
 import { extensionPlan, extensionSchema } from "../src/hub/sound-extension.js";
 import { tempDir } from "./helpers.js";
 
@@ -43,10 +42,12 @@ test("only managed MCP exposes the four Hub skills and their Markdown references
     assert.match(readSkillFile(name, "agents/openai.yaml").toString(), new RegExp("\\$" + name));
   }
   assert.throws(() => readSkillFile("hub-imagegen", "../package.json"), /Unknown/);
+  assert.throws(() => readSkillFile("hub-soundgen", "references/voices.md"), /Unknown/);
   for (const http of [false, true]) {
     const client = await clientFor(t, {}, http);
     const { resources } = await client.listResources();
     assert.deepEqual(resources.map((r) => r.uri).sort(), expected.sort());
+    assert.ok(!resources.some((r) => r.uri.endsWith("/references/voices.md")));
     for (const { name, description } of hubSkills) {
       const entry = resources.find((r) => r.uri === base + name + "/SKILL.md");
       assert.equal(entry.description, description);
@@ -57,7 +58,12 @@ test("only managed MCP exposes the four Hub skills and their Markdown references
       const text = await fs.readFile(path.join("skills", uri.slice(base.length)), "utf8");
       assert.deepEqual(contents, [{ uri, mimeType, text }]);
     }
-    for (const rel of ["hub-imagegen/agents/openai.yaml", "../package.json", "hub-videogen/SKILL.md?path=x"])
+    for (const rel of [
+      "hub-imagegen/agents/openai.yaml",
+      "hub-soundgen/references/voices.md",
+      "../package.json",
+      "hub-videogen/SKILL.md?path=x",
+    ])
       await assert.rejects(client.readResource({ uri: base + rel }));
   }
 });
@@ -79,29 +85,18 @@ test("published Sound examples preserve the requested timing in the native plan"
   }
 });
 
-test("speech and continuation examples preserve the chosen source, words and timing", async () => {
-  const voice = "v_" + "a".repeat(64);
+test("continuation examples preserve the chosen source, prompt and timing", async () => {
   const sourceNonce = "00000000-0000-4000-8000-000000000001";
-  for (const [guide, field, value, schema, plan] of [
-    ["voices", "voice", voice, speechSchema, speechPlan],
-    ["continuations", "sourceNonce", sourceNonce, extensionSchema, extensionPlan],
-  ]) {
-    for (const file of [`skills/hub-soundgen/references/${guide}.md`, "docs/media.md"]) {
-      const markdown = await fs.readFile(file, "utf8");
-      const blocks = [...markdown.matchAll(/^```json\r?\n([\s\S]*?)^```/gm)];
-      const block = blocks.find(([, json]) => json.includes(JSON.stringify(field)));
-      assert.ok(block, "Missing " + field + " example in " + file);
-      const example = JSON.parse(block[1]);
-      const input = z.strictObject({ ...schema, account: z.string().optional() }).parse({
-        ...example,
-        [field]: value,
-      });
-      const args = plan(input);
-      assert.equal(args[field], value);
-      assert.equal(args.seconds, input.seconds);
-      assert.equal(args.caption.description, input.prompt);
-      assert.deepEqual(args.transcript, input.transcript);
-    }
+  for (const file of ["skills/hub-soundgen/references/continuations.md", "docs/media.md"]) {
+    const markdown = await fs.readFile(file, "utf8");
+    const blocks = [...markdown.matchAll(/^```json\r?\n([\s\S]*?)^```/gm)];
+    const block = blocks.find(([, json]) => json.includes('"sourceNonce"'));
+    assert.ok(block, "Missing sourceNonce example in " + file);
+    const input = z.strictObject(extensionSchema).parse({ ...JSON.parse(block[1]), sourceNonce });
+    const args = extensionPlan(input);
+    assert.equal(args.sourceNonce, sourceNonce);
+    assert.equal(args.seconds, input.seconds);
+    assert.equal(args.caption.description, input.prompt);
   }
 });
 
@@ -177,7 +172,7 @@ test("upgrading a three-skill client adds Sound without replacing its native plu
   assert.match(install().stdout, /up to date/);
 });
 
-test("v0.11 Sound upgrades add the new guides only to an intact managed skill", async (t) => {
+test("v0.11 Sound upgrades add the continuation guide only to an intact managed skill", async (t) => {
   const { cwd, target, install } = await fixture(t);
   const inventory = path.join(cwd, "src/hub/skills.js");
   const current = await fs.readFile(inventory, "utf8");
@@ -187,7 +182,7 @@ test("v0.11 Sound upgrades add the new guides only to an intact managed skill", 
   );
   const dir = path.join(target, "hub-soundgen");
   const entry = path.join(dir, "SKILL.md");
-  const guide = path.join(dir, "references/voices.md");
+  const guide = path.join(dir, "references/continuations.md");
   assert.equal(install().status, 0);
   await assert.rejects(fs.stat(guide), { code: "ENOENT" });
   await fs.writeFile(inventory, current);
@@ -199,11 +194,41 @@ test("v0.11 Sound upgrades add the new guides only to an intact managed skill", 
   const upgraded = install();
   assert.equal(upgraded.status, 0, upgraded.stderr);
   assert.equal(upgraded.stdout.trim(), "Updated hub-soundgen");
-  assert.equal(await fs.readFile(guide, "utf8"), "hub-soundgen/references/voices.md");
-  assert.equal(
-    await fs.readFile(path.join(dir, "references/continuations.md"), "utf8"),
-    "hub-soundgen/references/continuations.md",
+  assert.equal(await fs.readFile(guide, "utf8"), "hub-soundgen/references/continuations.md");
+  await assert.rejects(fs.stat(path.join(dir, "references/voices.md")), { code: "ENOENT" });
+  assert.match(install().stdout, /up to date/);
+});
+
+test("v0.12 Sound upgrades retire only the unmodified managed voice guide", async (t) => {
+  const { cwd, target, install } = await fixture(t);
+  const inventory = path.join(cwd, "src/hub/skills.js");
+  const current = await fs.readFile(inventory, "utf8");
+  const oldGuide = "hub-soundgen/references/voices.md";
+  await fs.writeFile(path.join(cwd, "skills", oldGuide), "old release");
+  await fs.appendFile(
+    inventory,
+    '\nhubSkills.find(s => s.name === "hub-soundgen").files.push("references/voices.md");\n',
   );
+  assert.equal(install().status, 0);
+  const installed = path.join(target, oldGuide);
+  const receipt = path.join(target, "hub-soundgen/.account-hub.json");
+  const before = await fs.readFile(receipt, "utf8");
+  assert.equal(await fs.readFile(installed, "utf8"), "old release");
+  await fs.writeFile(inventory, current);
+  await fs.writeFile(installed, "my notes");
+  assert.match(install().stderr, /Refusing to replace hub-soundgen/);
+  assert.equal(await fs.readFile(installed, "utf8"), "my notes");
+  assert.equal(await fs.readFile(receipt, "utf8"), before);
+  await fs.writeFile(installed, "old release");
+  const update = install();
+  assert.equal(update.status, 0, update.stderr);
+  assert.equal(update.stdout.trim(), "Updated hub-soundgen");
+  await assert.rejects(fs.stat(installed), { code: "ENOENT" });
+  assert.deepEqual(Object.keys(JSON.parse(await fs.readFile(receipt, "utf8")).files), [
+    "SKILL.md",
+    "agents/openai.yaml",
+    "references/continuations.md",
+  ]);
   assert.match(install().stdout, /up to date/);
 });
 

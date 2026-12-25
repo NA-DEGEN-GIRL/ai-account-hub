@@ -54,9 +54,18 @@ try {
       requestInit: { headers: mcp, redirect: "error" },
     }),
   );
-  const names = (await client.listTools()).tools.map((t) => t.name);
-  assert.equal(names.length, 31);
+  const { tools } = await client.listTools();
+  const names = tools.map((t) => t.name);
+  assert.equal(names.length, 28);
+  assert.deepEqual(names.filter((n) => n.startsWith("sound_")).sort(), [
+    "sound_extend",
+    "sound_generate",
+    "sound_status",
+  ]);
+  const extension = tools.find((t) => t.name === "sound_extend").inputSchema.properties;
+  assert.ok(!("transcript" in extension) && !("language" in extension));
   const { resources } = await client.listResources();
+  assert.ok(!resources.some(({ uri }) => uri.endsWith("/hub-soundgen/references/voices.md")));
   // A process can still advertise the old descriptions after a skill upgrade.
   for (const { name, description, files } of hubSkills) {
     for (const file of files.filter((f) => f.endsWith(".md"))) {
@@ -77,12 +86,6 @@ try {
     "video_generate",
     "video_status",
     "video_understand",
-    "sound_generate",
-    "sound_voices",
-    "sound_voice_create",
-    "sound_speech",
-    "sound_extend",
-    "sound_status",
     "llm_muse_video",
     "image_edit",
     "image_generate",

@@ -1,4 +1,4 @@
 interface:
   display_name: "Hub Soundgen"
-  short_description: "Make voices, dialogue, game effects and music with OpenAI Sound"
-  default_prompt: "Use $hub-soundgen to audition two existing voices for my game narrator."
+  short_description: "Create sound effects, ambience and instrumental game music"
+  default_prompt: "Use $hub-soundgen to create a short metallic gate sound for my game."

@@ -57,7 +57,17 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   assert.deepEqual(sound.inputSchema.required, ["kind", "prompt", "seconds", "idempotencyKey"]);
   assert.match(sound.description, /sent to OpenAI/);
   assert.match(sound.inputSchema.properties.account.description, /Codex login/);
-  assert.ok(tools.find((x) => x.name === "sound_voice_create").inputSchema.required.includes("account"));
+  assert.deepEqual(sound.inputSchema.properties.kind.enum, ["music", "sfx", "ambience"]);
+  const extension = tools.find((x) => x.name === "sound_extend");
+  for (const props of [sound.inputSchema.properties, extension.inputSchema.properties])
+    for (const field of ["language", "transcript", "voice", "voice_id", "text"])
+      assert.equal(props[field], undefined);
+  for (const name of ["sound_voice_create", "sound_voices", "sound_speech"]) {
+    assert.ok(!names.includes(name));
+    const result = await c.callTool({ name, arguments: {} });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /not found|unknown tool/i);
+  }
   assert.equal(tools.find((x) => x.name === "sound_status").inputSchema.properties.account, undefined);
   const generate = tools.find((x) => x.name === "image_generate").inputSchema.properties;
   const edit = tools.find((x) => x.name === "image_edit").inputSchema.properties;
@@ -71,14 +81,15 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   for (const [name, args] of [
     ["sound_generate", { kind: "music", prompt: "fixture", seconds: 1, source_state: "file" }],
     ["sound_status", { task_id: "denied" }],
+    ["sound_generate", { kind: "sfx", prompt: "fixture", seconds: 1, voice_id: "unavailable" }],
+    ["sound_generate", { kind: "sfx", prompt: "fixture", seconds: 1, text: "line" }],
     [
-      "sound_voice_create",
-      { name: "x", description: "x", scriptHint: "x", confirmed: true, voice_id: "private" },
+      "sound_extend",
+      { sourceNonce: "5a91c5c3-8f97-46b7-8a9c-43bb5bebe498", seconds: 5, prompt: "x", transcript: [] },
     ],
-    ["sound_voices", { voice_id: "private" }],
     [
-      "sound_speech",
-      { voice: "v_" + "a".repeat(64), seconds: 5, prompt: "x", text: "hi", source_state: "file" },
+      "sound_extend",
+      { sourceNonce: "5a91c5c3-8f97-46b7-8a9c-43bb5bebe498", seconds: 5, prompt: "x", language: "en" },
     ],
     [
       "sound_extend",
@@ -359,7 +370,7 @@ test("MCP rejects a pinned key even for metadata without resolving credentials o
   assert.equal(h.get("api").status, "unchecked");
 });
 
-test("managed stdio binary exposes all 31 tools and serves account routing in a new process", async (t) => {
+test("managed stdio binary exposes all 28 tools and serves account routing in a new process", async (t) => {
   const h = await setup(t);
   h.add({ id: "local-test", provider: "codex" });
   h.setRoute({ provider: "codex", purpose: "analysis", order: ["local-test"] });
@@ -374,7 +385,7 @@ test("managed stdio binary exposes all 31 tools and serves account routing in a 
   try {
     await client.connect(transport);
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    assert.equal(names.length, 31);
+    assert.equal(names.length, 28);
     for (const name of [
       "video_generate",
       "video_status",
@@ -385,9 +396,6 @@ test("managed stdio binary exposes all 31 tools and serves account routing in a 
       "video_understand",
       "analysis_status",
       "sound_generate",
-      "sound_voices",
-      "sound_voice_create",
-      "sound_speech",
       "sound_extend",
       "sound_status",
     ])
