@@ -689,8 +689,10 @@ export async function imageStatus(hub, query) {
 export async function inlineImage(hub, job) {
   if (!job?.imagePath || job.status !== "completed" || !z.string().uuid().safeParse(job.nonce).success)
     throw Error("No verified image to return");
-  const target = path.join(hub.state, "images", job.nonce, "image." + job.format);
-  if (path.relative(target, job.imagePath) !== "" || path.relative(target, await fs.realpath(target)) !== "")
+  const suffix = path.join("images", job.nonce, "image." + job.format);
+  const target = path.join(hub.state, suffix);
+  const expected = path.join(hub.canonicalHome, "state", suffix);
+  if (path.relative(target, job.imagePath) !== "" || path.relative(expected, await fs.realpath(target)) !== "")
     throw Error("Invalid image location");
   const img = await fileImage(target);
   if (digest(img.data) !== job.sha256) throw Error("Output has changed");

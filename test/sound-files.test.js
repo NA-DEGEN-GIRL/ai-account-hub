@@ -16,7 +16,12 @@ import {
 
 function setup(t) {
   const home = fs.mkdtempSync(path.join(tmpdir(), "hub-sound-"));
-  const hub = { home, state: path.join(home, "state"), exchange: path.join(home, "exchange") };
+  const hub = {
+    home,
+    canonicalHome: fs.realpathSync.native(home),
+    state: path.join(home, "state"),
+    exchange: path.join(home, "exchange"),
+  };
   const nonce = randomUUID();
   const original = path.join(home, ".private", "sound", nonce);
   const output = path.join(hub.state, "media", "sound", nonce);

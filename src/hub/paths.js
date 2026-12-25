@@ -1,6 +1,8 @@
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 
+const canonical = process.platform === "win32" ? realpathSync.native : realpathSync;
+
 function within(root, file) {
   const rel = path.relative(root, file);
   return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
@@ -27,24 +29,27 @@ export function allowedPath(hub, filename, http = false, dir = false) {
   // Resolve trusted roots only, before looking at any caller-supplied path.
   const roots = allowedRoots.flatMap((root) => {
     try {
-      return [realpathSync(root)];
+      return [canonical(root)];
     } catch {
       return [];
     }
   });
-  if (![hub.exchange, ...internal, ...allowedRoots, ...roots].some((root) => within(path.resolve(root), target)))
-    throw denied();
+  const home = hub.canonicalHome ?? hub.home;
+  const stored = [hub.exchange, ...internal];
+  // Derive the trusted subdirectories lexically. Resolving a redirected
+  // output directory as a new trusted root would also admit its destination.
+  const published = stored.map((p) => path.join(home, path.relative(hub.home, p)));
+  const permitted = [...stored, ...published, ...allowedRoots, ...roots];
+  if (!permitted.some((root) => within(path.resolve(root), target))) throw denied();
   try {
     const st = lstatSync(target);
     if (st.isSymbolicLink() || !(dir ? st.isDirectory() : st.isFile()))
       throw Error("Expected regular local " + (dir ? "directory" : "file"));
-    const resolved = realpathSync(target);
-    const exchange = hub.exchange;
-    const statePaths = internal;
-    if (within(exchange, resolved) || statePaths.some((p) => within(p, resolved))) return resolved;
+    const resolved = canonical(target);
+    if (published.some((p) => within(p, resolved))) return path.join(hub.home, path.relative(home, resolved));
     if (
-      within(hub.home, resolved) ||
-      (dir && within(resolved, hub.home)) ||
+      within(home, resolved) ||
+      (dir && within(resolved, home)) ||
       resolved
         .split(path.sep)
         .some((s) =>

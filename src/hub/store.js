@@ -163,6 +163,9 @@ function readAccount({ baseUrl, model, effort, ...row }) {
 export class Hub {
   constructor(home = defaultHome()) {
     this.home = privateDir(ensureHome(home));
+    // Keep the spelling used by existing journals. Native file APIs expand
+    // Windows 8.3 ancestors, so capture the equivalent trusted root once.
+    this.canonicalHome = process.platform === "win32" ? realpathSync.native(this.home) : this.home;
     this.activeRequests = new Set();
     this.draining = false;
     this.stopping = new AbortController();

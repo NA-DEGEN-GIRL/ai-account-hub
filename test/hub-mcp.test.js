@@ -298,10 +298,14 @@ test("workspace policy rejects canonical escapes and access to account state", a
   const input = path.join(exchange, "sample.mp4");
   await fs.writeFile(input, "fixture");
   assert.equal(allowedPath(h, input, true), input);
+  assert.equal(allowedPath(h, await fs.realpath(input), true), input);
   assert.throws(() => allowedPath(h, path.join(h.home, "hub.sqlite"), true));
   const alias = path.join(exchange, "alias");
   await fs.symlink(h.home, alias, process.platform === "win32" ? "junction" : "dir");
   assert.throws(() => allowedPath(h, path.join(alias, "hub.sqlite"), true));
+  const redirected = path.join(h.state, "images");
+  await fs.symlink(h.home, redirected, process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => allowedPath(h, path.join(redirected, "hub.sqlite"), true));
 });
 
 test("workspace aliases accept their real root without admitting redirected or private targets", async (t) => {
