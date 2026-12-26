@@ -1,6 +1,6 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { prepareImage, imageProvider, imageReplay, imageStatus } from "./images.js";
+import { prepareImage, imageProvider, imageReplay, imageStatus, readChatImages } from "./images.js";
 import { pinExtension } from "./sound-extension.js";
 import { soundReplay } from "./sound.js";
 import { analysisReplay } from "./analysis.js";
@@ -204,6 +204,8 @@ async function confirmedGone(args) {
 }
 
 async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
+  if (name === "llm_headless_ask" && input.images !== undefined && input.provider !== "local")
+    throw Error("llm_headless_ask images require provider=local");
   const args = scopedInput(hub, input, http);
   if (args.account) args.account = hub.resolveId(args.account);
   if (
@@ -232,9 +234,10 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   if (provider === "local") {
     if (args.effort !== undefined) args.effort = localEffort.parse(args.effort);
     for (const key of ["cwd", "inputMode"]) {
-      if (args[key] !== undefined) throw Error(key + " is not supported for local text chat");
+      if (args[key] !== undefined) throw Error(key + " is not supported for local chat");
     }
     if (args.model !== undefined) args.model = normalizeLocalModel(args.model);
+    if (args.images) args.images = await readChatImages(args.images, extra.signal);
   } else if (purpose === "sound") {
     const prior = soundReplay(hub, args);
     if (prior) return prior;

@@ -104,6 +104,15 @@ const commonSchema = {
   idempotencyKey: requestKey.describe("Unique key for this intended output. Reuse after interruption."),
   timeoutMs: z.number().int().min(1000).max(3600000).default(900000),
 };
+export const chatImages = z
+  .array(imagePath)
+  .min(1)
+  .max(16)
+  .optional()
+  .describe(
+    "Local vision only (provider=local). Attach 1–16 ordered PNG, JPEG or WebP file paths on the Hub host, 32 MiB total. Use a permitted workspace or the Hub exchange directory. Each call needs its own attachments. No URLs.",
+  );
+
 export const imageSchema = {
   ...commonSchema,
   referenceImages: z
@@ -157,10 +166,11 @@ function inspect(data) {
     throw new MediaError("Invalid or incomplete PNG, JPEG or WebP image");
   return { format, width: info.width, height: info.height };
 }
-async function fileImage(filename) {
+async function fileImage(filename, { remaining = MAX_IMAGE, signal } = {}) {
   const original = await fs.lstat(filename);
   if (!original.isFile() || original.size > MAX_IMAGE || original.size === 0)
     throw Error("Expected a regular image up to 32 MiB");
+  if (original.size > remaining) throw Error("Combined chat images exceed 32 MiB");
   const f = await fs.open(
     filename,
     constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0),
@@ -169,13 +179,32 @@ async function fileImage(filename) {
     const st = await f.stat();
     if (st.ino !== original.ino || st.dev !== original.dev || st.size !== original.size || !st.isFile())
       throw Error("Image changed while opening");
-    const data = await f.readFile();
+    const data = await f.readFile({ signal });
     if (data.length !== st.size) throw Error("Image changed while reading");
     return { data, ...inspect(data) };
   } finally {
     await f.close();
   }
 }
+
+// Load the entire selection before submission so one bad file cannot turn a
+// comparison into a partial or text-only request. Paths were scoped by the Hub.
+export async function readChatImages(paths, signal) {
+  const images = [];
+  let remaining = MAX_IMAGE;
+  for (const filename of paths) {
+    signal?.throwIfAborted();
+    const file = await fileImage(filename, { remaining, signal }).catch((error) => {
+      signal?.throwIfAborted();
+      if (error.code) throw Error("Cannot read local image " + (images.length + 1));
+      throw error;
+    });
+    remaining -= file.data.length;
+    images.push(file);
+  }
+  return images;
+}
+
 export async function prepareImage(input, edit) {
   if (
     edit

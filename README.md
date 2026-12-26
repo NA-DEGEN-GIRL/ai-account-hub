@@ -121,9 +121,17 @@ Each `llm_headless_ask` call starts a fresh conversation. Try these MCP argument
 {"provider":"local","account":"local-01","markdown":"What is 17 plus 26? Reply with just the number."}
 ```
 
+**To ask a local vision model about a screenshot**, attach it in `images` on the same call as `markdown` or `inputPath`. A path in the prompt alone sends only text. For example, to compare two versions of a screen, replace the paths with files in a permitted workspace or Hub’s `exchange` directory.
+
+```json
+{"provider":"local","account":"local-01","markdown":"Which labels overlap in the second screenshot compared with the first?","images":["D:/work/before.png","D:/work/after.png"]}
+```
+
+Hub sends the original files in order to the local Chat Completions server as `image_url` data URLs. Use 1–16 PNG, JPEG or WebP files on the Hub host, up to 32 MiB combined. The server and model must support image input. If any file fails validation or the server rejects the request, Hub stops without retrying as text. The reply and `llm_requests` show `imageCount` (zero for text). This records attachments and cannot confirm how the model interpreted them.
+
 Hub omits `max_tokens` by default. Server and model limits still apply. A response with `finish_reason=length` raises `LOCAL_RESPONSE_TRUNCATED`. Check the error’s `details` or `llm_requests` for `maxTokens` (`null` if omitted), requested effort and any reported effort or token counts. Hub discards the partial response, skips tool execution and does not retry automatically.
 
-This call handles one text request. It cannot run tmux, pass CLI options or execute tools on its own. To use Hub skills with a local model, the client must supply the [skill instructions](docs/skills.md) and handle tool calls. Delegating media work can send files to another service and incur charges.
+This call cannot run tmux, pass CLI options or execute tools on its own. To use Hub skills with a local model, the client must supply the [skill instructions](docs/skills.md) and handle tool calls. Delegating media work can send files to another service and incur charges.
 
 ## Accounts and routing
 
@@ -329,9 +337,17 @@ MCP의 `llm_headless_ask`에 다음 인자를 전달하면 매번 새 대화로 
 {"provider":"local","account":"local-01","markdown":"17과 26의 합을 숫자로만 알려 줘."}
 ```
 
+**로컬 모델에 그림을 보여 주려면** `markdown` 또는 `inputPath`와 함께 `images`에 파일을 넣으세요. 질문에 경로만 적으면 글자만 전달됩니다. 아래 예시는 수정 전후 화면을 비교합니다. 경로는 Hub가 실행 중인 기기의 허용된 작업 폴더나 Hub의 `exchange`에 있는 파일로 바꾸세요.
+
+```json
+{"provider":"local","account":"local-01","markdown":"수정 전과 비교해 두 번째 화면에서 겹치는 글자를 찾아줘.","images":["D:/work/before.png","D:/work/after.png"]}
+```
+
+Hub는 원본 파일을 지정한 순서대로 로컬 Chat Completions 서버에 `image_url` 데이터 URL로 보냅니다. PNG, JPEG, WebP를 한 번에 1~16장, 합계 32 MiB까지 첨부할 수 있습니다. 서버와 모델이 모두 이미지 입력을 지원해야 합니다. 파일 하나라도 검사를 통과하지 못하거나 서버가 요청을 거부하면 글만 다시 보내지 않고 오류를 알립니다. 응답과 `llm_requests`의 `imageCount`는 첨부한 장수입니다. 글만 보내면 0이며, 모델이 이미지를 정확히 이해했는지는 답변으로 확인하세요.
+
 로컬 대화에서 Hub는 기본적으로 `max_tokens`를 보내지 않습니다. 서버와 모델의 한도는 적용됩니다. `finish_reason=length`로 응답이 잘리면 `LOCAL_RESPONSE_TRUNCATED` 오류가 발생합니다. 오류의 `details`와 `llm_requests`에서 지정한 한도(`maxTokens`, 미지정 시 `null`), 요청한 추론 강도와 서버가 보고한 적용 강도 및 토큰 수를 확인할 수 있습니다. 서버가 알려주지 않은 수치는 생략합니다. 잘린 응답을 저장하거나 도구를 실행하거나 자동으로 다시 요청하지 않습니다.
 
-이 호출은 텍스트 한 건을 처리하며 tmux, CLI 옵션, 도구 자동 실행을 지원하지 않습니다. 로컬 모델로 Hub 스킬을 사용하려면 도구 호출을 지원하는 클라이언트가 [스킬 문서와 도구](docs/skills.md)를 연결해야 합니다. Hub로 생성하거나 분석하면 허브에 설정한 별도 서비스로 자료가 전송되고 비용이 발생할 수 있습니다.
+이 호출은 tmux, CLI 옵션, 도구 자동 실행을 지원하지 않습니다. 로컬 모델로 Hub 스킬을 사용하려면 도구 호출을 지원하는 클라이언트가 [스킬 문서와 도구](docs/skills.md)를 연결해야 합니다. Hub로 생성하거나 분석하면 허브에 설정한 별도 서비스로 자료가 전송되고 비용이 발생할 수 있습니다.
 
 ## 계정과 호출 순서
 

@@ -7,10 +7,21 @@ import path from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { PNG } from "pngjs";
 import { headlessAsk, listProviders, listRequests } from "../src/core.js";
 import { dispatch } from "../src/hub/dispatch.js";
 import { Hub } from "../src/hub/store.js";
 import { createServer } from "../src/server.js";
+
+async function writeImage(hub, name, shade = 255) {
+  const filename = path.join(hub.exchange, name);
+  const bytes = PNG.sync.write({ width: 16, height: 16, data: Buffer.alloc(16 * 16 * 4, shade) });
+  await fs.writeFile(filename, bytes);
+  return {
+    filename,
+    part: { type: "image_url", image_url: { url: "data:image/png;base64," + bytes.toString("base64") } },
+  };
+}
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "hub-local-routing-"));
@@ -92,6 +103,12 @@ test("local is a managed, headless-only provider and exposes Model IDs without s
   const active = await add("backend", "model-id");
   hub.setNames("backend", { callId: "daily" });
   const { tools } = await client.listTools();
+  const images = tools.find((x) => x.name === "llm_headless_ask").inputSchema.properties.images;
+  assert.equal(images.type, "array");
+  assert.equal(images.items.type, "string");
+  assert.equal(images.minItems, 1);
+  assert.equal(images.maxItems, 16);
+  assert.match(images.description, /provider=local/);
   const accepting = tools.filter((x) => x.inputSchema.properties.provider?.enum?.includes("local"));
   assert.deepEqual(accepting.map((x) => x.name).sort(), [
     "llm_headless_ask",
@@ -144,6 +161,7 @@ test("local requests are isolated, track history by call ID and preserve Markdow
   const markdown = "안녕하세요!\n\nKeep **all** content, including the trailing newline.\n";
   const reply = await ask({ markdown, account: "daily", nonce: "local-turn-1" });
   assert.equal(reply.answer, "Local answer");
+  assert.equal(reply.imageCount, 0);
   assert.equal(reply.accountId, "daily");
   assert.equal(reply.model, "model-id");
   assert.equal(reply.status, "completed");
@@ -167,9 +185,82 @@ test("local requests are isolated, track history by call ID and preserve Markdow
   for (const filter of [{}, { provider: "local", mode: "headless" }]) {
     const history = await call("llm_requests", filter);
     assert.equal(history.total, 2);
+    assert.ok(history.requests.every((r) => r.imageCount === 0));
     assert.ok(history.requests.every((r) => r.accountId === "renamed" && r.status === "completed"));
     assert.doesNotMatch(JSON.stringify(history), /Local answer|new question|안녕하세요|127\.0\.0\.1/);
   }
+});
+
+test("local vision sends ordered bytes with either prompt source and records only the image count", async (t) => {
+  const { hub, add, ask, call } = await fixture(t);
+  const backend = await add("backend", "model-id");
+  const first = await writeImage(hub, "private-z.jpg", 127); // MIME follows file contents.
+  const second = await writeImage(hub, "private-a.png");
+  const markdown = "Compare the attached pictures.\n";
+  const { inputPath } = await call("llm_write_input", { provider: "local", markdown });
+  for (const [i, source] of [{ markdown }, { inputPath }].entries()) {
+    const nonce = "local-vision-" + i;
+    const reply = await ask({ ...source, images: [first.filename, second.filename], effort: "high", nonce });
+    assert.deepEqual(backend.posts[i], {
+      model: "model-id",
+      messages: [{ role: "user", content: [{ type: "text", text: markdown }, first.part, second.part] }],
+      stream: false,
+      reasoning_effort: "high",
+    });
+    assert.equal(reply.imageCount, 2);
+    const history = await call("llm_requests", { provider: "local", nonce });
+    assert.equal(history.requests[0].imageCount, 2);
+    const meta = await fs.readFile(path.join(hub.state, "requests", "local", nonce + ".meta.json"), "utf8");
+    assert.doesNotMatch(JSON.stringify([reply, history, meta]), /private-z|private-a|data:image|iVBORw0KGgo/);
+    assert.equal(await fs.readFile(reply.inputPath, "utf8"), markdown);
+  }
+});
+
+test("invalid local attachments cannot be dropped, partially sent or forwarded to a CLI", async (t) => {
+  const { hub, add, ask } = await fixture(t);
+  const backend = await add("backend", "model-id");
+  const { filename } = await writeImage(hub, "valid.png");
+  const bad = path.join(hub.exchange, "invalid.png");
+  const blocked = path.join(hub.home, "blocked.png");
+  await fs.writeFile(bad, "not an image");
+  await fs.copyFile(filename, blocked);
+  const markdown = "inspect";
+  for (const images of [
+    [],
+    Array(17).fill(filename),
+    [{ path: filename }],
+    ["https://example.invalid/test.png"],
+    [hub.exchange],
+    [blocked],
+    [filename, bad],
+    [filename, path.join(hub.exchange, "missing.png")],
+  ])
+    await assert.rejects(ask({ markdown, images }));
+  await assert.rejects(ask({ provider: "codex", markdown, images: [filename] }), /local/i);
+  const full = path.join(hub.exchange, "full.png");
+  await fs.writeFile(full, "");
+  await fs.truncate(full, 32 * 1024 * 1024);
+  await assert.rejects(ask({ markdown, images: [filename, full] }), /Combined chat images exceed 32 MiB/);
+  assert.equal(backend.probes(), 0);
+  assert.equal(backend.posts.length, 0);
+});
+
+test("a backend rejecting vision gets one image POST and no text retry or account fallback", async (t) => {
+  const { hub, add, ask, call } = await fixture(t);
+  const first = await add("first", "one", { status: 400, response: { error: "private rejection" } });
+  const second = await add("second", "two");
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["first", "second"] });
+  const { filename, part } = await writeImage(hub, "private-vision.png");
+  const nonce = "local-rejected";
+  await assert.rejects(ask({ markdown: "inspect", images: [filename], nonce }), /HTTP 400/);
+  assert.equal(first.posts.length, 1);
+  assert.deepEqual(first.posts[0].messages[0].content[1], part);
+  assert.equal(second.probes(), 0);
+  assert.equal(second.posts.length, 0);
+  const history = await call("llm_requests", { provider: "local", nonce });
+  assert.equal(history.requests[0].status, "failed");
+  assert.equal(history.requests[0].imageCount, 1);
+  assert.doesNotMatch(JSON.stringify(history), /private-vision|private rejection|data:image|iVBORw0KGgo/);
 });
 
 test("local effort follows the selected account, a one-off override and reset to server default", async (t) => {

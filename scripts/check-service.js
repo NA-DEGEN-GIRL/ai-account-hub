@@ -64,6 +64,8 @@ try {
     "sound_generate",
     "sound_status",
   ]);
+  const chat = tools.find((t) => t.name === "llm_headless_ask").inputSchema.properties;
+  assert.equal(chat.images?.type, "array", "Restart the service to enable local image input");
   const extension = tools.find((t) => t.name === "sound_extend").inputSchema.properties;
   assert.ok(!("transcript" in extension) && !("language" in extension));
   const { resources } = await client.listResources();

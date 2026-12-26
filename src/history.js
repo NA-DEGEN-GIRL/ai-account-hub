@@ -22,6 +22,7 @@ const fields = [
 export function summary(value) {
   const record = Object.fromEntries(fields.filter((key) => value[key] !== undefined).map((key) => [key, value[key]]));
   if (value.provider === "local") {
+    if (Number.isSafeInteger(value.imageCount) && value.imageCount >= 0) record.imageCount = value.imageCount;
     if (value.usage) record.usage = localTokenUsage(value.usage);
     if (["length", "stop", "tool_calls"].includes(value.finishReason))
       record.finishReason = value.finishReason;

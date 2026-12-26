@@ -1139,8 +1139,7 @@ export async function tmuxAsk(options = {}) {
   }
 }
 
-// HTTP chat takes the user text directly. CLI prompts contain filesystem
-// paths and completion markers which a text-only endpoint does not need.
+// Send the original prompt and prepared attachments without CLI markers or file paths.
 async function localHeadlessAsk(options) {
   const { account, hub } = current();
   if (account?.provider !== "local" || account.mode !== "local")
@@ -1152,7 +1151,7 @@ async function localHeadlessAsk(options) {
   const timeoutMs = normalizeTimeout(options.timeoutMs, DEFAULT_HEADLESS_TIMEOUT_MS);
   const { inputPath, markdown } = await readInput(options, provider, hub.state);
   const metadata = {
-    provider, nonce, mode: "headless", inputPath, inputMode: "http",
+    provider, nonce, mode: "headless", inputPath, inputMode: "http", imageCount: options.images?.length ?? 0,
     promptBytes: Buffer.byteLength(markdown), model: account.model, requestedModel: options.model ?? null,
     requestedEffort: options.effort ?? account.effort ?? undefined
   };
@@ -1164,7 +1163,9 @@ async function localHeadlessAsk(options) {
         // Check the selected endpoint again immediately before the POST.
         const live = currentLocalAccount(hub, account);
         if (!live.enabled) throw new LlmRouterError("Local account was disabled before submission");
-        return askLocal(live, { prompt: markdown, model: options.model, effort: options.effort, timeoutMs }, options.signal);
+        return askLocal(live, {
+          prompt: markdown, images: options.images, model: options.model, effort: options.effort, timeoutMs
+        }, options.signal);
       });
       const response = await writeResponseFile({ provider, stateDir: hub.state, nonce, answer: result.answer });
       return publicResult({

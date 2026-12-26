@@ -1,4 +1,4 @@
-import { imageSchema, editSchema, generateImage, imageStatus, inlineImage } from "./hub/images.js";
+import { imageSchema, editSchema, chatImages, generateImage, imageStatus, inlineImage } from "./hub/images.js";
 import { extendSound, extensionSchema } from "./hub/sound-extension.js";
 import { soundSchema, generateSound, soundStatus, soundReply } from "./hub/sound.js";
 import { analysisSchema, analyze } from "./hub/analysis.js";
@@ -420,11 +420,12 @@ export function createServer(hub, { http = false, waitForSound = false } = {}) {
       description:
         "Run a one-shot provider call for questions that do not need persistent context. Choose markdown or inputPath. For large agy requests, check status, inputMode and inputEndConfirmed." +
         (hub
-          ? " For local text chat use provider=local and optionally pin an account from hub_accounts. An explicit Model ID must match exactly. Omit effort for the selected account's default, then the server default. No CLI, tools, cwd, inputMode or cloud fallback."
+          ? " For local chat use provider=local and optionally pin an account from hub_accounts. For visual tasks attach files in images, even when mentioned in the prompt. The local server and model must support vision. Check imageCount in the result. An explicit Model ID must match exactly. Omit effort for the selected account's default, then the server default. No CLI, tools, cwd, inputMode or cloud fallback."
           : ""),
       inputSchema: {
         provider: headlessProvider,
         ...promptInput,
+        ...(hub ? { images: chatImages } : {}),
         effort: hub
           ? effort.describe(
               "Optional reasoning effort. For local models, overrides the account via reasoning_effort. Available levels depend on the model server.",

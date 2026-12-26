@@ -55,7 +55,18 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
     throw Error("Local model server unavailable. Check the Base URL and the running server.");
   });
   try {
-    if (res.statusCode !== 200) throw Error("Local model server HTTP " + res.statusCode);
+    if (res.statusCode !== 200) {
+      const status = "Local model server HTTP " + res.statusCode;
+      if (
+        [400, 413, 415, 422].includes(res.statusCode) &&
+        data?.messages?.some((m) => Array.isArray(m.content) && m.content.some((p) => p?.type === "image_url"))
+      )
+        throw new LlmRouterError(status + ". Check vision support and image limits. No text-only retry.", {
+          code: "LOCAL_IMAGE_REQUEST_REJECTED",
+          retryable: false,
+        });
+      throw Error(status);
+    }
     const chunks = [];
     let size = 0;
     for await (const chunk of res) {
@@ -198,10 +209,19 @@ export async function askLocal(account, input, signal) {
   if (input.model !== undefined && input.model !== account.model)
     throw Error("The requested model does not match this local account");
   if (typeof input.prompt !== "string" || !input.prompt.trim()) throw Error("Empty local prompt");
+  const content = input.images?.length
+    ? [
+        { type: "text", text: input.prompt },
+        ...input.images.map(({ data, format }) => ({
+          type: "image_url",
+          image_url: { url: "data:image/" + format + ";base64," + data.toString("base64") },
+        })),
+      ]
+    : input.prompt;
   const { message, ...info } = await completeLocal(
     account,
     {
-      messages: [{ role: "user", content: input.prompt }],
+      messages: [{ role: "user", content }],
       effort: input.effort,
       timeoutMs: input.timeoutMs,
     },
