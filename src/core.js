@@ -72,7 +72,7 @@ const STARTUP_DIALOGS = [
   { kind: "update", test: /Update available[\s\S]*\bSkip\b/i, keys: ["Escape"] },
   // Shown the first time Claude Code runs with --dangerously-skip-permissions,
   // which the router passes on purpose.
-  { kind: "notice", test: /Bypass Permissions mode/i, choose: /Yes, I accept/i },
+  { kind: "bypass", test: /Bypass Permissions mode/i, choose: /Yes, I accept/i },
   // The fullscreen renderer would leave no scrollback to read answers from.
   { kind: "notice", test: /Try the new fullscreen renderer\?/i, choose: /Not now/i },
   { kind: "onboarding", test: /Choose the text style that looks best/i },
@@ -153,8 +153,23 @@ export function normalizeDimension(value, fallback) {
 }
 
 export async function runTmux(args, options = {}) {
-  const tmuxArgs = [...tmuxGlobalArgs(), ...args];
   const account = current()?.account;
+  // tmux-windows creates a local socket under TEMP. A nested profile can
+  // exceed its socket path limit. Shorten only the tmux runtime directory,
+  // retaining the account's original temp directories inside the pane.
+  const profile = current()?.env;
+  if (IS_WINDOWS && account && process.env.LOCALAPPDATA && Buffer.byteLength(profile.TEMP || "") > 84) {
+    const short = path.join(process.env.LOCALAPPDATA, "Temp");
+    if (short.length < profile.TEMP.length && await pathExists(short)) {
+      const keys = ["TEMP", "TMP", "TMPDIR"];
+      if (args[0] === "new-session") {
+        const overrides = keys.flatMap((key) => ["-e", key + "=" + profile[key]]);
+        args = [args[0], ...overrides, ...args.slice(1)];
+      }
+      options = { ...options, env: { ...options.env, TEMP: short, TMP: short, TMPDIR: short } };
+    }
+  }
+  const tmuxArgs = [...tmuxGlobalArgs(), ...args];
   if (args[0] === "new-session" && account && process.platform === "linux" && process.env.AI_HUB_SYSTEMD_SCOPE === "1") {
     // A long-lived tmux server must not belong to the HTTP service's cgroup.
     // The scope launcher needs the user bus, isolated CLI profiles do not.
@@ -224,13 +239,14 @@ async function closeSession(sessionName, info) {
   });
   if (result.code === 0 && info?.active && info.requestDir) {
     const record = await sessionRequest(info.requestDir, info.active.nonce, info.active.provider, sessionName).catch(() => null);
-    if (record?.mode === "tmux" && record.sessionName === sessionName && record.status === "running") {
+    if (record?.mode === "tmux" && record.sessionName === sessionName && isOpenTurn(record)) {
       const fallbackPath = await writeFallbackFile({
         provider: record.provider, nonce: record.nonce, stateDir: path.resolve(info.requestDir, "../.."),
         title: "Session ended before a response was collected", paneTail: pane
       }).catch(() => null);
       await finishRequest(info.requestDir, record, {
-        sessionEnded: true, fallbackPath, exitStatus: info.deadStatus
+        sessionEnded: true, fallbackPath, exitStatus: info.deadStatus,
+        ...(hasPendingPrompt(pane) ? { lastBlocker: "awaiting_approval" } : {})
       }).catch(() => {});
     }
   }
@@ -252,7 +268,7 @@ export async function releaseSessionTurn(options = {}) {
   await releaseTurn(runTmux, sessionName, info.active);
   const requestDir = info.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir());
   const record = await sessionRequest(requestDir, nonce, provider, sessionName).catch(() => null);
-  if (record?.status === "running") {
+  if (isOpenTurn(record)) {
     await finishRequest(requestDir, record, { status: "released" });
   }
   return { provider, sessionName, nonce, released: true };
@@ -428,7 +444,10 @@ async function openSession(options) {
 
   // The trust answer is decided by how the session was started; a call can
   // only widen it by asking explicitly.
-  const trustCwd = options.trustCwd === true || info.trust === "1";
+  if (options.trustCwd === true && options.cwd && info.cwd &&
+      path.relative(path.resolve(options.cwd), path.resolve(info.cwd)) !== "")
+    throw new LlmRouterError("Cannot approve a different folder on a reused session.", { code: "TRUST_PATH_MISMATCH" });
+  const trustCwd = options.trustCwd ?? (info.trust === "1");
   // Sessions started with a custom command have no known input prompt. One
   // without a record (an older router version, or started by hand) is taken
   // to run the built-in CLI unless this call names a command.
@@ -446,6 +465,7 @@ async function openSession(options) {
           timeoutMs: created || info.custom ? timeoutMs : Math.min(timeoutMs, REATTACH_TIMEOUT_MS),
           readyPattern: readyPatternFor(config, custom),
           trustCwd,
+          allowBypass: !current()?.hub && !custom && info.permissions === "full",
           signal: options.signal
         });
 
@@ -457,6 +477,11 @@ async function openSession(options) {
   }
 
   const paneText = readiness.paneText || (await safeCapture(sessionName, 80));
+  // Ready is a startup milestone, not permission to type over a later menu.
+  if (readiness.ready && hasPendingPrompt(paneText, readyPatternFor(config, custom))) {
+    readiness.ready = false;
+    readiness.blocker = "dialog";
+  }
   return {
     provider,
     sessionName,
@@ -470,6 +495,7 @@ async function openSession(options) {
     ...(readiness.ended || readiness.dead ? { error: "CLI exited during session startup" } : {}),
     ready: readiness.ready,
     blocker: readiness.blocker || null,
+    ...startupBlock(readiness.blocker, info.active?.nonce),
     exitStatus: readiness.exitStatus ?? null,
     timedOut: Boolean(readiness.timedOut),
     cancelled: Boolean(readiness.cancelled),
@@ -607,7 +633,7 @@ export async function sendInput(options = {}) {
     if (hasPendingPrompt(screen, readyPatternFor(config, session.custom))) {
       throw new LlmRouterError(
         `${config.displayName} is waiting for an answer on its screen; attach with "${session.attachCommand}" and answer it, then retry.`,
-        { ...session, blocker: "prompt", paneTail: tailLines(screen, 40) }
+        { ...session, ...startupBlock("dialog"), blocker: "prompt", paneTail: tailLines(screen, 40) }
       );
     }
     if ((await safeCapture(sessionName, DEFAULT_CAPTURE_LINES)).includes(startMarker)) {
@@ -663,6 +689,7 @@ export async function sendInput(options = {}) {
 
       const submitted = await submitToTmux({
         sessionName,
+        readyPattern: readyPatternFor(config, session.custom),
         pastePath,
         onPaste: () => { pasting = true; },
         nonce,
@@ -671,6 +698,10 @@ export async function sendInput(options = {}) {
         signal: options.signal
       });
 
+      if (submitted.inputDirty) {
+        throw new LlmRouterError("Enter withheld after paste. Inspect the input and clear any pending draft before releasing this turn. " + resumeWait,
+          { code: "INPUT_UNCONFIRMED", inputDirty: true, submitAttempts: 0, attachCommand: session.attachCommand });
+      }
       return {
         ...metadata,
         replacedDeadSession: session.replacedDeadSession,
@@ -796,7 +827,8 @@ export async function waitForResponse(options = {}) {
       effort: record?.effort ?? sessionInfo?.effort ?? null, permissions: record?.permissions ?? sessionInfo?.permissions ?? null,
       ...result
     });
-    if (record && (value.completed || value.sessionEnded)) await finishRequest(requestDir, record, value);
+    if (record && (value.completed || value.sessionEnded || value.status === "awaiting_approval"))
+      await finishRequest(requestDir, record, value);
     if (value.completed && active?.nonce === nonce && active.provider === provider) {
       await releaseTurn(runTmux, sessionName, active).catch(() => {});
     }
@@ -808,7 +840,7 @@ export async function waitForResponse(options = {}) {
   const saved = async (snapshot) => {
     if (!record) return null;
     const latest = snapshot ?? await sessionRequest(requestDir, nonce, provider, sessionName);
-    if (!latest || latest.status === "running") return null;
+    if (!latest || isOpenTurn(latest)) return null;
     const base = {
       ...summary(latest), provider, sessionName, nonce, startMarker, doneMarker,
       started: latest.started ?? latest.status === "completed", timedOut: false, cancelled: false, recovered: true
@@ -991,7 +1023,7 @@ export async function waitForResponse(options = {}) {
     // waits.
     if (promptIsStable(pane, quietMs)) {
       return await incomplete(
-        { blocked: "prompt", attachCommand: attachCommand(sessionName) },
+        pendingTurn(sessionName),
         "is waiting for an answer on its screen before done marker"
       );
     }
@@ -1061,8 +1093,8 @@ export async function waitForStart(options = {}) {
   const config = providerConfig(provider);
   const observe = waitObserver(provider, sessionName, deadline, pollMs, options.signal);
   const info = await initialWaitPane(sessionName);
-  if (current()?.account)
-    await sessionRequest(info?.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir()), nonce, provider, sessionName);
+  const dir = info?.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir());
+  const record = current()?.account && await sessionRequest(dir, nonce, provider, sessionName);
   const readyPattern = readyPatternFor(config, isCustomSession(info, config));
 
   const result = (state) => ({
@@ -1105,8 +1137,10 @@ export async function waitForStart(options = {}) {
       changedAt = Date.now();
     }
     // A question before the start marker would hold the wait until the timeout.
-    if (Date.now() - changedAt >= 3000 && hasPendingPrompt(lastPane, readyPattern)) {
-      return result({ blocked: "prompt", attachCommand: attachCommand(sessionName) });
+    if ((Date.now() - changedAt >= 3000 || permissionMenu(lastPane)) && hasPendingPrompt(lastPane, readyPattern)) {
+      const pending = result(pendingTurn(sessionName));
+      if (record && isOpenTurn(record)) await finishRequest(dir, record, pending);
+      return pending;
     }
 
     if (Date.now() >= nextPaneCheckAt) {
@@ -1337,6 +1371,11 @@ export async function status(options = {}) {
     exists: Boolean(info),
     exitStatus: info?.dead ? info.deadStatus : null,
     currentCommand: info?.currentCommand || null,
+    ...(info && !info.dead ? startupBlock(
+      (info.ready !== "1" && detectStartupDialog(pane)?.kind) ||
+        (hasPendingPrompt(pane, readyPatternFor(providerConfig(provider), isCustomSession(info, providerConfig(provider)))) && "dialog"),
+      info.active?.nonce
+    ) : {}),
     activeNonce: info?.active?.nonce || null,
     runningModel: info?.model || null,
     effort: info?.effort || null,
@@ -1350,7 +1389,7 @@ export async function status(options = {}) {
 export function createPromptDetector(readyPattern) {
   let since = null;
   return (pane, quietMs, now = Date.now()) => {
-    if (quietMs < 2000 || !hasPendingPrompt(pane, readyPattern)) {
+    if ((quietMs < 2000 && !permissionMenu(pane)) || !hasPendingPrompt(pane, readyPattern)) {
       since = null;
       return false;
     }
@@ -1359,7 +1398,37 @@ export function createPromptDetector(readyPattern) {
   };
 }
 
+function isOpenTurn(record) {
+  return record?.status === "running" || record?.status === "awaiting_approval";
+}
+
+function startupBlock(kind, nonce) {
+  if (kind === "trust") return { status: "trust_required", lastBlocker: "trust_required", sent: false };
+  if (kind !== "dialog" && kind !== "bypass") return {};
+  return { status: "awaiting_approval", lastBlocker: "awaiting_approval",
+    nextAction: nonce ? resumeWait : "Inspect the menu with the attach command. Do not send a prompt into it." };
+}
+
+function pendingTurn(sessionName) {
+  return { blocked: "prompt", attachCommand: attachCommand(sessionName),
+    ...(current()?.hub ? startupBlock("dialog", true) : {}) };
+}
+
+// agy may keep an idle shortcut footer or animated text under its menu.
+// Match the permission caption and choices together, never ordinary prose.
+function permissionMenu(text) {
+  const lines = bottomLines(text, 200).split("\n").map((line) => line.trim()).filter(Boolean);
+  const start = lines.findLastIndex((line) => /^(?:│\s*)?Requesting permission for:/i.test(line));
+  // A long command can push the heading outside the visible terminal.
+  if (start < 0 && !lines.some((line) => /^(?:│\s*)?[❯›>▸●]?\s*1\.\s+Yes, run command\b/i.test(line))) return false;
+  const menu = lines.slice(start + 1);
+  const end = menu.findLastIndex((line) => /^(?:│\s*)?[❯›>▸●]?\s*\d+\.\s+No, cancel\b/i.test(line));
+  return end > 0 && menu.slice(0, end + 1).some((line) => MENU_SELECTED.test(line)) &&
+    menu.slice(end + 1).every((line) => /^(?:[↑↓─└╰│]|tab\b|esc\b|enter\b|ctrl\+|\? for shortcuts)/i.test(line));
+}
+
 function hasPendingPrompt(text, readyPattern) {
+  if (permissionMenu(text)) return true;
   // An idle input prompt at the bottom means nothing is waiting.
   if (readyPattern && readyPattern.test(bottomLines(text, READY_LINES))) {
     return false;
@@ -1398,12 +1467,12 @@ function readyPatternFor(config, custom = false) {
   }
 }
 
-async function waitUntilReady({ sessionName, timeoutMs, readyPattern, trustCwd, signal }) {
+async function waitUntilReady({ sessionName, timeoutMs, readyPattern, trustCwd, allowBypass, signal }) {
   const deadline = Date.now() + timeoutMs;
   const actions = [];
   let last = null;
   let changedAt = Date.now();
-  let dialogTries = 0;
+  const answered = new Set();
 
   while (Date.now() <= deadline) {
     if (signal?.aborted) {
@@ -1439,8 +1508,8 @@ async function waitUntilReady({ sessionName, timeoutMs, readyPattern, trustCwd, 
         await sleep(150);
         continue;
       }
-      const allowed = dialog.kind !== "trust" || trustCwd;
-      if (allowed && (dialog.choose || dialog.keys) && dialogTries < 4) {
+      const allowed = (dialog.kind !== "trust" || trustCwd) && (dialog.kind !== "bypass" || allowBypass);
+      if (allowed && (dialog.choose || dialog.keys) && !answered.has(dialog) && answered.size < 4) {
         const release = await claimDialog(runTmux, sessionName);
         if (!release) {
           await sleep(200);
@@ -1450,7 +1519,7 @@ async function waitUntilReady({ sessionName, timeoutMs, readyPattern, trustCwd, 
           // Another process may already have dismissed this prompt.
           if (await capturePaneText(sessionName, null) !== text) continue;
           throwIfAborted(signal);
-          dialogTries += 1;
+          answered.add(dialog);
           if (await answerDialog(sessionName, dialog)) {
             actions.push(dialog.kind);
             last = null;
@@ -1486,9 +1555,9 @@ function sessionNotReadyError(config, session) {
   if (session.cancelled) {
     message = "request was cancelled";
   } else if (session.blocker === "trust") {
-    message = `${config.displayName} is asking whether to trust ${session.cwd || "its folder"}. Attach with "${session.attachCommand}" and answer it, or pass trustCwd: true.`;
-  } else if (session.blocker === "dialog") {
-    message = `${config.displayName} is showing a question the router does not know how to answer. Attach with "${session.attachCommand}", answer it, and retry.`;
+    message = `${config.displayName} is asking whether to trust ${session.cwd || "its folder"}. No request sent. Attach with "${session.attachCommand}" to check the path. For a new Claude or agy review use llm_chat without cwd.`;
+  } else if (session.blocker === "dialog" || session.blocker === "bypass") {
+    message = `${config.displayName} is waiting for a decision. Inspect with "${session.attachCommand}". ${session.activeNonce ? resumeWait : "No new request was sent."}`;
   } else if (session.blocker === "login" || session.blocker === "onboarding") {
     message = session.created
       ? `${config.displayName} needs first-run setup or login. Run "${config.executable}" once in a terminal and finish it, then retry (the ${where} was closed).`
@@ -1682,11 +1751,14 @@ async function readHeadlessOutput(run) {
 }
 
 
-async function submitToTmux({ sessionName, pastePath, onPaste, startMarker, doneMarker, signal }) {
+async function submitToTmux({ sessionName, readyPattern, pastePath, onPaste, startMarker, doneMarker, signal }) {
   const target = paneTarget(sessionName);
   const bufferName = `llm-router-${makeNonce()}`;
   const hasMarker = (text) => text.includes(startMarker) || text.includes(doneMarker);
-  const beforePaste = await safeCapture(sessionName, null);
+  const beforePaste = await capturePaneText(sessionName, null);
+  if (unsafeSubmitScreen(beforePaste, readyPattern)) throw new LlmRouterError("CLI is waiting for a decision. Nothing sent.", {
+    ...startupBlock("dialog"), sessionName, sent: false, attachCommand: attachCommand(sessionName)
+  });
 
   // After this point a cancel is ignored: half a submit would leave the
   // request in the input box, to be sent along with the next one.
@@ -1710,7 +1782,10 @@ async function submitToTmux({ sessionName, pastePath, onPaste, startMarker, done
   // that has just started may take seconds to show the paste at all.
   const shown = await waitForPaneChange(sessionName, beforePaste, 10000);
   await waitForPaneQuiet(sessionName, { quietMs: 500, maxMs: 5000 });
-  const beforeEnter = await safeCapture(sessionName, null);
+  const beforeEnter = await capturePaneText(sessionName, null);
+  if (hasMarker(beforeEnter)) return { attempts: 0 };
+  if (!beforeEnter.trim() || unsafeSubmitScreen(beforeEnter, readyPattern))
+    return { attempts: 0, inputDirty: true };
   await runTmux(["send-keys", "-t", target, "Enter"], { timeoutMs: TMUX_TIMEOUT_MS });
 
   let attempts = 1;
@@ -1723,13 +1798,10 @@ async function submitToTmux({ sessionName, pastePath, onPaste, startMarker, done
     }
     await sleep(2000);
     const second = await safeCapture(sessionName, null);
-    // A working TUI animates a spinner or timer; a screen that has not moved
-    // since just after Enter still holds the unsent input.
+    // Stability alone is insufficient. A new menu can be perfectly still.
     if (
       hasMarker(second) ||
-      second !== first ||
-      second === "" ||
-      beforeEnter === ""
+      !retryEnter(beforeEnter, first, second, readyPattern)
     ) {
       break;
     }
@@ -1737,6 +1809,18 @@ async function submitToTmux({ sessionName, pastePath, onPaste, startMarker, done
     attempts += 1;
   }
   return { attempts };
+}
+
+function unsafeSubmitScreen(text, readyPattern) {
+  if (hasPendingPrompt(text, readyPattern)) return true;
+  if (readyPattern?.test(bottomLines(text, READY_LINES))) return false;
+  const tail = bottomLines(text, 14);
+  return /^(?:Trust this folder\?|Bypass Permissions mode)$/im.test(tail) ||
+    /(?:^|\n)\s*[❯›>▸⟩]\s*(?:Yes, |No, )/i.test(tail);
+}
+
+export function retryEnter(before, first, second, readyPattern) {
+  return Boolean(before.trim()) && before.trimEnd() === first.trimEnd() && first === second && !unsafeSubmitScreen(second, readyPattern);
 }
 
 async function waitForPaneChange(sessionName, previous, maxMs) {
@@ -1759,16 +1843,21 @@ async function answerDialog(sessionName, dialog) {
   const target = paneTarget(sessionName);
   if (dialog.keys) {
     for (const key of dialog.keys) {
+      const screen = await safeCapture(sessionName, null);
+      if (detectStartupDialog(screen) !== dialog || permissionMenu(screen)) return false;
       await runTmux(["send-keys", "-t", target, key], { timeoutMs: TMUX_TIMEOUT_MS });
     }
     return true;
   }
   for (let moves = 0; moves < 8; moves += 1) {
-    const selected = selectedOption(await safeCapture(sessionName, null));
+    const screen = await safeCapture(sessionName, null);
+    if (detectStartupDialog(screen) !== dialog || permissionMenu(screen)) return false;
+    const selected = selectedOption(screen);
     if (selected === null) {
       return false;
     }
     if (dialog.choose.test(selected)) {
+      if (await safeCapture(sessionName, null) !== screen) return false;
       await runTmux(["send-keys", "-t", target, "Enter"], { timeoutMs: TMUX_TIMEOUT_MS });
       return true;
     }
@@ -2055,7 +2144,7 @@ async function writeIfChanged(filePath, content) {
   await writePrivateFile(filePath, content);
 }
 
-async function writeResponseFile({ provider, stateDir, nonce, answer }) {
+export async function writeResponseFile({ provider, stateDir, nonce, answer }) {
   const responseDir = path.join(stateDir, "responses", normalizeHeadlessProvider(provider));
   await ensurePrivateDir(responseDir);
   const responsePath = path.join(responseDir, `${safeFilePart(nonce)}.response.md`);

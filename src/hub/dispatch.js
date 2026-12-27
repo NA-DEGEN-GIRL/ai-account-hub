@@ -17,6 +17,7 @@ import { NotSubmitted, route } from "./accounts.js";
 import { routeVideo } from "./videos.js";
 import { LlmRouterError, normalizeTimeout, throwIfAborted } from "../runtime.js";
 import { acquire, pin, pinned, serialized, unpin, withCliUse } from "./locks.js";
+import { bindChat } from "./chat.js";
 import { scopedInput } from "./paths.js";
 import { localEffort, normalizeLocalModel } from "./local-config.js";
 
@@ -181,7 +182,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result,
   );
   // Let cancelled analysis jobs and local requests finish recording status before closing SQLite.
-  if (!http && !paid && name !== "video_understand" && !purposeSound(name) && !localChat) return request;
+  if (!http && !paid && name !== "video_understand" && !purposeSound(name) && !localChat && name !== "llm_chat") return request;
   hub.activeRequests.add(request);
   try {
     return await request;
@@ -208,6 +209,10 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     throw Error("llm_headless_ask images require provider=local");
   const args = scopedInput(hub, input, http);
   if (args.account) args.account = hub.resolveId(args.account);
+  if (name === "llm_chat") {
+    const closed = bindChat(hub, args);
+    if (closed) return closed;
+  }
   if (
     name === "video_understand" &&
     [input.videoPath, input.comparePath].some((file) => file && !path.isAbsolute(file))
@@ -242,7 +247,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     const prior = soundReplay(hub, args);
     if (prior) return prior;
     if (name === "sound_extend") pinExtension(hub, args);
-  } else applyDefaults(hub, name, provider, purpose, args);
+  } else if (name !== "llm_chat" || !args.sessionId) applyDefaults(hub, name, provider, purpose, args);
   if (purpose === "image") {
     const prior = imageReplay(hub, await prepareImage(args, name === "image_edit"), args);
     if (prior)

@@ -1,5 +1,11 @@
 # AI Account Hub 검증 기록
 
+## 0.16.0 셸을 제한한 대화와 검토
+
+- Windows와 Ubuntu Server의 실제 Claude Code 2.1.358, Antigravity CLI 1.6.4에서 Opus 5.6 high와 Neon high를 확인했습니다. `llm_chat`으로 임시 파일의 난수를 읽고, 같은 세션의 다음 턴에서 다시 답하도록 했습니다. 대화를 닫은 뒤 예전 ID로는 새 대화가 시작되지 않았습니다. 두 모델 모두 편집용 파일의 지정 단어만 바꿨습니다.
+- 별도 CLI 권한 검사에서 Windows의 `Get-ChildItem -Force`와 Ubuntu의 `ls -a`를 요청했습니다. Claude의 도구 목록은 비어 있었고 Antigravity는 권한 거부 이벤트를 반환했습니다. 거부 뒤에도 같은 프로세스에서 다음 질문에 답했습니다.
+- `test/chat.test.js`와 `test/chat-tmux.test.js`는 모의 CLI와 실제 tmux를 사용합니다. 세션 고정, 권한 변경 거부, 대화 핸들 비공개, 종료와 취소, 파일 충돌, 첫 응답 전 승인 메뉴에서 Enter 재전송 방지와 같은 요청 재개를 검사합니다. 실제 공급자 호출은 일반 테스트에 포함하지 않습니다.
+
 ## 0.15.0 로컬 모델의 이미지 입력
 
 - Windows에서 실행한 Hub의 stdio MCP를 통해 로컬 DeepSeek에 서로 다른 6자리 난수와 색이 있는 그림 두 장을 보냈습니다. 질문과 파일명에는 정답을 넣지 않았습니다. 모델은 첨부 순서대로 두 숫자와 도형의 색, 모양을 모두 맞혔고 응답과 `llm_requests`에 `imageCount`가 2로 기록됐습니다.

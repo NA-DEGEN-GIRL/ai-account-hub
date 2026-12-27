@@ -58,7 +58,8 @@ try {
   assert.equal(client.getServerVersion()?.version, version, "Restart the service to load this release");
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
-  assert.equal(names.length, 28);
+  assert.equal(names.length, 29);
+  assert.ok(names.includes("llm_chat"));
   assert.deepEqual(names.filter((n) => n.startsWith("sound_")).sort(), [
     "sound_extend",
     "sound_generate",

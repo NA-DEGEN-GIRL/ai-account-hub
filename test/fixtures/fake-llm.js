@@ -128,6 +128,11 @@ function interactive() {
     return;
   }
 
+  if (args.includes("--fake-bypass")) {
+    process.stdout.write("Bypass Permissions mode\n> Yes, I accept\n  No, exit\n");
+    process.stdin.resume();
+    return;
+  }
   if (args.includes("--fake-menu")) {
     // A question that never goes away.
     process.stdout.write("Pick one\n> 1. Allow\n  2. Deny\n");
@@ -141,6 +146,7 @@ function interactive() {
   let buffer = "";
   let partial = "";
   let requestCount = 0;
+  let permissionMarkers;
   let waitingForEnter = null;
   let enterToSkip = 0;
 
@@ -167,6 +173,13 @@ function interactive() {
   });
 
   function onLine(line) {
+    if (permissionMarkers) {
+      const { startPrefix, donePrefix, nonce } = permissionMarkers;
+      const result = line.trim() === "n" ? "Declined safely" : "ACCIDENTALLY_APPROVED";
+      process.stdout.write("\x1b[2J\x1b[H" + startPrefix + nonce + "\n\n" + result + "\n\n" + donePrefix + nonce + "\n> ");
+      permissionMarkers = null;
+      return;
+    }
     if (trustPending) {
       trustPending = false;
       process.stdout.write("\x1b[2J\x1b[Htrusted\nfake LLM ready\n> ");
@@ -215,6 +228,11 @@ function interactive() {
 
   function respond(request) {
     requestCount += 1;
+    if (request.includes("EARLY_APPROVAL")) {
+      permissionMarkers = findMarkers(request);
+      process.stdout.write("\x1b[2J\x1b[HRequesting permission for:\n  Get-ChildItem -Force\n\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend\nesc to cancel\n");
+      return;
+    }
     if (request.includes("GATE_COMPLETION") || request.includes("CRASH_DURING_TURN")) {
       const { startPrefix, donePrefix, nonce } = findMarkers(request);
       process.stdout.write(startPrefix + nonce + "\n\n");

@@ -7,7 +7,7 @@ export async function invoke(hub, name, args) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   // A one-shot process cannot keep a render alive after returning "running".
   // Wait for its receipt here. Long-lived MCP servers can still reply early.
-  const server = createServer(hub, { waitForSound: true });
+  const server = createServer(hub, { waitForSound: true, oneShot: true });
   const client = new Client({ name: "account-hub-cli", version: "1" });
   await server.connect(serverSide);
   try {

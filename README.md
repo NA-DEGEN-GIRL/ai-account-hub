@@ -98,6 +98,21 @@ For example, in Antigravity with Gemini, `$hub-imagegen` prefers the built-in Na
 
 Asking for “both Muse and Grok” or “one image each from GPT and Nano Banana” creates two independent jobs. Each may incur a charge. If one fails, the other result is still available.
 
+## Ask Claude or Gemini to review your work
+
+Ask your assistant to **review a change with Claude and Gemini, then ask each about its findings without running shell commands**. Hub keeps each conversation separate. You can follow up on a finding without copying the whole discussion back into a new prompt.
+
+On Windows and Ubuntu, `llm_chat` uses the provider CLI directly. No tmux or project trust prompt is needed. The caller chooses which local files to share. The model receives their contents, so choose files you can send to that provider.
+
+| Task | What the assistant passes to `llm_chat` |
+| --- | --- |
+| Discuss a design | `markdown` and a provider such as `claude` or `agy` |
+| Review code | `files` with the paths of the text files to read |
+| Edit one file | `editPath` with an existing file, plus optional read-only `files` |
+| Follow up | The same provider and the returned `sessionId` |
+
+The first turn fixes the account, model, reasoning effort and mode. The session ends after 15 idle minutes, on cancellation or when the Hub process exits. [See examples, limits and recovery steps](docs/chat.md). Use `llm_tmux_ask` for interactive work that needs a terminal.
+
 ## Local models
 
 Start an OpenAI-compatible model server on the machine running Hub. In **모델 · CLI → 로컬 모델**, add or edit a model. Enter a base URL such as `http://localhost:8000/v1`, fetch the list and select a model ID. Adjust the port and ID for your server. You can also enter the ID manually while the server is offline.
@@ -313,6 +328,21 @@ node bin/ai-account-hub.js serve
 `--adopt`는 현재 OS 사용자의 표준 CLI 로그인 경로를 공급자당 하나씩 등록합니다. API 키 계정은 별도 등록합니다. 별도 프로필에서 실행 중인 셸의 `CODEX_HOME` 등은 상속하지 않습니다. 각 CLI가 자체 인증 파일을 관리합니다. 로그인 문제가 생기면 해당 ID로 로그인한 뒤 다시 검사합니다.
 
 기본 저장소는 `~/.local/state/ai-account-hub`입니다. `AI_HUB_HOME` 또는 `--home`으로 전용 디렉터리를 정할 수 있습니다. 기존 문서 폴더나 저장소 루트를 지정하지 마세요. Windows는 전용 로컬 NTFS 폴더의 ACL을 제한하고 Ubuntu는 소유자 전용 디렉터리를 사용합니다. CLI와 서버는 같은 사용자, 같은 설정 경로에서 실행합니다.
+
+## Claude와 Gemini에게 검토 맡기기
+
+**“이 변경을 Claude와 Gemini에게 각각 검토받고, 셸 명령 없이 각자 지적한 부분을 한 번 더 물어봐 줘.”** 이렇게 요청하면 두 모델은 각자의 대화에서 검토를 이어갈 수 있습니다. 처음부터 다시 설명할 필요가 없습니다.
+
+Windows와 Ubuntu 모두 `llm_chat`으로 공급자 CLI에 직접 연결합니다. tmux를 시작하거나 프로젝트 폴더를 신뢰할 필요가 없습니다. 호출할 때 지정한 파일 내용은 선택한 서비스로 전송됩니다.
+
+| 요청 | AI가 `llm_chat`에 전달하는 정보 |
+| --- | --- |
+| 설계 자문 | 질문과 공급자 이름(`claude`, `agy` 등) |
+| 코드 검토 | 읽을 텍스트 파일 목록인 `files` |
+| 파일 한 개 수정 | 기존 파일을 지정하는 `editPath`와 필요한 경우 읽기 전용 참고 파일 |
+| 후속 질문 | 같은 공급자 이름과 앞서 받은 `sessionId` |
+
+처음 선택한 계정, 모델, 추론 강도, 작업 모드는 대화가 끝날 때까지 유지됩니다. 15분 동안 사용하지 않거나, 요청을 취소하거나, Hub 프로세스가 종료되면 대화가 끝납니다. 셸이 필요한 개발 작업에는 기존 `llm_tmux_ask`를 사용합니다. [사용 예시와 복구 방법](docs/chat.md)을 참고하세요.
 
 ## 로컬 모델
 

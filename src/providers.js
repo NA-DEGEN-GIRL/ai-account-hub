@@ -319,6 +319,9 @@ function describeProvider(provider, defaults) {
     effortLevels: EFFORT_LEVELS[provider.id],
     defaultEffort: resolveEffort(provider.id, effort, model),
     ...(defaults ? { purposeDefaults: defaults } : {}),
+    ...(current()?.hub && ["claude", "antigravity"].includes(provider.id)
+      ? { restrictedChat: { tool: "llm_chat", modes: ["chat", "review", "edit"], shell: "denied" } }
+      : {}),
     ...(provider.id === "antigravity" ? { headlessInputModes: AGY_INPUT_MODES, inlineLimitBytes: AGY_INLINE_LIMIT } : {}),
     permissions: resolvePermissions(provider.id),
     defaultInputMode: resolveInputMode(provider.id),

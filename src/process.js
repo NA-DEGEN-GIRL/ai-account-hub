@@ -30,6 +30,11 @@ const executableCache = new Map();
 // Headless CLIs still running, so a shutting-down server can end them.
 const liveChildren = new Map();
 
+export function trackChild(child, groupKill) {
+  liveChildren.set(child, groupKill);
+  child.once("close", () => liveChildren.delete(child));
+}
+
 export async function runCommand(command, args = [], options = {}) {
   const timeoutMs = normalizeTimeout(options.timeoutMs, 15000);
   const env = childEnv(options.env);
@@ -77,8 +82,7 @@ export async function runCommand(command, args = [], options = {}) {
     if (options.killTree) {
       // Until it exits, not until we stop waiting: a killed process group may
       // ignore SIGTERM, and a shutdown must still find it.
-      liveChildren.set(child, groupKill);
-      child.on("close", () => liveChildren.delete(child));
+      trackChild(child, groupKill);
     }
 
     const finish = (callback) => {

@@ -422,7 +422,7 @@ test("MCP rejects a pinned key even for metadata without resolving credentials o
   assert.equal(h.get("api").status, "unchecked");
 });
 
-test("managed stdio binary exposes all 28 tools and serves account routing in a new process", async (t) => {
+test("managed stdio binary exposes all 29 tools and serves account routing in a new process", async (t) => {
   const h = await setup(t);
   h.add({ id: "local-test", provider: "codex" });
   h.setRoute({ provider: "codex", purpose: "analysis", order: ["local-test"] });
@@ -437,7 +437,8 @@ test("managed stdio binary exposes all 28 tools and serves account routing in a 
   try {
     await client.connect(transport);
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    assert.equal(names.length, 28);
+    assert.equal(names.length, 29);
+    assert.ok(names.includes("llm_chat"));
     for (const name of [
       "video_generate",
       "video_status",

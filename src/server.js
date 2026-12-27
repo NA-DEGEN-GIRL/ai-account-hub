@@ -3,6 +3,7 @@ import { extendSound, extensionSchema } from "./hub/sound-extension.js";
 import { soundSchema, generateSound, soundStatus, soundReply } from "./hub/sound.js";
 import { analysisSchema, analyze } from "./hub/analysis.js";
 import { jobQuery, lookupJob } from "./hub/jobs.js";
+import { chat, chatFields } from "./hub/chat.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
 import { registerHubSkills } from "./hub/skills.js";
 import { videoSchema } from "./hub/videos.js";
@@ -166,7 +167,7 @@ const outputModeSchema = z
     "Read the answer from a Markdown file (default) or the tmux pane between the markers. Scoped Muse Code defaults to pane because its file writes are workspace-limited.",
   );
 
-export function createServer(hub, { http = false, waitForSound = false } = {}) {
+export function createServer(hub, { http = false, waitForSound = false, oneShot = false } = {}) {
   const server = new McpServer({
     name: hub ? "ai-account-hub" : "llm-router-mcp",
     version,
@@ -193,16 +194,24 @@ export function createServer(hub, { http = false, waitForSound = false } = {}) {
       managed.description +=
         " Proceed with requested outputs on configured routes without asking again solely for cost or quota. Respect explicit limits. Check uncertain jobs without resubmitting.";
     // A silently stripped mask, reference or interval could change a paid request.
-    if (hub && (mediaRequest || name === "video_status" || name === "sound_status"))
+    if (hub && ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask", "llm_headless_ask"].includes(name)) {
+      managed.description = "For Claude or Gemini conversation, review or no-shell edits prefer llm_chat. This tool does not enforce a prompt's shell ban. " + managed.description;
+    }
+    if (hub && (mediaRequest || name === "video_status" || name === "sound_status" || name === "llm_chat"))
       managed.inputSchema = z.strictObject(managed.inputSchema);
-    if (hub && name === "llm_headless_ask") {
+    if (hub && ["llm_headless_ask", "llm_tmux_start", "llm_tmux_ask", "llm_tmux_send"].includes(name)) {
       // Preserve the CLI's unknown-key stripping. Reject unexpected local
       // options explicitly, especially attempts to supply a different URL.
       const shape = managed.inputSchema;
       managed.inputSchema = z
         .looseObject(shape)
         .superRefine((args, ctx) => {
-          if (args.provider !== "local") return;
+          if (args.provider !== "local") {
+            // These options must never disappear into the legacy extra-key filter.
+            if (["mode", "shell", "permissions", "editPath", "files", "sessionId"].some((key) => args[key] !== undefined))
+              ctx.addIssue({ code: "custom", message: "Use llm_chat for restricted chat, review or edits. This tool cannot enforce those options." });
+            return;
+          }
           const keys = Object.keys(args).filter((key) => !Object.hasOwn(shape, key));
           if (keys.length) ctx.addIssue({ code: "unrecognized_keys", keys });
         })
@@ -271,7 +280,7 @@ export function createServer(hub, { http = false, waitForSound = false } = {}) {
         provider: headlessProvider.optional(),
         sessionName: optionalCommon.sessionName,
         nonce: nonceSchema,
-        mode: z.enum(["headless", "tmux", "video", "x-search"]).optional(),
+        mode: z.enum(hub ? ["headless", "tmux", "chat", "video", "x-search"] : ["headless", "tmux", "video", "x-search"]).optional(),
         status: z
           .string()
           .optional()
@@ -297,6 +306,23 @@ export function createServer(hub, { http = false, waitForSound = false } = {}) {
       },
     },
     async (args) => await writeInputFile(args),
+  );
+
+  if (hub) register(
+    "llm_chat",
+    {
+      title: "Converse, review or edit without shell commands",
+      description:
+        "Preferred Claude and Gemini (agy) tool for questions, code reviews, no-shell edits and follow-ups. Uses a restricted CLI stream without tmux, workspace trust or command approval dialogs. " +
+        "Pass markdown or inputPath. Supply files for review or editPath for one authorized edit. Reuse sessionId with the same provider to continue. " +
+        "Never retry via a more permissive agent when shell use is forbidden. For interactive agent work use llm_tmux_ask.",
+      inputSchema: {
+        ...chatFields,
+        markdown: promptInput.markdown, inputPath: promptInput.inputPath,
+        model: optionalCommon.model, effort, nonce: nonceSchema, timeoutMs: optionalCommon.timeoutMs,
+      },
+    },
+    (args, extra) => chat(hub, args, extra, http, oneShot),
   );
 
   register(
@@ -805,6 +831,7 @@ function tool(handler, hub, name, waitForSound) {
     const report =
       hub &&
       [
+        "llm_chat",
         "llm_tmux_start",
         "llm_tmux_send",
         "llm_tmux_ask",
@@ -836,6 +863,7 @@ function tool(handler, hub, name, waitForSound) {
       );
       // A wait can stop while the underlying tmux turn is still running.
       const recoverableWait =
+        (name.startsWith("llm_tmux_") && ["trust_required", "awaiting_approval"].includes(body.status)) ||
         (body.completed === false && !body.sessionEnded) || (body.ready === false && body.running !== false);
       const response = jsonContent(body);
       if (hub && name.startsWith("image_") && args.includeImage && body.ok && body.imagePath) {
@@ -866,7 +894,8 @@ function tool(handler, hub, name, waitForSound) {
           details?.status ?? (details?.cancelled ? "cancelled" : details?.timedOut ? "timed_out" : "failed"),
         retryable: Boolean(details?.retryable),
       });
-      return { isError: true, ...jsonContent(body) };
+      const waiting = name.startsWith("llm_tmux_") && ["trust_required", "awaiting_approval"].includes(body.status);
+      return { ...(!waiting ? { isError: true } : {}), ...jsonContent(body) };
     } finally {
       clearInterval(heartbeat);
     }

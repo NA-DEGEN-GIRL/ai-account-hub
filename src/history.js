@@ -14,13 +14,15 @@ import { PROVIDERS, normalizeHeadlessProvider, requestDirFor } from "./providers
 const fields = [
   "accountId",
   "nonce", "mode", "provider", "sessionName", "sessionId", "startedAt", "finishedAt", "status",
-  "model", "requestedModel", "runningModel", "confirmedModel", "effort", "requestedEffort", "appliedEffort", "permissions", "inputMode", "outputMode",
+  "lastBlocker", "model", "requestedModel", "runningModel", "confirmedModel", "effort", "requestedEffort", "appliedEffort", "permissions", "inputMode", "outputMode",
   "promptBytes", "inputEndConfirmed", "inputPath", "promptPath", "cwd", "answerPath", "responsePath",
   "rawResponsePath", "fallbackPath", "videoPath", "elapsedMs", "exitCode", "exitStatus", "started", "timedOut", "cancelled", "recovered"
 ];
 
 export function summary(value) {
   const record = Object.fromEntries(fields.filter((key) => value[key] !== undefined).map((key) => [key, value[key]]));
+  // llm_chat handles authorize continuation. Never expose them through history.
+  if (value.mode === "chat") delete record.sessionId;
   if (value.provider === "local") {
     if (Number.isSafeInteger(value.imageCount) && value.imageCount >= 0) record.imageCount = value.imageCount;
     if (value.usage) record.usage = localTokenUsage(value.usage);
@@ -111,12 +113,14 @@ export async function finishRequest(dir, record, result) {
   const status = outcome(result);
   if (record.mode === "tmux" && status !== "completed") {
     const current = await getRequest(dir, record.nonce);
-    if (current?.status === "completed") return;
+    if (current?.status === "completed" ||
+        (status === "awaiting_approval" && !["running", "awaiting_approval"].includes(current?.status))) return;
   }
   const value = {
     ...summary(record), ...summary(result), accountId: record.accountId, accountRegistration: record.accountRegistration,
-    mode: record.mode, status, finishedAt: new Date().toISOString()
+    mode: record.mode, status, ...(status === "awaiting_approval" ? {} : { finishedAt: new Date().toISOString() })
   };
+  if (record.mode === "chat") delete value.sessionId;
   await writeJson(recordPath(dir, record.nonce), value);
 }
 

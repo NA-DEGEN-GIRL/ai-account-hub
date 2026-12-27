@@ -167,8 +167,10 @@ export class Hub {
     // Windows 8.3 ancestors, so capture the equivalent trusted root once.
     this.canonicalHome = process.platform === "win32" ? realpathSync.native(this.home) : this.home;
     this.activeRequests = new Set();
-    this.draining = false;
+    this.chats = new Map();
     this.stopping = new AbortController();
+    this.stopping.signal.addEventListener("abort", () => this.closeChats(), { once: true });
+    this.draining = false;
     this.state = privateDir(path.join(this.home, "state"));
     this.profiles = privateDir(path.join(this.home, "profiles"));
     this.exchange = privateDir(path.join(this.home, "exchange"));
@@ -179,7 +181,11 @@ export class Hub {
     this.db.exec(ddl);
     createJournal(this.db);
   }
+  closeChats() {
+    for (const session of this.chats.values()) session.stream.close();
+  }
   close() {
+    this.closeChats();
     this.db.close();
   }
   #writing = false;

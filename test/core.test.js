@@ -690,22 +690,27 @@ tmuxTest("tmux wait returns timeout state and Markdown fallback when done marker
 tmuxTest("a wait goes on while the CLI keeps working", async (t) => {
   const sessionName = uniqueName("extend");
   cleanupSession(t, "codex", sessionName);
-  // About 12 s of output that keeps the screen moving, against 2 s windows.
-  const { stateDir, inputPath } = await input(t, "codex", "TICKS: 60");
+  // A fixed-duration animation may finish before the first pane capture on
+  // a busy Windows host. Release the fake only after observing an extension.
+  const { stateDir, inputPath } = await input(t, "codex", "GATE_COMPLETION");
   const result = await tmuxAsk({
     provider: "codex",
     inputPath,
     sessionName,
+    outputMode: "pane",
     command: fakeCommand(),
-    cwd: process.cwd(),
+    cwd: stateDir,
     stateDir,
     timeoutMs: 2000,
     maxWaitMs: 60000,
+    onProgress: async ({ message }) => {
+      if (message.includes("waiting longer")) await fs.writeFile(path.join(stateDir, "release-turn"), "");
+    },
     pollMs: 50
   });
   assert.equal(result.completed, true);
   assert.ok(result.extensions >= 1, `extensions: ${result.extensions}`);
-  assert.match(result.answer, /fake tmux 1 answer/);
+  assert.equal(result.answer, "verified answer");
 });
 
 test("headless ask uses one-shot CLI calls and writes Markdown outputs", async (t) => {
