@@ -7,6 +7,7 @@ import { writeResponseFile } from "../core.js";
 import { current } from "./context.js";
 import { prepareChatInput } from "./chat-files.js";
 import { openChatStream } from "./chat-stream.js";
+import { openLocalChat } from "./chat-local.js";
 
 const IDLE = 15 * 60 * 1000;
 const keyOf = (id) => createHash("sha256").update(id).digest("hex");
@@ -17,7 +18,6 @@ const unavailable = () =>
   );
 
 export const chatFields = {
-  provider: z.enum(["claude", "antigravity", "gemini", "agy", "google"]),
   sessionId: z
     .string()
     .regex(/^[0-9a-f]{48}$/)
@@ -29,7 +29,7 @@ export const chatFields = {
     .enum(["chat", "review", "edit"])
     .optional()
     .describe(
-      "chat uses only the prompt. review reads supplied text files. edit applies exact replacements to editPath only. Fixed per conversation.",
+      "chat uses the prompt and optional local images. review reads supplied text files. edit applies exact replacements to editPath only. Fixed per conversation.",
     ),
   files: z
     .array(z.string().min(1))
@@ -60,7 +60,7 @@ function revision(hub, id) {
   return hub.db.prepare("SELECT revision FROM login_revision WHERE accountId=?").get(id)?.revision ?? 0;
 }
 
-function verify(hub, session) {
+function verify(hub, session, submitted = false) {
   const { id, registration, login } = session;
   if (
     session.closed ||
@@ -69,6 +69,11 @@ function verify(hub, session) {
     !hub.get(id).enabled
   ) {
     session.stream.close();
+    if (submitted)
+      throw new LlmRouterError(
+        "The turn was submitted, but the session or account changed. Answer withheld. Do not resend automatically.",
+        { code: "CHAT_RESULT_WITHHELD", submitted: true, retryable: false, applied: false },
+      );
     throw unavailable();
   }
 }
@@ -76,7 +81,16 @@ function verify(hub, session) {
 // Resolve the opaque handle before account selection. Later turns use the
 // pinned route and start options even if the user changed their defaults.
 export function bindChat(hub, args) {
-  args.provider = normalizeProvider(args.provider);
+  if (args.provider !== "local") args.provider = normalizeProvider(args.provider);
+  if (["muse", "grok"].includes(args.provider))
+    throw new LlmRouterError(
+      "This CLI cannot guarantee a tool-free chat. No prompt sent. Do not switch to an agent when tools are forbidden.",
+      {
+        code: "RESTRICTED_CHAT_UNSUPPORTED",
+        notSubmitted: true,
+        retryable: false,
+      },
+    );
   if (!args.sessionId) {
     if (args.action === "close") throw Error("Closing a chat requires sessionId");
     args.mode ??= args.editPath ? "edit" : args.files ? "review" : "chat";
@@ -98,7 +112,9 @@ export function bindChat(hub, args) {
   if (session.busy)
     throw new LlmRouterError("The previous turn is still active. Do not resend.", { code: "CHAT_BUSY" });
   if (args.action === "close") {
-    if (["files", "markdown", "inputPath", "editPath", "nonce"].some((key) => args[key] !== undefined))
+    if (
+      ["files", "images", "markdown", "inputPath", "editPath", "nonce"].some((key) => args[key] !== undefined)
+    )
       throw Error("Close does not accept a message or files");
     session.stream.close();
     return { closed: true, provider: args.provider };
@@ -112,7 +128,9 @@ function start(hub, id, policy, token) {
   if (hub.chats.size >= 16 || [...hub.chats.values()].filter((item) => item.id === id).length >= 6)
     throw new LlmRouterError("Close an idle chat before starting another.", { code: "CHAT_CAPACITY" });
   const session = { id, registration: hub.registration(id), login: revision(hub, id), policy, busy: true };
-  session.stream = openChatStream(hub, policy, () => {
+  const isLocal = policy.provider === "local";
+  const open = isLocal ? openLocalChat : openChatStream;
+  session.stream = open(hub, policy, () => {
     session.closed = true;
     clearTimeout(session.timer);
     hub.chats.delete(key);
@@ -124,17 +142,29 @@ function start(hub, id, policy, token) {
 export async function chat(hub, args, { signal }, http, oneShot) {
   const { account } = current();
   const { provider, mode, sessionId, nonce = makeNonce() } = args;
-  const model = resolveModel(provider, args.model);
-  const effort = resolveEffort(provider, args.effort, model);
-  const timeout = AbortSignal.timeout(normalizeTimeout(args.timeoutMs, 1500000));
+  const local = provider === "local";
+  const model = local ? account.model : resolveModel(provider, args.model);
+  const effort = local
+    ? (args.effort ?? account.effort ?? null)
+    : resolveEffort(provider, args.effort, model);
+  const timeoutMs = normalizeTimeout(args.timeoutMs, 1500000);
+  const timeout = AbortSignal.timeout(timeoutMs);
   const active = AbortSignal.any([signal, timeout]);
+  const interrupted = () =>
+    active.aborted
+      ? {
+          timedOut: active.reason?.name === "TimeoutError",
+          cancelled: active.reason?.name !== "TimeoutError",
+        }
+      : {};
   const input = await prepareChatInput(hub, args, http, active);
   const keep = !oneShot && args.keepAlive !== false;
   const token = sessionId ?? randomBytes(24).toString("hex");
   const metadata = {
     mode: "chat",
     permissions: mode,
-    inputMode: "stream-json",
+    inputMode: local ? "http" : provider === "codex" ? "app-server" : "stream-json",
+    ...(local ? { imageCount: args.images?.length ?? 0 } : {}),
     provider,
     model,
     effort,
@@ -162,15 +192,16 @@ export async function chat(hub, args, { signal }, http, oneShot) {
     }
     let result, saved;
     try {
-      result = await session.stream.ask(input.prompt, active);
+      result = await session.stream.ask(input.prompt, active, { images: args.images, timeoutMs });
       throwIfAborted(active);
-      verify(hub, session);
+      verify(hub, session, true);
       // Do not mutate a working file until the raw response is recoverable.
       saved = await writeResponseFile({ provider, stateDir: hub.state, nonce, answer: result.answer });
     } catch (error) {
       session.stream.close();
       throw new LlmRouterError(error.message, {
         ...error.details,
+        ...interrupted(),
         sessionClosed: true,
         nonce,
         retryable: false,
@@ -179,16 +210,19 @@ export async function chat(hub, args, { signal }, http, oneShot) {
     let reply;
     try {
       throwIfAborted(active);
-      reply = await input.finish(result.answer);
+      const verifySubmitted = () => verify(hub, session, true);
+      verifySubmitted();
+      reply = await input.finish(result.answer, verifySubmitted);
     } catch (error) {
       const state = settle();
       throw new LlmRouterError(error.message, {
         ...error.details,
+        ...interrupted(),
         ...state,
         sessionClosed: !!state.closed,
         nonce,
         applied: false,
-        responsePath: saved.responsePath,
+        ...(error.details?.code === "CHAT_RESULT_WITHHELD" ? {} : { responsePath: saved.responsePath }),
         retryable: false,
       });
     }
@@ -199,7 +233,6 @@ export async function chat(hub, args, { signal }, http, oneShot) {
       ...reply,
       responsePath: saved.responsePath,
       shell: "denied",
-      policy: provider === "claude" ? "tools_disabled" : "permission_deny",
       ...settle(),
     };
   });

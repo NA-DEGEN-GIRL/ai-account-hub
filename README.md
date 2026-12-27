@@ -98,11 +98,13 @@ For example, in Antigravity with Gemini, `$hub-imagegen` prefers the built-in Na
 
 Asking for “both Muse and Grok” or “one image each from GPT and Nano Banana” creates two independent jobs. Each may incur a charge. If one fails, the other result is still available.
 
-## Ask Claude or Gemini to review your work
+## Get a second opinion from Codex, Claude, Gemini or a local model
 
 Ask your assistant to **review a change with Claude and Gemini, then ask each about its findings without running shell commands**. Hub keeps each conversation separate. You can follow up on a finding without copying the whole discussion back into a new prompt.
 
-On Windows and Ubuntu, `llm_chat` uses the provider CLI directly. No tmux or project trust prompt is needed. The caller chooses which local files to share. The model receives their contents, so choose files you can send to that provider.
+On Windows and Ubuntu, `llm_chat` supports **Codex, Claude, Gemini and local models**. It needs no terminal or project trust prompt. Hub sends the selected files to the chosen provider. A local vision model can also inspect images attached to that turn.
+
+Grok and Muse Code still offer tools outside Hub’s control. You can use them for ordinary agent work. If you require a review without shell access, Hub declines before sending them any content.
 
 | Task | What the assistant passes to `llm_chat` |
 | --- | --- |
@@ -129,6 +131,8 @@ To register a local model from the terminal, replace the URL and model ID below.
 node bin/ai-account-hub.js add local local-01 --base-url http://localhost:8000/v1 --model example-model
 node bin/ai-account-hub.js probe local-01
 ```
+
+Use `llm_chat` with `"provider": "local"` to continue a conversation by `sessionId`. Hub retains text in memory and sends images only on the turn that attaches them. Attach an image again to ask the model to inspect it again.
 
 Each `llm_headless_ask` call starts a fresh conversation. Try these MCP arguments.
 
@@ -329,11 +333,13 @@ node bin/ai-account-hub.js serve
 
 기본 저장소는 `~/.local/state/ai-account-hub`입니다. `AI_HUB_HOME` 또는 `--home`으로 전용 디렉터리를 정할 수 있습니다. 기존 문서 폴더나 저장소 루트를 지정하지 마세요. Windows는 전용 로컬 NTFS 폴더의 ACL을 제한하고 Ubuntu는 소유자 전용 디렉터리를 사용합니다. CLI와 서버는 같은 사용자, 같은 설정 경로에서 실행합니다.
 
-## Claude와 Gemini에게 검토 맡기기
+## Codex, Claude, Gemini, 로컬 모델에 검토 맡기기
 
 **“이 변경을 Claude와 Gemini에게 각각 검토받고, 셸 명령 없이 각자 지적한 부분을 한 번 더 물어봐 줘.”** 이렇게 요청하면 두 모델은 각자의 대화에서 검토를 이어갈 수 있습니다. 처음부터 다시 설명할 필요가 없습니다.
 
-Windows와 Ubuntu 모두 `llm_chat`으로 공급자 CLI에 직접 연결합니다. tmux를 시작하거나 프로젝트 폴더를 신뢰할 필요가 없습니다. 호출할 때 지정한 파일 내용은 선택한 서비스로 전송됩니다.
+Windows와 Ubuntu에서 `llm_chat`으로 **Codex, Claude, Gemini, 로컬 모델**에 검토를 맡길 수 있습니다. 터미널을 열거나 프로젝트 폴더를 신뢰할 필요가 없습니다. 선택한 서비스에 지정한 파일 내용이 전달됩니다. 이미지를 볼 수 있는 로컬 모델에는 해당 질문에 그림도 첨부할 수 있습니다.
+
+Grok과 Muse Code에는 Hub가 통제할 수 없는 도구가 남아 있어 일반 에이전트 작업에만 사용합니다. 셸을 금지한 검토 요청이 이 두 모델에 들어오면 내용을 보내기 전에 중단합니다.
 
 | 요청 | AI가 `llm_chat`에 전달하는 정보 |
 | --- | --- |
@@ -360,6 +366,8 @@ Hub가 실행 중인 기기에서 OpenAI 호환 모델 서버를 시작하세요
 node bin/ai-account-hub.js add local local-01 --base-url http://localhost:8000/v1 --model example-model
 node bin/ai-account-hub.js probe local-01
 ```
+
+대화를 이어가려면 `llm_chat`에 `"provider": "local"`과 앞서 받은 `sessionId`를 전달하세요. Hub는 대화 내용을 메모리에 글로만 보관합니다. 이미지를 다시 확인하려면 그 질문에 한 번 더 첨부하세요.
 
 MCP의 `llm_headless_ask`에 다음 인자를 전달하면 매번 새 대화로 응답합니다.
 

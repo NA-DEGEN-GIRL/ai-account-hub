@@ -44,7 +44,9 @@ const DEFAULT_ROWS = 50;
 const SUBMIT_RETRIES = 2;
 const PROGRESS_INTERVAL_MS = 5000;
 // tmux client calls; a busy tmux-windows server can take seconds to answer.
-const TMUX_TIMEOUT_MS = 15000;
+// ConPTY control processes can take more than 15 s to start on a busy
+// Windows host. This bounds one control command, never the model response.
+const TMUX_TIMEOUT_MS = IS_WINDOWS ? 30000 : 15000;
 // Lines at the bottom of the screen where a CLI draws its input prompt.
 const READY_LINES = 12;
 // How long a session that was already running may take to look ready.
@@ -70,6 +72,13 @@ const STARTUP_DIALOGS = [
     keys: ["y"]
   },
   { kind: "update", test: /Update available[\s\S]*\bSkip\b/i, keys: ["Escape"] },
+  // Muse Code's first-run palette picker can be dismissed without saving
+  // a preference. Require both the distinct title and explicit skip hint.
+  {
+    kind: "notice",
+    test: /Colors for your terminal['’]s background[\s\S]*Match my terminal[\s\S]*Enter save\s*·\s*Esc skip/i,
+    keys: ["Escape"]
+  },
   // Shown the first time Claude Code runs with --dangerously-skip-permissions,
   // which the router passes on purpose.
   { kind: "bypass", test: /Bypass Permissions mode/i, choose: /Yes, I accept/i },
@@ -92,7 +101,9 @@ const MENU_SELECTED =
   /^[ \t]*(?:│[ \t]*)?(?:[❯›>▸●][ \t]*\d+\.[ \t]+\S|⟩[ \t]+\d+[ \t]+\S|\d+[ \t]+\([•●]\)[ \t]+\S)/;
 const MENU_OPTION =
   /^[ \t]*(?:│[ \t]*)?(?:(?:[❯›>▸●][ \t]*)?\d+\.[ \t]+\S|\d+[ \t]{2,}\S|\d+[ \t]+\([○•●]\)[ \t]+\S)/;
-const PENDING_PROMPT_YES_NO = /\((?:y\/n|Y\/n|y\/N)\)[ \t]*$/;
+const PENDING_PROMPT_YES_NO = /(?:\(\s*y(?:es)?\s*\/\s*n(?:o)?\s*\)|\[\s*y(?:es)?\s*\/\s*n(?:o)?\s*\])\s*[:?]?\s*$/i;
+const UNNUMBERED_CHOICE = /^(?:│\s*)?[❯›>▸⟩●]\s+(?:yes\b|no\b|allow\b|deny\b|trust and continue\b|approve\b|reject\b)/i;
+const DECISION_FOOTER = /^(?:[↑↓─└╰│╭┌┘⏎]|tab\b|esc\b|enter\b|return\b|ctrl\+|\? for shortcuts|[>❯›]$)/i;
 
 const sessionLocks = new Map();
 export async function checkProviders() {
@@ -154,6 +165,7 @@ export function normalizeDimension(value, fallback) {
 
 export async function runTmux(args, options = {}) {
   const account = current()?.account;
+  options = { timeoutMs: TMUX_TIMEOUT_MS, ...options };
   // tmux-windows creates a local socket under TEMP. A nested profile can
   // exceed its socket path limit. Shorten only the tmux runtime directory,
   // retaining the account's original temp directories inside the pane.
@@ -184,7 +196,7 @@ export async function runTmux(args, options = {}) {
 }
 
 export async function tmuxVersion() {
-  const result = await runCommand("tmux", ["-V"]);
+  const result = await runCommand("tmux", ["-V"], { timeoutMs: TMUX_TIMEOUT_MS });
   return result.stdout.trim();
 }
 
@@ -293,7 +305,7 @@ async function openSession(options) {
   const rows = normalizeDimension(options.rows, DEFAULT_ROWS);
 
   throwIfAborted(options.signal);
-  await tmuxVersion();
+  const version = await tmuxVersion();
 
   let info = await paneInfo(sessionName);
   let replacedDeadSession = null;
@@ -310,6 +322,8 @@ async function openSession(options) {
   let launch = null;
   let modelMismatch = null;
   const customCommand = options.command ?? process.env[`LLM_ROUTER_MCP_${config.envName}_CMD`];
+  if (!info && customCommand && options.allowCustom === false)
+    throw new LlmRouterError("Custom command is disabled for this Hub connection", { sent: false });
   const launchOptions = !info && !customCommand && options.launchDefaults
     ? { ...options, ...options.launchDefaults() } : options;
   const selected = resolveModel(provider, launchOptions.model);
@@ -337,6 +351,8 @@ async function openSession(options) {
     if (!(await pathExists(cwd))) {
       throw new LlmRouterError(`cwd does not exist: ${cwd}`, { provider, sessionName, cwd });
     }
+    if (cwd.endsWith(";") || /[\t\r\n]/.test(cwd))
+      throw new LlmRouterError("Unsupported tmux working directory", { sent: false });
     const target = paneTarget(sessionName);
     try {
       await runTmux(
@@ -350,8 +366,8 @@ async function openSession(options) {
           "-s",
           sessionName,
           "-c",
-          cwd,
-          ...(await hostEnvOverrides()),
+          cwd.replaceAll("#", "##"),
+          ...(await hostEnvOverrides(version)),
           "--",
           ...launch.argv,
           ";",
@@ -421,12 +437,31 @@ async function openSession(options) {
       launch = null;
     }
     info = await paneInfo(sessionName);
+    // Some tmux builds report the new pane before the final set-option
+    // has become visible. Re-read metadata only, never relaunch or resubmit.
+    if (created && current()?.hub) {
+      for (let n = 0; n < 3 && info && !info.dead && !info.requestDir; n++) {
+        throwIfAborted(options.signal);
+        await sleep(100);
+        info = await paneInfo(sessionName);
+      }
+    }
     if (!info) {
       throw new LlmRouterError(`tmux session ${sessionName} disappeared right after it was created`, {
         provider,
         sessionName
       });
     }
+  }
+  // A managed client may not inherit an old full-access shell, an
+  // unmarked pane, or a session from another Hub state directory.
+  if (current()?.hub && (!info.provider || !info.requestDir ||
+      path.relative(path.resolve(info.requestDir), requestDirFor(provider, stateDir)) !== "" ||
+      (info.custom !== "1" && info.permissions !== "scoped") ||
+      (info.custom === "1" && options.allowCustom === false))) {
+    throw new LlmRouterError("Incompatible tmux permissions or ownership. Start a new sessionName. Nothing sent.", {
+      code: "SESSION_POLICY_MISMATCH", sessionName, sent: false, retryable: false,
+    });
   }
   if (info.provider && info.provider !== provider) {
     throw new LlmRouterError("This session belongs to a different provider", { sessionName, provider: info.provider });
@@ -602,6 +637,7 @@ export async function sendInput(options = {}) {
       model: options.model,
       effort: options.effort,
       launchDefaults: options.launchDefaults,
+      allowCustom: options.allowCustom,
       onModelMismatch: options.onModelMismatch,
       trustCwd: options.trustCwd,
       signal: options.signal
@@ -685,6 +721,11 @@ export async function sendInput(options = {}) {
       if (inputMode === "file") {
         pastePath = path.join(requestDir, `${safeFilePart(nonce)}.line.txt`);
         await writePrivateFile(pastePath, filePointerLine(promptPath));
+      } else if (IS_WINDOWS && current()?.hub && ["codex", "grok", "muse"].includes(provider) && !session.custom) {
+        // An agent may be unable to open the external pointer file. ConPTY
+        // interprets embedded newlines as Enter, so paste exactly one line.
+        pastePath = path.join(requestDir, `${safeFilePart(nonce)}.line.txt`);
+        await writePrivateFile(pastePath, singleLineRequest(prompt));
       }
 
       const submitted = await submitToTmux({
@@ -1427,8 +1468,25 @@ function permissionMenu(text) {
     menu.slice(end + 1).every((line) => /^(?:[↑↓─└╰│]|tab\b|esc\b|enter\b|ctrl\+|\? for shortcuts)/i.test(line));
 }
 
+// A menu may be drawn above a persistent input box (Grok/Muse) or
+// resemble the prompt itself (Codex). Only match a live group of choices
+// near the bottom, never a menu followed by ordinary conversation.
+function liveDecision(text) {
+  const rows = bottomLines(text, 22).split("\n").map((s) => s.trim().replace(/\s*│$/, "").trim()).filter(Boolean);
+  const last = rows.findLastIndex((s) => !DECISION_FOOTER.test(s.replace(/^│\s*/, "")));
+  if (last < 0) return false;
+  const tail = rows[last];
+  if (PENDING_PROMPT_YES_NO.test(tail) || /^(?:Trust this folder\?|Bypass Permissions mode)$/i.test(tail)) return true;
+  const choices = rows.slice(Math.max(0, last - 7), last + 1);
+  const isOption = (line) => MENU_SELECTED.test(line) || MENU_OPTION.test(line);
+  if (isOption(tail) && choices.some((s) => MENU_SELECTED.test(s)) &&
+      choices.filter(isOption).length > 1) return true;
+  return choices.some((s) => UNNUMBERED_CHOICE.test(s)) &&
+    /^(?:│\s*)?(?:[❯›>▸⟩●]\s+)?(?:yes\b|no\b|allow\b|deny\b|trust and continue\b|quit\b|approve\b|reject\b)/i.test(tail);
+}
+
 function hasPendingPrompt(text, readyPattern) {
-  if (permissionMenu(text)) return true;
+  if (permissionMenu(text) || liveDecision(text)) return true;
   // An idle input prompt at the bottom means nothing is waiting.
   if (readyPattern && readyPattern.test(bottomLines(text, READY_LINES))) {
     return false;
@@ -1501,7 +1559,7 @@ async function waitUntilReady({ sessionName, timeoutMs, readyPattern, trustCwd, 
     }
     const quietMs = Date.now() - changedAt;
     const promptVisible = Boolean(readyPattern) && readyPattern.test(bottomLines(text, READY_LINES));
-    const dialog = promptVisible ? null : detectStartupDialog(text);
+    const dialog = promptVisible && !liveDecision(text) ? null : detectStartupDialog(text);
     if (dialog) {
       // Let the dialog finish drawing before reading its selection.
       if (quietMs < 400) {
@@ -1555,7 +1613,7 @@ function sessionNotReadyError(config, session) {
   if (session.cancelled) {
     message = "request was cancelled";
   } else if (session.blocker === "trust") {
-    message = `${config.displayName} is asking whether to trust ${session.cwd || "its folder"}. No request sent. Attach with "${session.attachCommand}" to check the path. For a new Claude or agy review use llm_chat without cwd.`;
+    message = `${config.displayName} is asking whether to trust ${session.cwd || "its folder"}. No request sent. Attach with "${session.attachCommand}" to check the path. For a new Codex, Claude, Gemini or local review use llm_chat without cwd.`;
   } else if (session.blocker === "dialog" || session.blocker === "bypass") {
     message = `${config.displayName} is waiting for a decision. Inspect with "${session.attachCommand}". ${session.activeNonce ? resumeWait : "No new request was sent."}`;
   } else if (session.blocker === "login" || session.blocker === "onboarding") {
@@ -1574,13 +1632,13 @@ function sessionNotReadyError(config, session) {
   return new LlmRouterError(message, session.sessionEnded ? { ...session, status: "session_ended" } : session);
 }
 
-async function hostEnvOverrides() {
+async function hostEnvOverrides(version) {
   if (process.env.LLM_ROUTER_MCP_SCRUB_ENV === "0") {
     return [];
   }
   // A server this process starts inherits the scrubbed environment. One that
   // was already running may hold the variables; blank them for this session.
-  if (!tmuxAtLeast(await tmuxVersion(), 3, 2)) {
+  if (!tmuxAtLeast(version, 3, 2)) {
     return [];
   }
   const result = await runTmux(["show-environment", "-g"], {
@@ -1646,7 +1704,7 @@ Print both markers as plain text: not in a code block, backticks, quotes, or bol
 Between the two markers, print only a short note such as "Answer written to the file." If you cannot write the file, print the whole answer between the markers instead.`
     : ""
 }
-Use tools (shell commands, file edits, web access) when the request needs them; for ordinary questions, just answer.
+Answer ordinary questions directly. Respect all tool restrictions in the request. If a required action is forbidden, explain what is blocked without delegating or trying a workaround.
 ${modelInstruction}
 Markdown input file path:
 ${inputPath}
@@ -1657,6 +1715,11 @@ Markdown input begins below.
 ${markdown}
 --- END MCP MARKDOWN INPUT ---
 `;
+}
+
+export function singleLineRequest(prompt) {
+  const encoded = JSON.stringify(prompt).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+  return "Follow this inline Markdown request encoded as one JSON string. Decode escapes as text. No request file is needed. " + encoded;
 }
 
 function answerPathFor(requestDir, nonce) {
@@ -1765,6 +1828,12 @@ async function submitToTmux({ sessionName, readyPattern, pastePath, onPaste, sta
   throwIfAborted(signal);
   await runTmux(["load-buffer", "-b", bufferName, pastePath], { timeoutMs: TMUX_TIMEOUT_MS });
   try {
+    throwIfAborted(signal);
+    // Loading the buffer can take time. Recheck immediately before pasting.
+    if (unsafeSubmitScreen(await capturePaneText(sessionName, null), readyPattern))
+      throw new LlmRouterError("CLI is waiting for a decision. Nothing sent.", {
+        ...startupBlock("dialog"), sessionName, sent: false, attachCommand: attachCommand(sessionName)
+      });
     throwIfAborted(signal);
     onPaste();
     await runTmux(["paste-buffer", "-p", "-b", bufferName, "-t", target], {
@@ -2106,7 +2175,7 @@ export async function ensureDefaultWorkDir(provider, stateDir, { deadline, signa
 This is a private scratch workspace for llm-router-mcp ${config.displayName} chat automation.
 
 - For ordinary questions, answer directly.
-- Use tools (shell commands, file edits, web access) when a request needs them.
+- Respect the request's limits on commands, file edits, external tools and delegation. Stop if a required action is forbidden.
 - Preserve the ${config.envName}_TMUX_STARTED/${config.envName}_TMUX_DONE nonce marker protocol requested by llm-router-mcp.
 `;
   await writeIfChanged(path.join(cwd, "AGENTS.md"), agentsText);

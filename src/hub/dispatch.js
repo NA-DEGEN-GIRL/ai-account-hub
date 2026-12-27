@@ -43,7 +43,7 @@ const media = {
 
 const purposeSound = (name) => name.startsWith("sound_");
 function destination(name, input) {
-  if (name === "llm_headless_ask" && input.provider === "local") return ["local", "chat"];
+  if ((name === "llm_headless_ask" || name === "llm_chat") && input.provider === "local") return ["local", "chat"];
   if (name === "image_generate" || name === "image_edit") return [imageProvider(input.provider), "image"];
   return media[name] || [normalizeProvider(input.provider), "chat"];
 }
@@ -160,7 +160,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     );
   }
   const paid = name === "image_generate" || name === "image_edit" || media[name]?.[1] === "video";
-  const localChat = name === "llm_headless_ask" && input.provider === "local";
+  const localChat = (name === "llm_headless_ask" || name === "llm_chat") && input.provider === "local";
   if (http || !direct.has(name) || name === "sound_status") {
     const signals = [hub.stopping.signal, extra?.signal].filter(Boolean);
     // Cover queued probes and fallback as well as the chat request itself.
@@ -187,7 +187,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   try {
     return await request;
   } catch (error) {
-    if (localChat && extra.signal.aborted) {
+    if (localChat && extra.signal.aborted && !error.details?.nonce) {
       if (extra.signal.reason?.name === "TimeoutError")
         throw new LlmRouterError("Local chat timed out", { timedOut: true });
       throwIfAborted(extra.signal);
@@ -205,9 +205,11 @@ async function confirmedGone(args) {
 }
 
 async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
-  if (name === "llm_headless_ask" && input.images !== undefined && input.provider !== "local")
-    throw Error("llm_headless_ask images require provider=local");
+  if (["llm_headless_ask", "llm_chat"].includes(name) && input.images !== undefined && input.provider !== "local")
+    throw Error(name + " images require provider=local");
   const args = scopedInput(hub, input, http);
+  if (["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"].includes(name))
+    args.allowCustom = !http && process.env.AI_HUB_ALLOW_COMMANDS === "1";
   if (args.account) args.account = hub.resolveId(args.account);
   if (name === "llm_chat") {
     const closed = bindChat(hub, args);
@@ -237,7 +239,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   if (direct.has(name)) return withHub(hub, call);
   const [provider, purpose] = destination(name, args);
   if (provider === "local") {
-    if (args.effort !== undefined) args.effort = localEffort.parse(args.effort);
+    if (args.effort != null) args.effort = localEffort.parse(args.effort);
     for (const key of ["cwd", "inputMode"]) {
       if (args[key] !== undefined) throw Error(key + " is not supported for local chat");
     }
@@ -336,7 +338,8 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     if (!id) throw Error("No managed session with this name. Start the session first.");
     const a = hub.get(id);
     if (a.provider !== provider) throw Error("Wrong account provider");
-    if (!a.enabled && name !== "llm_tmux_kill") throw Error("Account is disabled");
+    // Only inspection, wait, release and kill reach this point. Let the
+    // caller recover a submitted turn even if the account was disabled.
     const inspect = () =>
       withAccount(
         hub,

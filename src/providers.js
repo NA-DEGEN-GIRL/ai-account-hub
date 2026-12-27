@@ -16,10 +16,10 @@ export const PROVIDERS = {
     defaultSessionName: "codex-mcp",
     defaultModel: "",
     supportsModelFlag: true,
-    // ConPTY hands pasted text to Codex as keystrokes; a one-line pointer to the
-    // prompt file is the only input that cannot be split or left unsubmitted.
+    // Standalone Windows sessions retain their file-pointer default.
+    // Hub sends a single escaped line so no extra read permission is needed.
     defaultInputMode: IS_WINDOWS ? "file" : "paste",
-    readyPattern: /^[ \t]*›(?![ \t]*\d+\.)/m,
+    readyPattern: /^[ \t]*›(?![ \t]*(?:\d+\.|(?:yes|no|allow|deny|approve|reject)\b))/im,
     tmuxArgs(model, { requestDir, permissions }) {
       return [
         "codex",
@@ -34,7 +34,12 @@ export const PROVIDERS = {
         ...(IS_WINDOWS ? ["--no-daemon"] : []),
         ...(permissions === "full"
           ? ["--dangerously-bypass-approvals-and-sandbox"]
-          : ["--sandbox", "workspace-write", "--ask-for-approval", "never", "--add-dir", requestDir])
+          : [
+              "--sandbox", "workspace-write", "--ask-for-approval", "never",
+              // Native Windows may start read-only until its sandbox is
+              // configured. Codex then exits on --add-dir before the first turn.
+              ...(IS_WINDOWS && current()?.hub ? [] : ["--add-dir", requestDir]),
+            ])
       ];
     },
     headless({ model, outputPath, permissions }) {
@@ -73,10 +78,11 @@ export const PROVIDERS = {
         ...(model ? ["--model", model] : []),
         ...(permissions === "full"
           ? ["--dangerously-skip-permissions"]
-          : ["--permission-mode", "dontAsk", "--allowedTools", "Write,Edit"]),
-        // The prompt and answer files live outside the workspace.
-        "--add-dir",
-        requestDir
+          : ["--permission-mode", "dontAsk", "--allowedTools", current()?.hub ? "Edit(./**)" : "Write,Edit"]),
+        // Managed Claude gets the prompt inline and Hub captures the reply.
+        // Adding the request directory causes an extra trust dialog even
+        // when the working directory itself is already trusted.
+        ...(current()?.hub ? [] : ["--add-dir", requestDir])
       ];
     },
     headless({ model, permissions }) {
@@ -118,7 +124,7 @@ export const PROVIDERS = {
         ...(model ? ["-m", model] : []),
         ...(permissions === "full"
           ? ["--permission-mode", "bypassPermissions"]
-          : ["--permission-mode", "dontAsk", "--allow", "Write", "--allow", "Edit"])
+          : ["--permission-mode", "dontAsk", ...(current()?.hub ? [] : ["--allow", "Write", "--allow", "Edit"])])
       ];
     },
     headless({ model, promptPath, permissions }) {
@@ -294,6 +300,7 @@ export function listProviders(defaultsFor, hub) {
       models,
       defaultModel: models.length === 1 ? models[0] : null,
       headlessAvailable: accounts.length > 0,
+      restrictedChat: { tool: "llm_chat", modes: ["chat", "review", "edit"], shell: "denied", images: true },
       tmuxAvailable: false,
       effortLevels: localEffort.options,
       defaultEffort: accounts.length === 1 ? accounts[0].effort : null,
@@ -319,7 +326,7 @@ function describeProvider(provider, defaults) {
     effortLevels: EFFORT_LEVELS[provider.id],
     defaultEffort: resolveEffort(provider.id, effort, model),
     ...(defaults ? { purposeDefaults: defaults } : {}),
-    ...(current()?.hub && ["claude", "antigravity"].includes(provider.id)
+    ...(current()?.hub && ["codex", "claude", "antigravity"].includes(provider.id)
       ? { restrictedChat: { tool: "llm_chat", modes: ["chat", "review", "edit"], shell: "denied" } }
       : {}),
     ...(provider.id === "antigravity" ? { headlessInputModes: AGY_INPUT_MODES, inlineLimitBytes: AGY_INLINE_LIMIT } : {}),
@@ -371,7 +378,8 @@ export function resolveInputMode(provider, requestedMode) {
     requestedMode ||
     process.env[`LLM_ROUTER_MCP_${config.envName}_INPUT_MODE`] ||
     process.env.LLM_ROUTER_MCP_INPUT_MODE ||
-    config.defaultInputMode;
+    (IS_WINDOWS && current()?.hub && ["codex", "grok", "muse"].includes(config.id)
+      ? "paste" : config.defaultInputMode);
   if (!INPUT_MODES.includes(mode)) {
     throw new LlmRouterError(`inputMode must be one of: ${INPUT_MODES.join(", ")}`, {
       inputMode: mode
@@ -386,9 +394,10 @@ export function resolveOutputMode(provider, requestedMode, permissions = resolve
     requestedMode ||
     process.env[`LLM_ROUTER_MCP_${config.envName}_OUTPUT_MODE`] ||
     process.env.LLM_ROUTER_MCP_OUTPUT_MODE ||
-    // Muse's scoped file writer cannot reach the router's request directory
-    // outside the workspace. The router still saves the captured answer.
-    (config.id === "muse" && permissions === "scoped" ? "pane" : "file");
+    // Capture answers without authorizing writes outside the workspace.
+    (permissions === "scoped" && (config.id === "muse" ||
+      (current()?.hub && (["claude", "grok"].includes(config.id) || (IS_WINDOWS && config.id === "codex"))))
+      ? "pane" : "file");
   if (!OUTPUT_MODES.includes(mode)) {
     throw new LlmRouterError(`outputMode must be one of: ${OUTPUT_MODES.join(", ")}`, {
       outputMode: mode

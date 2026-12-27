@@ -46,7 +46,16 @@ async function fixture(t) {
   async function add(
     id,
     model,
-    { models = [model], enabled = true, status = 200, hang = false, onProbe, appliedEffort, response } = {},
+    {
+      models = [model],
+      enabled = true,
+      status = 200,
+      hang = false,
+      onProbe,
+      onPost,
+      appliedEffort,
+      response,
+    } = {},
   ) {
     const posts = [];
     let probes = 0;
@@ -64,6 +73,7 @@ async function fixture(t) {
       req.setEncoding("utf8");
       for await (const chunk of req) data += chunk;
       posts.push(JSON.parse(data));
+      onPost?.();
       posted.resolve();
       if (hang) return;
       if (appliedEffort) res.setHeader("x-local-llm-reasoning-effort", appliedEffort);
@@ -92,7 +102,108 @@ async function fixture(t) {
   return { hub, client, add, call, ask };
 }
 
-test("local is a managed, headless-only provider and exposes Model IDs without server addresses", async (t) => {
+test("local restricted chat pins the model and effort and never replays image bytes", async (t) => {
+  const { add, call, hub } = await fixture(t);
+  const response = { choices: [{ finish_reason: "stop", message: { role: "assistant", content: "seen" } }] };
+  const { posts } = await add("vision", "local model", { response });
+  hub.update("vision", { effort: "high" });
+  const image = await writeImage(hub, "local.png");
+  const first = await call("llm_chat", { provider: "local", markdown: "look", images: [image.filename] });
+  assert.equal(first.policy, "no_tools_http");
+  assert.equal(first.imageCount, 1);
+  assert.deepEqual(posts[0].messages[0].content[1], image.part);
+  const follow = { provider: "local", sessionId: first.sessionId, markdown: "remember" };
+  const second = await call("llm_chat", follow);
+  assert.equal(second.sessionId, first.sessionId);
+  assert.deepEqual(
+    posts[1].messages.map((m) => m.role),
+    ["user", "assistant", "user"],
+  );
+  assert.ok(!JSON.stringify(posts[1]).includes("base64"));
+  for (const body of posts) {
+    assert.equal(body.reasoning_effort, "high");
+    assert.equal(body.tools, undefined);
+    assert.equal(body.max_tokens, undefined);
+  }
+  hub.update("vision", { baseUrl: "http://localhost:40410/v1" });
+  await assert.rejects(call("llm_chat", follow), /SESSION_LOST/);
+  assert.equal(posts.length, 2);
+});
+
+test("disabling a local account during a submitted edit withholds the reply and prevents a write", async (t) => {
+  const { add, client, hub } = await fixture(t);
+  const file = path.join(hub.exchange, "check.txt");
+  await fs.writeFile(file, "original");
+  const content = JSON.stringify({ answer: "ok", changes: [{ before: "original", after: "updated" }] });
+  const active = await add("during", "model", {
+    response: { choices: [{ finish_reason: "stop", message: { role: "assistant", content } }] },
+    onPost: () => hub.update("during", { enabled: false }),
+  });
+  const result = await client.callTool({
+    name: "llm_chat",
+    arguments: {
+      provider: "local",
+      editPath: file,
+      markdown: "update",
+      nonce: "disable-during-001",
+    },
+  });
+  const r = JSON.parse(result.content[0].text);
+  assert.equal(r.code, "CHAT_RESULT_WITHHELD");
+  assert.equal(r.details.submitted, true);
+  assert.equal(r.details.nonce, "disable-during-001");
+  assert.equal(r.details.applied, false);
+  assert.equal(r.retryable, false);
+  assert.doesNotMatch(r.error, /no message sent|retry/i);
+  assert.equal(await fs.readFile(file, "utf8"), "original");
+  assert.equal(active.posts.length, 1);
+  assert.equal(hub.chats.size, 0);
+});
+
+test("timeouts preserve the restricted request nonce and session state", async (t) => {
+  const { add, client, hub } = await fixture(t);
+  const model = await add("silent", "model", { hang: true });
+  const result = await client.callTool({
+    name: "llm_chat",
+    arguments: { provider: "local", markdown: "hello", nonce: "timeout-123", timeoutMs: 1500 },
+  });
+  const r = JSON.parse(result.content[0].text);
+  assert.equal(r.status, "timed_out");
+  assert.equal(r.details.nonce, "timeout-123");
+  assert.equal(r.details.sessionClosed, true);
+  assert.equal(model.posts.length, 1);
+  assert.equal(hub.chats.size, 0);
+});
+
+test("local edits reject unexpected commands and nonterminal replies without touching files or falling back", async (t) => {
+  const { add, call, hub } = await fixture(t);
+  const file = path.join(hub.exchange, "output.txt");
+  await fs.writeFile(file, "before");
+  const content = JSON.stringify({ answer: "changed", changes: [{ before: "before", after: "after" }] });
+  for (const [index, extra, reason] of [
+    [0, { tool_calls: [{ id: "x" }] }, "stop"],
+    [1, { function_call: { name: "shell" } }, "stop"],
+    [2, {}, "tool_calls"],
+    [3, {}, "unknown"],
+    [4, {}, "length"],
+    [5, {}, undefined],
+  ]) {
+    const id = "model-" + index;
+    const response = {
+      choices: [{ finish_reason: reason, message: { role: "assistant", content, ...extra } }],
+    };
+    const { posts } = await add(id, id, { response });
+    await assert.rejects(
+      call("llm_chat", { provider: "local", account: id, editPath: file, markdown: "change" }),
+      /CHAT_POLICY_MISMATCH|CHAT_INCOMPLETE|LOCAL_RESPONSE_TRUNCATED/,
+    );
+    assert.equal(posts.length, 1);
+    assert.equal(await fs.readFile(file, "utf8"), "before");
+    assert.equal(hub.chats.size, 0);
+  }
+});
+
+test("local is a managed provider without tmux and exposes Model IDs without server addresses", async (t) => {
   const { add, hub, call, client } = await fixture(t);
   const localCatalog = async () => (await call("llm_list_providers")).providers.find((p) => p.id === "local");
   assert.equal((await localCatalog()).headlessAvailable, false);
@@ -111,6 +222,7 @@ test("local is a managed, headless-only provider and exposes Model IDs without s
   assert.match(images.description, /provider=local/);
   const accepting = tools.filter((x) => x.inputSchema.properties.provider?.enum?.includes("local"));
   assert.deepEqual(accepting.map((x) => x.name).sort(), [
+    "llm_chat",
     "llm_headless_ask",
     "llm_requests",
     "llm_write_input",

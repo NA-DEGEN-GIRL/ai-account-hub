@@ -24,6 +24,9 @@ import { IS_WINDOWS, installFakeClis, npmShim, tempDir } from "./helpers.js";
 
 async function setup(t) {
   const bin = await installFakeClis(t);
+  let hub;
+  t.after(() => hub?.close());
+  hub = new Hub(await tempDir(t, "hub-owner-"));
   const script = `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
@@ -37,7 +40,7 @@ if (has("=asklost:")) {
   const events = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
   if (has("set-option")) console.log(args.join(" ").match(new RegExp("claude/[a-z0-9_-]+/[a-f0-9-]{36}"))[0]);
   else if (has("display-message")) console.log([
-    "asklost", "0", "", "fake", "", "1", "", "", "", "1", "", "", "claude", "", "", "$1"
+    "asklost", "0", "", "fake", "", "0", "", "", "", "1", ${JSON.stringify(requestDirFor("claude", hub.state))}, "scoped", "claude", "", "", "$1"
   ].join("\\t"));
   else if (has("paste-buffer")) fs.appendFileSync(log, "paste\\n");
   else if (has("send-keys")) fs.appendFileSync(log, "send\\n");
@@ -48,7 +51,7 @@ if (has("=expired:")) {
   if (has("capture-pane")) console.log("idle");
   if (has("set-option")) fs.appendFileSync(log, "release\\n");
   else if (has("display-message")) console.log([
-    "expired", "0", "", "fake", "", "1", "", "", "", "1", "", "", "claude", "",
+    "expired", "0", "", "fake", "", "0", "", "", "", "1", ${JSON.stringify(requestDirFor("claude", hub.state))}, "scoped", "claude", "",
     "claude/expired-001/00000000-0000-0000-0000-000000000000", "$1"
   ].join("\\t"));
   process.exit(0);
@@ -66,9 +69,6 @@ process.exitCode = 1;
 `;
   await fs.writeFile(path.join(bin, IS_WINDOWS ? "tmux.js" : "tmux"), script, { mode: 0o755 });
   if (IS_WINDOWS) await fs.writeFile(path.join(bin, "tmux.cmd"), npmShim("tmux.js"));
-  let hub;
-  t.after(() => hub?.close());
-  hub = new Hub(await tempDir(t, "hub-owner-"));
   return hub;
 }
 

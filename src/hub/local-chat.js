@@ -59,7 +59,9 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
       const status = "Local model server HTTP " + res.statusCode;
       if (
         [400, 413, 415, 422].includes(res.statusCode) &&
-        data?.messages?.some((m) => Array.isArray(m.content) && m.content.some((p) => p?.type === "image_url"))
+        data?.messages?.some(
+          (m) => Array.isArray(m.content) && m.content.some((p) => p?.type === "image_url"),
+        )
       )
         throw new LlmRouterError(status + ". Check vision support and image limits. No text-only retry.", {
           code: "LOCAL_IMAGE_REQUEST_REJECTED",
@@ -147,7 +149,7 @@ export async function probeLocal(account, signal) {
 // is shared across requests. No tool is executed by this transport.
 export async function completeLocal(
   account,
-  { messages, tools, maxTokens, effort, timeoutMs = 600000 },
+  { messages, tools, maxTokens, effort, timeoutMs = 600000, requireStop = false },
   signal,
 ) {
   if (account?.provider !== "local" || account.mode !== "local" || account.enabled === false)
@@ -190,6 +192,22 @@ export async function completeLocal(
     });
   const message = choice?.message;
   if (
+    !tools?.length &&
+    (choice?.finish_reason === "tool_calls" ||
+      choice?.finish_reason === "function_call" ||
+      message?.function_call != null ||
+      (message?.tool_calls != null && (!Array.isArray(message.tool_calls) || message.tool_calls.length)))
+  )
+    throw new LlmRouterError("Unexpected tool request from a text-only model call. Nothing executed.", {
+      code: "CHAT_POLICY_MISMATCH",
+      retryable: false,
+    });
+  if (requireStop && choice?.finish_reason !== "stop")
+    throw new LlmRouterError("The local server did not confirm a complete answer.", {
+      code: "CHAT_INCOMPLETE",
+      retryable: false,
+    });
+  if (
     message?.role !== "assistant" ||
     !(
       (typeof message.content === "string" && message.content.trim()) ||
@@ -221,7 +239,8 @@ export async function askLocal(account, input, signal) {
   const { message, ...info } = await completeLocal(
     account,
     {
-      messages: [{ role: "user", content }],
+      messages: [...(input.history ?? []), { role: "user", content }],
+      requireStop: input.requireStop,
       effort: input.effort,
       timeoutMs: input.timeoutMs,
     },

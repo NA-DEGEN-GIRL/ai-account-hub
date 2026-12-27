@@ -92,7 +92,7 @@ function patchedText(original, changes) {
 
 // The model can address exactly one caller-selected file, by content only.
 // Validate against the original snapshot, then publish a sibling atomically.
-async function applyPatch(hub, http, target, changes, signal) {
+async function applyPatch(hub, http, target, changes, signal, verifySubmitted) {
   const updated = patchedText(target.text, changes);
   if (updated === target.text) return false;
   const { file, stat } = target;
@@ -125,6 +125,7 @@ async function applyPatch(hub, http, target, changes, signal) {
       for (let attempt = 0; ; attempt++) {
         await check();
         throwIfAborted(signal);
+        verifySubmitted?.();
         try {
           await fs.rename(tmp, file);
           return true;
@@ -183,7 +184,7 @@ export async function prepareChatInput(hub, args, http, signal) {
   if (Buffer.byteLength(prompt) > limit) tooLarge(limit);
   return {
     prompt,
-    async finish(answer) {
+    async finish(answer, verifySubmitted) {
       if (!target) return { answer };
       let patch;
       try {
@@ -193,7 +194,7 @@ export async function prepareChatInput(hub, args, http, signal) {
       } catch {
         throw Error("Invalid edit response. File unchanged.");
       }
-      const applied = await applyPatch(hub, http, target, patch.changes, signal);
+      const applied = await applyPatch(hub, http, target, patch.changes, signal, verifySubmitted);
       return { answer: patch.answer, applied, editPath: target.file, changes: patch.changes };
     },
   };

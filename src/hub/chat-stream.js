@@ -5,16 +5,28 @@ import { childEnv, killProcessTree, resolveSpawn, trackChild } from "../process.
 import { IS_WINDOWS, LlmRouterError, throwIfAborted } from "../runtime.js";
 import { effortArgs, providerConfig } from "../providers.js";
 import { privateDir } from "./store.js";
+import { current } from "./context.js";
+import { codexProtocol } from "./chat-codex.js";
 
 // Keep credentials in the selected CLI profile. Never launch in the source tree,
 // use shell quoting, or relax this policy for a large prompt or a failed CLI.
-const deny = ["command", "mcp", "read_file", "write_file", "read_url", "execute_url", "download_url"];
+const deny = [
+  "command",
+  "unsandboxed",
+  "mcp",
+  "read_file",
+  "write_file",
+  "read_url",
+  "execute_url",
+  "download_url",
+];
 const agySettings = JSON.stringify({
   modelProvider: "",
   permissions: { deny: deny.map((action) => action + "(*)") },
 });
 
 export function chatArgs(provider, model, effort) {
+  if (provider === "codex") return ["app-server", "--listen", "stdio://"];
   if (!["antigravity", "claude"].includes(provider)) throw Error("Unsupported chat provider");
   return [
     ...(provider === "claude"
@@ -51,7 +63,16 @@ export function openChatStream(hub, policy, onClose) {
   const { provider, model, effort } = policy;
   const agy = provider === "antigravity";
   const env = childEnv();
-  const launch = resolveSpawn(providerConfig(provider).executable, chatArgs(provider, model, effort), env);
+  const args = chatArgs(provider, model, effort);
+  const keyed = provider === "codex" && current()?.account?.mode === "key";
+  if (keyed) {
+    if (!env.CODEX_API_KEY) throw failure("Missing Codex key", "CHAT_AUTH_FAILED");
+    // The app-server does not use the exec API-key environment variable.
+    // Require in-memory storage, then authenticate over its private stdin.
+    args.push("-c", "cli_auth_credentials_store=ephemeral");
+    delete env.CODEX_API_KEY;
+  }
+  const launch = resolveSpawn(providerConfig(provider).executable, args, env);
   if (launch.via === "cmd") throw Error("Restricted chat requires a native CLI executable or an npm shim");
   const cwd = mkdtempSync(path.join(privateDir(path.join(hub.state, "chat-workdirs")), "run-"));
   const removeEmpty = () => {
@@ -93,14 +114,23 @@ export function openChatStream(hub, policy, onClose) {
   child.stderr.on("error", () => {});
   child.stderr.resume(); // Never return or log CLI diagnostics containing auth data.
   child.on("close", () => {
-    stop(failure("CLI exited. Check login and support for restricted stream-json.", "SESSION_LOST"), false);
+    stop(failure("CLI exited. Check login and restricted chat support.", "SESSION_LOST"), false);
     removeEmpty();
   });
 
+  const send = (event) => child.stdin.write(JSON.stringify(event) + "\n");
+  const codex =
+    provider === "codex" && codexProtocol(policy, cwd, send, keyed ? current().env.CODEX_API_KEY : undefined);
   function onEvent(event) {
+    if (codex) return codex.receive(event, pending);
     const type = agy ? event.event : event.type;
     if (!pending) {
       if (type === "result") throw failure("Unexpected extra result");
+      if (
+        (agy && event.step_update?.tool_name) ||
+        (!agy && type === "assistant" && event.message?.content?.some((x) => x.type === "tool_use"))
+      )
+        throw failure("Unexpected tool activity outside a turn", "CHAT_POLICY_MISMATCH");
       return;
     }
     if (agy ? type === "init" : type === "system" && event.subtype === "init") {
@@ -148,7 +178,12 @@ export function openChatStream(hub, policy, onClose) {
     if (!initialized || !id || (streamId && id !== streamId) || pending.tools.size)
       throw failure("Unverified conversation or tool activity", "CHAT_POLICY_MISMATCH");
     streamId = id;
-    pending.resolve({ answer, confirmedModel, deniedToolCalls: pending.denied.size });
+    pending.resolve({
+      answer,
+      confirmedModel,
+      deniedToolCalls: pending.denied.size,
+      policy: agy ? "permission_deny" : "tools_disabled",
+    });
   }
 
   let buffered = "";
@@ -205,10 +240,14 @@ export function openChatStream(hub, policy, onClose) {
           tools: new Set(),
         };
         signal.addEventListener("abort", cancel, { once: true });
+        if (codex) {
+          codex.ask(text);
+          return;
+        }
         const event = agy
           ? { event: "user", message: { content: text } }
           : { type: "user", message: { role: "user", content: text } };
-        child.stdin.write(JSON.stringify(event) + "\n");
+        send(event);
       });
     },
   };

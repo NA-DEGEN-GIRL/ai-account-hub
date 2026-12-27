@@ -128,6 +128,17 @@ function interactive() {
     return;
   }
 
+  if (args.includes("--show-directory")) console.log("WORKSPACE " + path.basename(process.cwd()));
+  if (args.includes("--muse-colors")) {
+    process.stdin.setRawMode?.(true);
+    process.stdout.write("Colors for your terminal's background\n⟩ Match my terminal\n  Dark\n  Light\n↑↓ choose · Enter save · Esc skip\n");
+    process.stdin.once("data", (data) => {
+      const outcome = data[0] === 27 ? "skipped" : "unexpected-key";
+      process.stdout.write("\x1b[2J\x1b[H" + outcome + "\n> ");
+      process.stdin.resume();
+    });
+    return;
+  }
   if (args.includes("--fake-bypass")) {
     process.stdout.write("Bypass Permissions mode\n> Yes, I accept\n  No, exit\n");
     process.stdin.resume();

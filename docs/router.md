@@ -1,6 +1,6 @@
 # llm-router-mcp
 
-> **Account Hub users** can use [`llm_chat`](chat.md) for persistent Claude and Gemini conversations, code review and file edits without shell commands. This guide covers the original router tools.
+> **Account Hub users** can use [`llm_chat`](chat.md) for persistent Codex, Claude, Gemini and local conversations, code review and file edits without shell commands. This guide covers the original router tools.
 
 `llm-router-mcp` is a local stdio MCP server for asking the LLM CLIs you use
 most from one MCP client:

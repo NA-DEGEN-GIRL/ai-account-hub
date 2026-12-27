@@ -157,14 +157,14 @@ const inputModeSchema = z
   .enum(INPUT_MODES)
   .optional()
   .describe(
-    "How the request reaches the TUI: paste the whole prompt, or paste one line asking the model to read the prompt file. Defaults to file on Windows (except Claude) and paste elsewhere.",
+    "Paste the prompt or paste a pointer to the prompt file. See llm_list_providers for host defaults. A pointer requires the CLI to be able to read that file.",
   );
 
 const outputModeSchema = z
   .enum(OUTPUT_MODES)
   .optional()
   .describe(
-    "Read the answer from a Markdown file (default) or the tmux pane between the markers. Scoped Muse Code defaults to pane because its file writes are workspace-limited.",
+    "Read the answer from a Markdown file or the tmux pane between the markers. See llm_list_providers for host defaults. Pane capture needs no file-write permission.",
   );
 
 export function createServer(hub, { http = false, waitForSound = false, oneShot = false } = {}) {
@@ -195,7 +195,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
         " Proceed with requested outputs on configured routes without asking again solely for cost or quota. Respect explicit limits. Check uncertain jobs without resubmitting.";
     // A silently stripped mask, reference or interval could change a paid request.
     if (hub && ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask", "llm_headless_ask"].includes(name)) {
-      managed.description = "For Claude or Gemini conversation, review or no-shell edits prefer llm_chat. This tool does not enforce a prompt's shell ban. " + managed.description;
+      managed.description = "Prefer llm_chat for Codex, Claude, Gemini or local conversation, review and no-shell edits. CLI agent tools may run commands even if the prompt forbids it. " + managed.description;
     }
     if (hub && (mediaRequest || name === "video_status" || name === "sound_status" || name === "llm_chat"))
       managed.inputSchema = z.strictObject(managed.inputSchema);
@@ -208,7 +208,9 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
         .superRefine((args, ctx) => {
           if (args.provider !== "local") {
             // These options must never disappear into the legacy extra-key filter.
-            if (["mode", "shell", "permissions", "editPath", "files", "sessionId"].some((key) => args[key] !== undefined))
+            if (Object.keys(args).some((key) => !Object.hasOwn(shape, key) &&
+              /^(?:mode|(?:allow|deny|disable|no)?shell|permissions?|permissionmode|(?:allowed|disallowed|allow|deny|disable|no)?tools|toolchoice|toolpolicy|allowcommands|readonly|editpath|files|sessionid|sandbox)$/i
+                .test(key.replace(/[-_]/g, ""))))
               ctx.addIssue({ code: "custom", message: "Use llm_chat for restricted chat, review or edits. This tool cannot enforce those options." });
             return;
           }
@@ -313,11 +315,15 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
     {
       title: "Converse, review or edit without shell commands",
       description:
-        "Preferred Claude and Gemini (agy) tool for questions, code reviews, no-shell edits and follow-ups. Uses a restricted CLI stream without tmux, workspace trust or command approval dialogs. " +
+        "Preferred Codex, Claude, Gemini (agy) and local tool for questions, code reviews, no-shell edits and follow-ups. No tmux or workspace trust. Grok and Muse cannot verify this restriction. " +
         "Pass markdown or inputPath. Supply files for review or editPath for one authorized edit. Reuse sessionId with the same provider to continue. " +
         "Never retry via a more permissive agent when shell use is forbidden. For interactive agent work use llm_tmux_ask.",
       inputSchema: {
         ...chatFields,
+        provider: headlessProvider.describe(
+          "Use codex (gpt/openai), claude, antigravity (agy/gemini/google) or local. Grok and Muse are rejected before submission.",
+        ),
+        images: chatImages,
         markdown: promptInput.markdown, inputPath: promptInput.inputPath,
         model: optionalCommon.model, effort, nonce: nonceSchema, timeoutMs: optionalCommon.timeoutMs,
       },

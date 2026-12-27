@@ -8,7 +8,10 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Hub } from "../src/hub/store.js";
 import { createServer } from "../src/server.js";
 import { IS_WINDOWS, npmShim } from "./helpers.js";
-import { retryEnter } from "../src/core.js";
+import { retryEnter, singleLineRequest } from "../src/core.js";
+import { buildTmuxArgv, providerConfig, resolveInputMode, resolveOutputMode } from "../src/providers.js";
+import { withHub } from "../src/hub/context.js";
+import { codexProtocol } from "../src/hub/chat-codex.js";
 import { prepareChatInput } from "../src/hub/chat-files.js";
 
 async function setup(t) {
@@ -16,7 +19,7 @@ async function setup(t) {
   const hub = new Hub(path.join(root, "home"));
   const fake = path.join(root, "fixture.mjs");
   await fs.copyFile(path.resolve("test/fixtures/chat-cli.mjs"), fake);
-  for (const exe of ["claude", "agy"]) {
+  for (const exe of ["claude", "agy", "codex"]) {
     if (IS_WINDOWS) await fs.writeFile(path.join(root, exe + ".cmd"), npmShim("fixture.mjs"));
     else
       await fs.writeFile(
@@ -29,6 +32,7 @@ async function setup(t) {
   hub.add({ id: "a", provider: "claude" });
   hub.add({ id: "b", provider: "claude" });
   hub.add({ id: "c", provider: "antigravity" });
+  hub.add({ id: "d", provider: "codex" });
   const [l, r] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "1" }),
     server = createServer(hub);
@@ -54,7 +58,9 @@ async function setup(t) {
 const claude = { provider: "claude", account: "a", model: "claude-opus-5-6", effort: "high" };
 const neon = { provider: "agy", account: "c", model: "gemini-4-neon-high", effort: "high" };
 
-for (const opts of [claude, neon])
+const astra = { provider: "gpt", account: "d", model: "gpt-6.3-astra", effort: "high" };
+
+for (const opts of [claude, neon, astra])
   test(opts.provider + " review continues without a shell and cannot silently switch sessions", async (t) => {
     const { hub, call } = await setup(t);
     const file = path.join(hub.exchange, "샘플.txt");
@@ -90,7 +96,7 @@ test("chat restrictions fail closed without tool, mode, path or size fallbacks",
   const file = path.join(hub.exchange, ".env");
   await fs.writeFile(file, "private");
   for (const extra of [
-    { provider: "codex" },
+    { provider: "unsupported" },
     { cwd: hub.exchange },
     { trustCwd: true },
     { shell: true },
@@ -113,6 +119,12 @@ test("chat restrictions fail closed without tool, mode, path or size fallbacks",
     [neon, "BAD_TOOL"],
     [claude, "MALFORMED"],
     [neon, "DISCONNECT"],
+    [astra, "TOOL"],
+    [astra, "APPROVAL"],
+    [astra, "STALE"],
+    [astra, "ABORT"],
+    [{ ...astra, model: "old" }, "private-payload"],
+    [{ ...astra, model: "unsafe" }, "private-payload"],
   ]) {
     const r = await call({ ...o, markdown });
     assert.equal(r.ok, false, JSON.stringify(r));
@@ -199,6 +211,154 @@ test("session lifetime, login changes, concurrency, cancellation and late replie
   await start();
   hub.stopping.abort();
   assert.equal(hub.chats.size, 0);
+});
+
+test("managed interactive defaults do not grant blanket write permissions", async (t) => {
+  const { hub, call } = await setup(t);
+  withHub(hub, () => {
+    const cli = (name) => buildTmuxArgv(name, undefined, hub.state);
+    assert.ok(cli("claude").includes("Edit(./**)"));
+    assert.ok(!cli("claude").includes("Write,Edit"));
+    assert.ok(!cli("claude").includes("--add-dir"));
+    assert.ok(!cli("grok").includes("--allow"));
+    for (const name of ["claude", "grok", "muse"]) assert.equal(resolveOutputMode(name), "pane");
+    for (const name of ["codex", "grok", "muse"]) assert.equal(resolveInputMode(name), "paste");
+    assert.equal(cli("codex").includes("--add-dir"), !IS_WINDOWS);
+    assert.equal(resolveOutputMode("codex"), IS_WINDOWS ? "pane" : "file");
+  });
+  for (const name of ["llm_headless_ask", "llm_tmux_ask"]) {
+    for (const extra of [{ no_shell: true }, { allowShell: false }, { tools: [] }, { readOnly: true }]) {
+      const r = await call({ provider: "xai", markdown: "test", ...extra }, name);
+      assert.match(r.error, /llm_chat/);
+    }
+  }
+});
+
+test("Windows inline requests preserve text without sending terminal control keys", () => {
+  const input = "first\n한글\r\n'file'\t\\path\u001b\u2028\u2029";
+  const line = singleLineRequest(input);
+  assert.doesNotMatch(line, /[\p{Cc}\u2028\u2029]/u);
+  assert.equal(JSON.parse(line.slice(line.indexOf('"'))), input);
+});
+
+test("a result followed by an unexpected tool event cannot report an unsent request", async (t) => {
+  const { call } = await setup(t);
+  for (const opts of [claude, neon]) {
+    const r = await call({ ...opts, markdown: "AFTER_RESULT" });
+    assert.equal(r.code, "CHAT_RESULT_WITHHELD", JSON.stringify(r));
+    assert.equal(r.details.submitted, true);
+    assert.ok(r.details.nonce);
+    assert.equal(r.retryable, false);
+    assert.doesNotMatch(r.error, /no message sent|retry/i);
+  }
+});
+
+test("a late tool event retires idle Claude and Gemini sessions", async (t) => {
+  const { hub, call } = await setup(t);
+  for (const opts of [claude, neon]) {
+    const first = await call({ ...opts, markdown: "LATE_CALL" });
+    for (let i = 0; i < 100 && hub.chats.size; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(hub.chats.size, 0);
+    if (first.sessionId)
+      assert.equal(
+        (await call({ provider: opts.provider, sessionId: first.sessionId, markdown: "again" })).code,
+        "SESSION_LOST",
+      );
+    else {
+      assert.ok(first.closed || first.ok === false);
+      assert.doesNotMatch(first.error ?? "", /no message sent|retry/i);
+    }
+  }
+});
+
+test("Codex keys require verified ephemeral storage and a matching authentication method", () => {
+  for (const storage of ["file", undefined, "ephemeral"]) {
+    const sent = [];
+    const rpc = codexProtocol({}, "private", (event) => sent.push(event), "fixture-key");
+    rpc.ask("private-payload");
+    rpc.receive({ id: 1, result: {} }, {});
+    assert.ok(!JSON.stringify(sent).includes("fixture-key"));
+    const config = { id: 2, result: { config: { cli_auth_credentials_store: storage } } };
+    if (storage !== "ephemeral") {
+      assert.throws(() => rpc.receive(config, {}), /authentication method/);
+      assert.ok(!JSON.stringify(sent).includes("fixture-key"));
+    } else {
+      rpc.receive(config, {});
+      assert.equal(sent.at(-1).method, "account/login/start");
+      assert.deepEqual(sent.at(-1).params, { type: "apiKey", apiKey: "fixture-key" });
+      rpc.receive({ id: 3, result: { type: "apiKey" } }, {});
+      assert.throws(
+        () => rpc.receive({ id: 4, result: { account: { type: "chatgpt" } } }, {}),
+        /authentication method/,
+      );
+    }
+    assert.ok(!JSON.stringify(sent).includes("private-payload"));
+  }
+});
+
+test("Codex waits for isolation proof before sending the message", () => {
+  for (const override of [
+    { isolatedDynamicTools: false },
+    { isolatedDynamicTools: undefined },
+    { thread: { id: "one", ephemeral: false } },
+    { sandbox: { type: "workspaceWrite" } },
+    { model: "fallback" },
+    { approvalPolicy: "on-request" },
+  ]) {
+    const sent = [];
+    const rpc = codexProtocol({ model: "model" }, "private", (event) => sent.push(event));
+    rpc.ask("private-payload");
+    rpc.receive({ id: 1, result: {} }, {});
+    rpc.receive({ id: 2, result: { account: { type: "chatgpt" } } }, {});
+    assert.throws(
+      () =>
+        rpc.receive(
+          {
+            id: 3,
+            result: {
+              isolatedDynamicTools: true,
+              model: "model",
+              thread: { id: "one", ephemeral: true },
+              sandbox: { type: "readOnly" },
+              approvalPolicy: "never",
+              ...override,
+            },
+          },
+          {},
+        ),
+      /isolated conversation/,
+    );
+    assert.ok(!JSON.stringify(sent).includes("private-payload"));
+    assert.equal(sent.length, 4);
+  }
+});
+
+test("unverifiable agents stay out of restricted chat even through aliases", async (t) => {
+  const { hub, call } = await setup(t);
+  for (const provider of ["grok", "xai", "muse", "meta", "muse-code", "musecode"]) {
+    const r = await call({ provider, markdown: "do not send" });
+    assert.equal(r.code, "RESTRICTED_CHAT_UNSUPPORTED", JSON.stringify(r));
+    assert.equal(r.details.notSubmitted, true);
+  }
+  assert.equal(hub.chats.size, 0);
+});
+
+test("a footer or a selected answer that looks like a prompt never permits Enter", () => {
+  for (const [provider, screen] of [
+    ["codex", "Do you trust the contents of this directory?\n› Yes, continue\n  No, quit\n? for shortcuts"],
+    [
+      "codex",
+      "› Ask Codex anything\nWould you like to run this command?\n› 1. Yes, proceed (y)\n 2. No, and tell Codex what to do differently (esc)\nEnter to confirm",
+    ],
+    ["grok", "│ > │\nAllow this operation?\n1 (•) Yes\n2 (○) No\nEsc to cancel"],
+    ["grok", "│ ❯ │\nApprove tool use? [y/N]"],
+    ["muse", ">\nDo you trust this workspace?\n⟩ 1  Trust and continue\n  2  Quit"],
+    ["claude", "Approve changes? [Yes/No]\n? for shortcuts"],
+    ["antigravity", "Allow once? (Y/n)\n? for shortcuts"],
+  ]) {
+    const ready = providerConfig(provider).readyPattern;
+    assert.equal(retryEnter(screen, screen, screen, ready), false, provider);
+  }
 });
 
 test("Enter retries require the same pending input, never a newly stable menu", () => {

@@ -60,6 +60,10 @@ try {
   const names = tools.map((t) => t.name);
   assert.equal(names.length, 29);
   assert.ok(names.includes("llm_chat"));
+  const restricted = tools.find((t) => t.name === "llm_chat").inputSchema.properties;
+  for (const provider of ["codex", "claude", "antigravity", "local"])
+    assert.ok(restricted.provider.enum.includes(provider), "Missing restricted provider " + provider);
+  assert.equal(restricted.images?.type, "array");
   assert.deepEqual(names.filter((n) => n.startsWith("sound_")).sort(), [
     "sound_extend",
     "sound_generate",

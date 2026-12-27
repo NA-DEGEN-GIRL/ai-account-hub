@@ -1,6 +1,15 @@
-# Restricted conversations with Claude and Gemini
+# Restricted conversations and code review
 
-Use `llm_chat` on a managed Account Hub MCP connection for Claude Code or Antigravity (`agy`). It supports Windows and Ubuntu. Start a separate conversation for each reviewer. The Hub-only tool does not change the standalone router.
+Use `llm_chat` on Account Hub MCP for questions, reviews and narrow edits without shell commands. Start a separate conversation for each reviewer. Windows and Ubuntu support the same request format.
+
+| Provider | How Hub keeps commands out of the conversation |
+| --- | --- |
+| `codex` (also `gpt`, `openai`) | Starts an ephemeral app-server thread. Before sending your first message, Hub checks that Codex confirmed `isolatedDynamicTools` with an empty tool list, a read-only sandbox and no approvals. Older hosts that omit confirmation receive no prompt. For a key account, Hub verifies ephemeral credential storage before passing the key to the private stream, then verifies the login method. |
+| `claude` | Starts Claude Code in safe mode with built-in tools disabled and a strict MCP configuration. Hub checks the empty tool list. |
+| `antigravity` (also `gemini`, `agy`, `google`) | Uses process-specific denial rules for commands, unsandboxed execution, MCP, file operations and web actions. A listed tool may still return a denial. |
+| `local` | Sends chat messages to the registered loopback model without tools. Rejects unexpected tool calls and requires a complete response with `finish_reason: "stop"`. Hub cannot control tools implemented inside a separate model server. |
+
+Grok and Muse Code can still expose additional capabilities after the CLI’s shell controls are applied. Hub returns `RESTRICTED_CHAT_UNSUPPORTED` before submitting a restricted request to either provider. Never resend a restricted request through an agent. The standalone router keeps its existing interface.
 
 ## A two-turn review
 
@@ -26,7 +35,7 @@ Use the private `sessionId` in the result for the next question. This example cl
 }
 ```
 
-For a Gemini review, start again with `"provider": "agy"`. Use the defaults in Manager or specify `account`, `model` and `effort` on the first turn. Never give the handle to another user. Connections to different processes, including separate stdio processes, cannot share a conversation. The single-invocation CLI closes the conversation before returning.
+To get a separate review, call the same tool with a different provider and omit the previous session ID. Use the defaults in Manager or specify `account`, `model` and `effort` on the first turn. Never give the handle to another user. Connections to different processes, including separate stdio processes, cannot share a conversation. The single-invocation CLI closes the conversation before returning.
 
 ## Modes
 
@@ -49,12 +58,29 @@ Hub infers the first mode from `editPath`, then `files`, then plain chat. Choose
 
 A request with `editPath` authorizes the write. Hub saves the model response first and checks the original file again before replacement. If a match is ambiguous or the file changed, inspect the error's `details.responsePath` and `details.applied`. When available, `details.sessionId` lets you correct the proposed edit with the same reviewer. Avoid concurrent external writes during replacement. The final filesystem check and rename are separate operations.
 
-Paths are local to the **Hub host**. Use the exchange folder, an allowed `AI_HUB_WORKSPACES` root or the stdio process's working directory. File paths on a Windows client do not resolve on an Ubuntu server. Provide inline text for remote review when the server has no copy. Keep credentials out of the supplied text and files. Hub rejects binary files, common credential filenames, hard links and final symlinks. The prompt budget per turn, including the file contents and instructions, is 150 KiB for agy and 2 MiB for Claude. Split larger reviews into turns. Hub never automatically grants CLI file access to fit more text.
+Paths are local to the **Hub host**. Use the exchange folder, an allowed `AI_HUB_WORKSPACES` root or the stdio process's working directory. File paths on a Windows client do not resolve on an Ubuntu server. Provide inline text for remote review when the server has no copy. Keep credentials out of the supplied text and files. Hub rejects binary files, common credential filenames, hard links and final symlinks. The prompt budget per turn, including the file contents and instructions, is 150 KiB for agy and 2 MiB for Codex, Claude and local models. Split larger reviews into turns. Hub never automatically grants CLI file access to fit more text.
+
+## Local vision and conversation history
+
+```json
+{
+  "provider": "local",
+  "images": ["/workspace/render.png"],
+  "markdown": "Which character is missing a shadow?"
+}
+```
+
+The server and model must support images. Use up to 16 ordered PNG, JPEG or WebP paths on the Hub host, 32 MiB combined. The result reports `imageCount`. Hub sends the image bytes only for the turn that attaches them. Later turns receive the earlier questions and answers as text. Attach a file again for a second inspection.
+
+Local chat sends the accumulated text to the same endpoint on each turn. Start a new conversation if the next input would take that history above 8 MiB. The server’s context window can be smaller. Hub does not truncate the discussion or add an output token limit. Changes to the local endpoint, model or default effort invalidate the old session.
 
 ## Execution and recovery
 
-- Both providers use an empty working directory and a multi-turn JSON stream. Claude runs with built-in tools disabled, safe mode and a strict MCP configuration. Antigravity applies per-process permission denials for commands, MCP, local file operations and web actions. A tool may still appear in the model's list. `deniedToolCalls` counts observed denials. These are CLI controls, not an OS sandbox. [Claude CLI flags](https://code.claude.com/docs/en/cli-reference) and [Antigravity permissions](https://antigravity.google/docs/permissions/?tab=cli) describe each mechanism.
+- Each restricted CLI starts in an empty directory. `policy` identifies the control applied by that adapter. `deniedToolCalls` counts observed denials. These controls depend on the installed CLI. [Claude CLI flags](https://code.claude.com/docs/en/cli-reference) and [Antigravity permissions](https://antigravity.google/docs/permissions/?tab=cli) describe each mechanism.
 - Every turn has a `nonce`. Repeating a nonce is rejected. Inspect the existing request with `llm_requests` and `mode: "chat"`. The index shows the mode in `permissions` and the saved `responsePath`. It excludes conversation handles. Responses and proposed edits may contain source text.
 - A process can hold 16 conversations, up to six per account. Idle conversations expire in 15 minutes. To close one immediately, pass `action: "close"`, `provider` and `sessionId`. The default turn timeout is 25 minutes. Set `timeoutMs` to adjust it.
+- `CHAT_RESULT_WITHHELD` means the request was submitted but the account or session changed before Hub could return the answer. No edit was applied. Do not submit the turn again automatically.
 - Wait for the previous turn on `CHAT_BUSY`. A session cannot switch accounts, models, reasoning effort or mode. On expiration, cancellation, a changed login or process restart, start a new conversation explicitly. Check a pending edit before resubmitting. Hub never routes that turn to a more permissive agent.
 - For an interactive agent, use `llm_tmux_ask`. A prompt alone cannot enforce a shell restriction there. `trust_required` means a folder decision is needed before submission. Check the folder in the attached terminal. HTTP cannot approve trust. `awaiting_approval` with an active nonce means to inspect the terminal and resume with `llm_tmux_wait` for that nonce. Do not resend the request. If `inputDirty` is set, inspect the draft before releasing the turn. Hub does not send keys to clear it automatically.
+- A managed terminal session with missing ownership information, an incompatible permission level or a disallowed custom command returns `SESSION_POLICY_MISMATCH`. Choose a new session name. Existing work stays in the original terminal.
+- On Windows, Hub normally sends Codex, Grok and Muse the request as a single JSON-escaped line. The terminal cannot treat its embedded line breaks as separate submissions. Claude, Grok and Muse default to capturing the answer from the pane on both platforms. Windows Codex does the same, without requesting an extra writable directory. For large reviews prefer `llm_chat` over terminal capture.
