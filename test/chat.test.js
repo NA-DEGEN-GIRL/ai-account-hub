@@ -253,6 +253,20 @@ test("a result followed by an unexpected tool event cannot report an unsent requ
   }
 });
 
+test("Codex withholds a queued edit if the session fails while draining early events", async (t) => {
+  const { hub, call } = await setup(t);
+  const editPath = path.join(hub.exchange, "queued.txt");
+  await fs.writeFile(editPath, "test-content");
+  const result = await call({ ...astra, editPath, markdown: "QUEUED_LOSS" });
+  assert.equal(result.code, "CHAT_RESULT_WITHHELD", JSON.stringify(result));
+  assert.equal(result.details.submitted, true);
+  assert.equal(result.details.applied, false);
+  assert.equal(result.retryable, false);
+  assert.doesNotMatch(result.error, /no message sent|retry/i);
+  assert.equal(hub.chats.size, 0);
+  assert.equal(await fs.readFile(editPath, "utf8"), "test-content");
+});
+
 test("a late tool event retires idle Claude and Gemini sessions", async (t) => {
   const { hub, call } = await setup(t);
   for (const opts of [claude, neon]) {

@@ -47,7 +47,9 @@ if (args.includes("app-server")) {
         turnId = String(++n);
       const started = { threadId, turn: { id: turnId, status: "inProgress" } };
       if (n === 1) send({ method: "turn/started", params: started });
-      send({ id, result: { turn: started.turn } });
+      const queuedLoss = prompt.includes("QUEUED_LOSS");
+      const confirm = () => send({ id, result: { turn: started.turn } });
+      if (!queuedLoss) confirm();
       if (n !== 1) send({ method: "turn/started", params: started });
       if (prompt.includes("APPROVAL"))
         send({ id: 999, method: "item/commandExecution/requestApproval", params: {} });
@@ -65,7 +67,9 @@ if (args.includes("app-server")) {
           },
         },
       });
-      const text = "reply " + n + " 안녕" + (prompt.includes("test-content") ? " read" : "");
+      const text = queuedLoss
+        ? JSON.stringify({ answer: "updated", changes: [{ before: "test-content", after: "new-content" }] })
+        : "reply " + n + " 안녕" + (prompt.includes("test-content") ? " read" : "");
       send({
         method: "item/completed",
         params: { threadId, turnId, item: { type: "agentMessage", phase: "final_answer", text } },
@@ -80,6 +84,12 @@ if (args.includes("app-server")) {
           },
         },
       });
+      if (queuedLoss) {
+        // The turn RPC arrives last. Drain the result and a stale command
+        // together to exercise loss of isolation before an edit is applied.
+        send({ method: "item/started", params: { threadId, turnId, item: { type: "commandExecution" } } });
+        confirm();
+      }
     } else assert.equal(method, "initialized");
   }
   process.exit(0);
