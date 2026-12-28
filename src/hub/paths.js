@@ -33,19 +33,28 @@ function within(root, file) {
   const rel = path.relative(root, file);
   return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
 }
+// allowedPath preserves the configured spelling of Hub storage. Windows
+// TEMP may contain an 8.3 alias. Expand only the trusted home prefix before
+// comparing a project with native file paths, never a redirected child.
 export function checkProject(hub, dir) {
+  const home = hub.canonicalHome ?? hub.home;
+  const exchange = path.join(home, path.relative(hub.home, hub.exchange));
+  const project =
+    dir && within(hub.exchange, dir) ? path.join(exchange, path.relative(hub.exchange, dir)) : dir;
   if (
     !dir ||
     !path.isAbsolute(dir) ||
-    !path.relative(hub.exchange, dir) ||
-    within(dir, homedir()) ||
-    within(dir, hub.home) ||
-    !path.relative(path.parse(dir).root, dir) ||
-    dir.split(path.sep).some(isProtectedName)
+    !path.relative(exchange, project) ||
+    within(project, homedir()) ||
+    within(project, home) ||
+    !path.relative(path.parse(project).root, project) ||
+    project.split(path.sep).some(isProtectedName) ||
+    path.relative(canonical(project), project)
   )
     throw Error(
       "Agent workspace requires an absolute cwd for a specific permitted project directory. " + pathHelp,
     );
+  return project;
 }
 
 export function allowedPath(hub, filename, http = false, dir = false) {

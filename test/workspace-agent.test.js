@@ -16,6 +16,7 @@ import {
   unresolvedCalls,
 } from "../src/hub/workspace-agent.js";
 import { workspaceTools } from "../src/hub/workspace-tools.js";
+import { checkProject } from "../src/hub/paths.js";
 import { hubSkills, readSkillFile } from "../src/hub/skills.js";
 import { IS_WINDOWS, npmShim } from "./helpers.js";
 
@@ -61,6 +62,18 @@ async function setup(t, nested = false) {
   }
   return { hub, cwd, call, client, audit };
 }
+
+test("use the canonical Hub home for project tools while still rejecting redirected subfolders", async (t) => {
+  const { hub, cwd } = await setup(t);
+  const home = path.join(path.dirname(hub.home), "STORE~1");
+  const alias = { home, canonicalHome: hub.canonicalHome, exchange: path.join(home, "exchange") };
+  const project = path.join(alias.exchange, path.basename(cwd));
+  assert.equal(checkProject(alias, project), await fs.realpath(cwd));
+  assert.throws(() => checkProject(alias, alias.exchange));
+  assert.throws(() => checkProject(alias, hub.canonicalHome));
+  await fs.symlink(hub.exchange, path.join(cwd, "redirect"), IS_WINDOWS ? "junction" : "dir");
+  assert.throws(() => checkProject(alias, path.join(project, "redirect")));
+});
 
 test("only designated agents can explicitly select workspace, with their own absolute project", async (t) => {
   const { call, hub, cwd, client } = await setup(t);

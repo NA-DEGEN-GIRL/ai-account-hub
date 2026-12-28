@@ -215,7 +215,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     )
       throw Error("permissions is only available for managed Claude, Codex and Antigravity agents");
     if (input.permissions === "workspace") {
-      checkProject(hub, args.cwd && path.isAbsolute(input.cwd) ? args.cwd : null);
+      args.cwd = checkProject(hub, args.cwd && path.isAbsolute(input.cwd) ? args.cwd : null);
       if (input.command !== undefined || input.inputMode === "file" || input.outputMode === "file")
         throw Error("Agent workspace uses the built-in launcher and its managed input and output");
       if (name.startsWith("llm_tmux_")) args.inputMode = "paste";

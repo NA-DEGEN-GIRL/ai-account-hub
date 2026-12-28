@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { pathHelp, isProtectedName } from "./paths.js";
+import { checkProject, pathHelp, isProtectedName } from "./paths.js";
 import { hubSkills, readSkillFile } from "./skills.js";
 import { registerWorkspaceRun } from "./workspace-run.js";
 
@@ -109,7 +109,8 @@ const pageOffset = z
   .optional()
   .describe("Continue from nextOffset on the previous page until it is absent.");
 
-export function workspaceRegistry(server, hub, { cwd, audit }) {
+export function workspaceRegistry(server, hub, { cwd: directory, audit }) {
+  const cwd = checkProject(hub, directory);
   const lock =
     "project:" +
     createHash("sha256")
