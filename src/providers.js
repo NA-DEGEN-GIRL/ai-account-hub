@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { agyDenial, claudeReceipt, codexReceipt } from "./hub/agent-events.js";
 import { current } from "./hub/context.js";
 import { localEffort } from "./hub/local-config.js";
 import path from "node:path";
@@ -43,9 +46,12 @@ export const PROVIDERS = {
       ];
     },
     headless({ model, outputPath, permissions }) {
+      const managed = !!current()?.hub;
       return {
+        ...(managed ? codexReceipt() : {}),
         args: [
           "exec",
+          ...(managed ? ["--json"] : []),
           ...(model ? ["-m", model] : []),
           ...(permissions === "full" ? ["--dangerously-bypass-approvals-and-sandbox"] : ["--sandbox", "workspace-write"]),
           "--skip-git-repo-check",
@@ -86,11 +92,13 @@ export const PROVIDERS = {
       ];
     },
     headless({ model, permissions }) {
+      const managed = !!current()?.hub;
       return {
+        ...(managed ? claudeReceipt() : {}),
         args: [
           "-p",
           "--output-format",
-          "text",
+          ...(managed ? ["stream-json", "--verbose"] : ["text"]),
           ...(permissions === "full"
             ? ["--dangerously-skip-permissions"]
             : ["--permission-mode", "dontAsk"]),
@@ -183,6 +191,8 @@ export const PROVIDERS = {
       // Each request owns a separate parser. Drop step updates as they arrive
       // so tool output is never buffered for the whole run or written to disk.
       let result;
+      const denied = new Map();
+      const managed = !!current()?.hub;
       return {
         args,
         input: JSON.stringify({ event: "user", message: { content: prompt } }) + "\n",
@@ -190,11 +200,17 @@ export const PROVIDERS = {
           try {
             const event = JSON.parse(line);
             if (event?.event === "result") result = event.result;
+            const step = event?.step_update;
+            const name = managed && agyDenial(step);
+            if (name) denied.set(step.step_index ?? denied.size, name);
           } catch {
             // Ignore non-JSON startup notices and interrupted lines.
           }
         },
-        parseOutput: (run) => agyResult(run, result)
+        parseOutput: (run) => ({
+          ...agyResult(run, result),
+          ...(denied.size ? { permissionDenials: { count: denied.size, tools: [...new Set(denied.values())] } } : {})
+        })
       };
     }
   },
@@ -237,7 +253,11 @@ function museArgs(model, permissions) {
 export const PERMISSION_LEVELS = ["full", "scoped"];
 export const OUTPUT_MODES = ["file", "pane"];
 
-export function resolvePermissions(provider) {
+export function resolvePermissions(provider, requested) {
+  if (current()?.hub && requested !== undefined) {
+    if (["claude", "antigravity", "codex"].includes(provider) && ["scoped", "workspace"].includes(requested)) return requested;
+    throw new LlmRouterError("Only managed Claude, Codex and Antigravity agents support permissions=scoped or workspace", { sent: false });
+  }
   const override = provider && `LLM_ROUTER_MCP_${providerConfig(provider).envName}_PERMISSIONS`;
   const key = override && process.env[override] ? override : "LLM_ROUTER_MCP_PERMISSIONS";
   const level = current()?.hub ? "scoped" : process.env[key] || "full";
@@ -331,6 +351,8 @@ function describeProvider(provider, defaults) {
       : {}),
     ...(provider.id === "antigravity" ? { headlessInputModes: AGY_INPUT_MODES, inlineLimitBytes: AGY_INLINE_LIMIT } : {}),
     permissions: resolvePermissions(provider.id),
+    ...(current()?.hub && ["claude","codex","antigravity"].includes(provider.id)
+      ? { agentPermissions: ["scoped", "workspace"], workspaceRequiresCwd: true } : {}),
     defaultInputMode: resolveInputMode(provider.id),
     defaultOutputMode: resolveOutputMode(provider.id),
     defaultTmuxCommand: resolveLaunch(provider.id, { model, effort }).display,
@@ -390,6 +412,7 @@ export function resolveInputMode(provider, requestedMode) {
 
 export function resolveOutputMode(provider, requestedMode, permissions = resolvePermissions(provider)) {
   const config = providerConfig(provider);
+  if (permissions === "workspace") return "file";
   const mode =
     requestedMode ||
     process.env[`LLM_ROUTER_MCP_${config.envName}_OUTPUT_MODE`] ||
@@ -406,12 +429,12 @@ export function resolveOutputMode(provider, requestedMode, permissions = resolve
   return mode;
 }
 
-export function buildTmuxArgv(provider, model, stateDir = defaultStateDir(), effort) {
+export function buildTmuxArgv(provider, model, stateDir = defaultStateDir(), effort, { permissions } = {}) {
   const config = providerConfig(provider);
   const selected = resolveModel(config.id, model);
   const argv = config.tmuxArgs(selected, {
     requestDir: requestDirFor(config.id, stateDir),
-    permissions: resolvePermissions(config.id)
+    permissions: resolvePermissions(config.id, permissions)
   });
   return [...argv, ...effortArgs(config.id, resolveEffort(config.id, effort, selected))];
 }
@@ -424,9 +447,15 @@ export function buildTmuxCommand(provider, model) {
   return resolveLaunch(provider, { model }).display;
 }
 
-export function resolveLaunch(provider, { command, model, effort, stateDir } = {}) {
+export function resolveLaunch(provider, { command, model, effort, stateDir, permissions, cwd, sessionName } = {}) {
   const config = providerConfig(provider);
   const custom = command ?? process.env[`LLM_ROUTER_MCP_${config.envName}_CMD`];
+  if (permissions === "workspace") {
+    const policy = {provider:config.id,model,effort,cwd,sessionName,home:current().hub.home,userHome:homedir()};
+    if(custom || !cwd || !sessionName) throw new LlmRouterError("Invalid workspace launch");
+    return {argv:[process.execPath, fileURLToPath(new URL("../bin/workspace-agent.js",import.meta.url)),
+      Buffer.from(JSON.stringify(policy)).toString("base64url")],display:config.executable+" (workspace)",custom:false};
+  }
   if (Array.isArray(custom)) {
     if (custom.length === 0 || custom.some((part) => typeof part !== "string" || part === "")) {
       throw new LlmRouterError("command must be a non-empty string or a list of non-empty strings", {
@@ -439,8 +468,9 @@ export function resolveLaunch(provider, { command, model, effort, stateDir } = {
     // One argument: tmux runs it through its default-shell.
     return { argv: [custom], display: custom, custom: true };
   }
-  const argv = buildTmuxArgv(provider, model, stateDir, effort);
-  return { argv, display: argv.map(shellQuote).join(" "), custom: false };
+  const argv = buildTmuxArgv(provider, model, stateDir, effort, { permissions });
+  const display = argv.map(shellQuote).join(" ");
+  return { argv, display, custom: false };
 }
 
 export function filePointerLine(promptPath) {

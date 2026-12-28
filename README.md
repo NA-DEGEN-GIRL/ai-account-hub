@@ -115,6 +115,23 @@ Grok and Muse Code still offer tools outside Hub’s control. You can use them f
 
 The first turn fixes the account, model, reasoning effort and mode. The session ends after 15 idle minutes, on cancellation or when the Hub process exits. [See examples, limits and recovery steps](docs/chat.md). Use `llm_tmux_ask` for interactive work that needs a terminal.
 
+## Give an agent a project and Hub tools
+
+Ask Claude, Codex or Gemini to **watch a gameplay clip, create a sound effect and run the project's tests**. Choose `permissions: "workspace"` and supply the absolute path of a permitted project on the Hub host. For example, call `llm_headless_ask` with the following arguments.
+
+```json
+{
+  "provider": "claude",
+  "permissions": "workspace",
+  "cwd": "D:/projects/my-game",
+  "markdown": "Use Hub to inspect intro.mp4. Make a short sound for the first impact and save the cue time and sound path in cues.md."
+}
+```
+
+The agent can read and write project files, run sandboxed commands, consult all four Hub skills, check accounts and use media and status tools. It cannot call another `llm_*` tool. Requested media uses your configured routes and can incur charges.
+
+For a continuing session, repeat the same `permissions` and `cwd` on `llm_tmux_start`, `llm_tmux_send` and `llm_tmux_ask`. The default stays `scoped`. Use `llm_chat` for review without shell access. [See command requirements and how to recover a blocked turn](docs/chat.md#project-agents).
+
 ## Local models
 
 Start an OpenAI-compatible model server on the machine running Hub. In **모델 · CLI → 로컬 모델**, add or edit a model. Enter a base URL such as `http://localhost:8000/v1`, fetch the list and select a model ID. Adjust the port and ID for your server. You can also enter the ID manually while the server is offline.
@@ -349,6 +366,23 @@ Grok과 Muse Code에는 Hub가 통제할 수 없는 도구가 남아 있어 일�
 | 후속 질문 | 같은 공급자 이름과 앞서 받은 `sessionId` |
 
 처음 선택한 계정, 모델, 추론 강도, 작업 모드는 대화가 끝날 때까지 유지됩니다. 15분 동안 사용하지 않거나, 요청을 취소하거나, Hub 프로세스가 종료되면 대화가 끝납니다. 셸이 필요한 개발 작업에는 기존 `llm_tmux_ask`를 사용합니다. [사용 예시와 복구 방법](docs/chat.md)을 참고하세요.
+
+## 에이전트에 프로젝트 작업과 Hub 도구 맡기기
+
+Claude, Codex, Gemini에 **게임 영상을 보고 충돌 시점에 맞는 효과음을 만든 뒤 프로젝트 테스트까지 실행해 달라**고 할 수 있습니다. `permissions`를 `workspace`로 지정하고 Hub가 실행되는 컴퓨터에서 접근 가능한 프로젝트의 절대 경로를 `cwd`에 넣습니다. 다음은 `llm_headless_ask` 호출 예시입니다.
+
+```json
+{
+  "provider": "claude",
+  "permissions": "workspace",
+  "cwd": "D:/projects/my-game",
+  "markdown": "Hub로 intro.mp4를 분석해 첫 충돌에 쓸 짧은 효과음을 만들고, 재생 시점과 소리 파일 경로를 cues.md에 적어 줘."
+}
+```
+
+세 모델이 프로젝트 파일을 읽고 쓰고 격리된 환경에서 명령을 실행할 수 있습니다. Hub 스킬 4개와 계정 조회, 미디어 생성·분석, 상태 조회를 직접 사용합니다. 다른 모델을 다시 부르는 `llm_*` 도구는 제공하지 않습니다. 미디어 작업에는 설정된 계정이 쓰이며 비용이 발생할 수 있습니다.
+
+대화를 이어갈 때는 `llm_tmux_start`, `llm_tmux_send`, `llm_tmux_ask`에 같은 `permissions`와 `cwd`를 계속 넣습니다. 생략하면 기본 권한은 `scoped`입니다. 셸 없는 검토에는 `llm_chat`을 사용하세요. [명령 실행 조건과 거부된 작업 확인 방법](docs/chat.md#project-agents)을 참고하세요.
 
 ## 로컬 모델
 

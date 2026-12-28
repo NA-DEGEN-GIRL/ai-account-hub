@@ -113,6 +113,11 @@ if (args.includes("--input-format") && args[args.indexOf("--input-format") + 1] 
     // Codex prints a transcript on stdout and the final message to the file.
     fs.writeFileSync(args[outputIndex + 1], answer(prompt, "headless", "last message"));
     process.stdout.write(`fake transcript\n${answer(prompt, "headless", "stdout")}`);
+  } else if (args.includes("-p") && args.includes("stream-json")) {
+    console.log(JSON.stringify({
+      type: "result", subtype: "success", is_error: false,
+      permission_denials: [], result: answer(prompt, "headless")
+    }));
   } else {
     process.stdout.write(answer(prompt, "headless"));
   }

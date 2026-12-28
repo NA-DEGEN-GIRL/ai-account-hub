@@ -18,7 +18,7 @@ import { routeVideo } from "./videos.js";
 import { LlmRouterError, normalizeTimeout, throwIfAborted } from "../runtime.js";
 import { acquire, pin, pinned, serialized, unpin, withCliUse } from "./locks.js";
 import { bindChat } from "./chat.js";
-import { scopedInput } from "./paths.js";
+import { scopedInput, checkProject, pathHelp } from "./paths.js";
 import { localEffort, normalizeLocalModel } from "./local-config.js";
 
 const direct = new Set([
@@ -208,6 +208,19 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   if (["llm_headless_ask", "llm_chat"].includes(name) && input.images !== undefined && input.provider !== "local")
     throw Error(name + " images require provider=local");
   const args = scopedInput(hub, input, http);
+  if (input.permissions !== undefined) {
+    if (
+      !["claude", "codex", "antigravity"].includes(normalizeProvider(input.provider)) ||
+      !["llm_headless_ask", "llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"].includes(name)
+    )
+      throw Error("permissions is only available for managed Claude, Codex and Antigravity agents");
+    if (input.permissions === "workspace") {
+      checkProject(hub, args.cwd && path.isAbsolute(input.cwd) ? args.cwd : null);
+      if (input.command !== undefined || input.inputMode === "file" || input.outputMode === "file")
+        throw Error("Agent workspace uses the built-in launcher and its managed input and output");
+      if (name.startsWith("llm_tmux_")) args.inputMode = "paste";
+    }
+  }
   if (["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"].includes(name))
     args.allowCustom = !http && process.env.AI_HUB_ALLOW_COMMANDS === "1";
   if (args.account) args.account = hub.resolveId(args.account);
@@ -219,7 +232,7 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     name === "video_understand" &&
     [input.videoPath, input.comparePath].some((file) => file && !path.isAbsolute(file))
   )
-    throw Error("Provide an absolute video path on the MCP host");
+    throw Error("Provide an absolute video path on the MCP host. " + pathHelp);
   const call = () =>
     handler(
       args,

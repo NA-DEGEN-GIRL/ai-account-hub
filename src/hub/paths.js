@@ -1,5 +1,31 @@
+import { homedir } from "node:os";
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
+
+export const protectedProjectNames = [
+  ".env",
+  ".env.*",
+  ".private",
+  ".ssh",
+  ".gnupg",
+  ".grok",
+  ".config",
+  ".aws",
+  ".git",
+  ".agents",
+  ".claude",
+  ".codex",
+  ".gemini",
+  ".mcp.json",
+  "auth.json",
+  "*.secret",
+];
+export function isProtectedName(name) {
+  const lower = name.toLowerCase();
+  return protectedProjectNames.includes(lower) || lower.startsWith(".env.") || lower.endsWith(".secret");
+}
+export const pathHelp =
+  "Copy the selected file into the project working folder or the Hub exchange folder and use its absolute path.";
 
 const canonical = process.platform === "win32" ? realpathSync.native : realpathSync;
 
@@ -7,6 +33,21 @@ function within(root, file) {
   const rel = path.relative(root, file);
   return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
 }
+export function checkProject(hub, dir) {
+  if (
+    !dir ||
+    !path.isAbsolute(dir) ||
+    !path.relative(hub.exchange, dir) ||
+    within(dir, homedir()) ||
+    within(dir, hub.home) ||
+    !path.relative(path.parse(dir).root, dir) ||
+    dir.split(path.sep).some(isProtectedName)
+  )
+    throw Error(
+      "Agent workspace requires an absolute cwd for a specific permitted project directory. " + pathHelp,
+    );
+}
+
 export function allowedPath(hub, filename, http = false, dir = false) {
   if (
     typeof filename !== "string" ||
@@ -14,7 +55,7 @@ export function allowedPath(hub, filename, http = false, dir = false) {
     /^[\\/]{2}|^[a-z]+:\/\//i.test(filename) ||
     (process.platform === "win32" && /:/.test(filename.replace(/^[a-z]:/i, "")))
   )
-    throw Error("Use a local file path on this host");
+    throw Error("Use a local file path on this host. " + pathHelp);
   const target = path.resolve(filename);
   const allowedRoots = (process.env.AI_HUB_WORKSPACES || "").split(path.delimiter).filter(Boolean);
   if (!http) allowedRoots.push(process.cwd());
@@ -23,7 +64,9 @@ export function allowedPath(hub, filename, http = false, dir = false) {
     : ["inputs", "media", "images", "analysis", "responses"].map((k) => path.join(hub.state, k));
   const denied = () =>
     Error(
-      "Path outside permitted workspaces or unavailable. Use the exchange directory or configure AI_HUB_WORKSPACES.",
+      "Path outside permitted workspaces or unavailable. " +
+        pathHelp +
+        " Hosts can also configure AI_HUB_WORKSPACES.",
     );
   // Hosts may return a canonical path for a configured junction or symlink.
   // Resolve trusted roots only, before looking at any caller-supplied path.
@@ -46,17 +89,15 @@ export function allowedPath(hub, filename, http = false, dir = false) {
     if (st.isSymbolicLink() || !(dir ? st.isDirectory() : st.isFile()))
       throw Error("Expected regular local " + (dir ? "directory" : "file"));
     const resolved = canonical(target);
-    if (published.some((p) => within(p, resolved))) return path.join(hub.home, path.relative(home, resolved));
+    const outputRoot = published.find((p) => within(p, resolved));
+    if (outputRoot) {
+      if (path.relative(outputRoot, resolved).split(path.sep).some(isProtectedName)) throw denied();
+      return path.join(hub.home, path.relative(home, resolved));
+    }
     if (
       within(home, resolved) ||
       (dir && within(resolved, home)) ||
-      resolved
-        .split(path.sep)
-        .some((s) =>
-          /^(?:\.ssh|\.aws|\.gnupg|\.grok|\.gemini|\.claude|\.codex|\.config|\.env(?:\..*)?|auth\.json|.*\.secret)$/i.test(
-            s,
-          ),
-        ) ||
+      resolved.split(path.sep).some(isProtectedName) ||
       !roots.some((root) => within(root, resolved))
     )
       throw Error(

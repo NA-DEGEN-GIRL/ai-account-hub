@@ -14,7 +14,7 @@ import { PROVIDERS, normalizeHeadlessProvider, requestDirFor } from "./providers
 const fields = [
   "accountId",
   "nonce", "mode", "provider", "sessionName", "sessionId", "startedAt", "finishedAt", "status",
-  "lastBlocker", "model", "requestedModel", "runningModel", "confirmedModel", "effort", "requestedEffort", "appliedEffort", "permissions", "inputMode", "outputMode",
+  "deniedTools", "permissionDenials", "toolCalls", "lastBlocker", "model", "requestedModel", "runningModel", "confirmedModel", "effort", "requestedEffort", "appliedEffort", "permissions", "inputMode", "outputMode",
   "promptBytes", "inputEndConfirmed", "inputPath", "promptPath", "cwd", "answerPath", "responsePath",
   "rawResponsePath", "fallbackPath", "videoPath", "elapsedMs", "exitCode", "exitStatus", "started", "timedOut", "cancelled", "recovered"
 ];
@@ -96,7 +96,7 @@ export async function reserveRequest(dir, fields) {
 // reported a lost session. It may already be published before the final
 // metadata update, or survive a crash between those two writes.
 async function published(dir, item) {
-  if (item?.mode !== "tmux" || item.status === "completed") return item;
+  if (item?.mode !== "tmux" || item.status === "completed" || item.permissions === "workspace") return item;
   if (!Object.hasOwn(PROVIDERS, item.provider)) return item;
   validateNonce(item.nonce);
   const responsePath = path.resolve(dir, "../..", "responses", item.provider, safeFilePart(item.nonce) + ".response.md");
@@ -237,8 +237,8 @@ export async function pruneState(stateDir = defaultStateDir(), days = retentionD
       }
     }
   };
-  for (const sub of ["inputs", "requests", "responses", "media", "video-jobs"]) {
-    await walk(path.join(path.resolve(stateDir), sub), sub === "media");
+  for (const sub of ["inputs", "requests", "responses", "media", "video-jobs", "workspace-agents"]) {
+    await walk(path.join(path.resolve(stateDir), sub), sub === "media" || sub === "workspace-agents");
   }
   return { removed };
 }

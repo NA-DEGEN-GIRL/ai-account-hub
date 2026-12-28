@@ -4,6 +4,7 @@ import { soundSchema, generateSound, soundStatus, soundReply } from "./hub/sound
 import { analysisSchema, analyze } from "./hub/analysis.js";
 import { jobQuery, lookupJob } from "./hub/jobs.js";
 import { chat, chatFields } from "./hub/chat.js";
+import { mediaTools, workspaceRegistry } from "./hub/workspace-tools.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
 import { registerHubSkills } from "./hub/skills.js";
 import { videoSchema } from "./hub/videos.js";
@@ -167,7 +168,7 @@ const outputModeSchema = z
     "Read the answer from a Markdown file or the tmux pane between the markers. See llm_list_providers for host defaults. Pane capture needs no file-write permission.",
   );
 
-export function createServer(hub, { http = false, waitForSound = false, oneShot = false } = {}) {
+export function createServer(hub, { http = false, waitForSound = false, oneShot = false, workspace } = {}) {
   const server = new McpServer({
     name: hub ? "ai-account-hub" : "llm-router-mcp",
     version,
@@ -178,7 +179,9 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
         .describe(providerSchema.description + " Use local for a model registered on this Hub host.")
     : providerSchema;
 
+  const registerTool = workspace ? workspaceRegistry(server, hub, workspace) : server.registerTool.bind(server);
   const register = (name, spec, handler) => {
+    if (workspace && !mediaTools.includes(name)) return;
     const managed = hub ? managedSchema(name, spec) : spec;
     const mediaRequest = [
       "llm_muse_video",
@@ -195,7 +198,13 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
         " Proceed with requested outputs on configured routes without asking again solely for cost or quota. Respect explicit limits. Check uncertain jobs without resubmitting.";
     // A silently stripped mask, reference or interval could change a paid request.
     if (hub && ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask", "llm_headless_ask"].includes(name)) {
-      managed.description = "Prefer llm_chat for Codex, Claude, Gemini or local conversation, review and no-shell edits. CLI agent tools may run commands even if the prompt forbids it. " + managed.description;
+      managed.inputSchema.permissions = z.enum(["scoped", "workspace"]).optional().describe(
+        "Managed Claude, Codex or Antigravity agents only. Default scoped. For project commands or Hub media, use workspace with a specific allowed cwd on every call. Commands run via the local Codex sandbox. No direct shell or automatic folder trust. Use llm_chat for no-shell work.",
+      );
+      managed.description =
+        "Prefer llm_chat for Codex, Claude, Gemini or local conversation, review and no-shell edits. CLI agent tools may run commands even if the prompt forbids it. " +
+        "For a Claude, Codex or Gemini agent that needs Hub media or project tools, set permissions=workspace and an absolute cwd on every turn. Inspect toolCalls and deniedTools. " +
+        managed.description;
     }
     if (hub && (mediaRequest || name === "video_status" || name === "sound_status" || name === "llm_chat"))
       managed.inputSchema = z.strictObject(managed.inputSchema);
@@ -221,7 +230,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
           Object.fromEntries(Object.entries(args).filter(([key]) => Object.hasOwn(shape, key))),
         );
     }
-    return server.registerTool(
+    return registerTool(
       name,
       managed,
       tool(hub ? (args, extra) => dispatch(hub, name, args, extra, handler, http) : handler, hub, name, waitForSound),
@@ -791,9 +800,9 @@ export function startRetention(hub) {
   prune();
   return setInterval(prune, 60 * 60 * 1000).unref();
 }
-export async function main(hub) {
-  const server = createServer(hub);
-  startRetention(hub);
+export async function main(hub, { workspace } = {}) {
+  const server = createServer(hub, { workspace, waitForSound: !!workspace });
+  if (!workspace) startRetention(hub);
 
   // Stop waiting and probing on disconnect. Once a paid execution has entered
   // its handler, preserve the result even if its caller has gone away.

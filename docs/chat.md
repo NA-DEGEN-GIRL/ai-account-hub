@@ -74,6 +74,32 @@ The server and model must support images. Use up to 16 ordered PNG, JPEG or WebP
 
 Local chat sends the accumulated text to the same endpoint on each turn. Start a new conversation if the next input would take that history above 8 MiB. The server’s context window can be smaller. Hub does not truncate the discussion or add an output token limit. Changes to the local endpoint, model or default effort invalidate the old session.
 
+## Project agents
+
+For work that needs project access or Hub media, call `llm_headless_ask` once or use a named tmux session. The workspace option is available to managed `codex`, `claude` and `antigravity` agents. The `llm_chat` modes above remain separate.
+
+1. Set `permissions` to `workspace` and `cwd` to an existing, absolute project directory on the Hub host. Choose a permitted folder under `AI_HUB_WORKSPACES`, the stdio working directory or a project subfolder in the Hub exchange. Never select a drive, user home or the shared exchange root.
+2. For tmux, repeat the provider, session name, permission and folder on each start, ask or send. The pane runs a managed turn handler that resumes the provider conversation. A different project or permission requires a fresh session. A wait uses the existing nonce.
+3. In the result, inspect `toolCalls` for actual calls, status, job nonces and command exit codes. A recorded permission denial sets `status` to `blocked` and lists the tool in `deniedTools`, even when the CLI returned a partial answer and exit code zero. Check `llm_requests` or repeat `llm_tmux_wait` to recover the record. A `started` entry without a final status means the outcome is unknown. Check the relevant status tool with the same nonce or idempotency key before retrying a media job.
+
+Each agent connects to a private MCP with the following tools.
+
+| Purpose | Tools |
+| --- | --- |
+| Read a released Hub skill or reference | `workspace_skill` |
+| Work in the assigned directory | `workspace_read`, `workspace_write`, `workspace_run` |
+| Check available routes | `hub_accounts` |
+| Sound | `sound_generate`, `sound_extend`, `sound_status` |
+| Images | `image_generate`, `image_edit`, `image_status` |
+| Video analysis | `video_understand`, `analysis_status` |
+| Video generation | `video_generate`, `video_status` |
+
+Use project-relative paths for UTF-8 file operations. Read up to 512 KiB per file and follow `nextOffset` through the last page. Writes replace the file and require an existing parent directory. Protected files such as `.env`, authentication data and repository settings are excluded. For media, use absolute paths. If a source is outside the permitted directories, copy only the intended input into the working folder or the Hub exchange folder on that host. Use the project folder for text and commands.
+
+`workspace_run` takes an argument array such as `["node", "--test"]`. It uses the installed Codex CLI sandbox for all three providers, without making a model request. The host needs compatible Linux isolation or Windows MXC. The sandbox limits writes to the project, allows the runtime and essential system files, and disables network access. Hub probes the boundary before running a command. If isolation is unavailable the command is refused. There is no fallback to the host shell. Command output is limited to 128 KiB, with a two-minute default timeout and a ten-minute maximum.
+
+The audit records tool names and outcomes without tool arguments. It cannot infer permission errors swallowed by a program or omitted by the CLI. Legacy interactive `scoped` sessions may only show a terminal prompt. Never assume a file was written just because an agent replied. Direct project agents may call Hub media tools. Only Hub’s internal generation and analysis workers must avoid calling Hub again.
+
 ## Execution and recovery
 
 - Each restricted CLI starts in an empty directory. `policy` identifies the control applied by that adapter. `deniedToolCalls` counts observed denials. These controls depend on the installed CLI. [Claude CLI flags](https://code.claude.com/docs/en/cli-reference) and [Antigravity permissions](https://antigravity.google/docs/permissions/?tab=cli) describe each mechanism.

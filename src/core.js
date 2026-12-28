@@ -1,3 +1,5 @@
+import { workspaceTurn, workspaceOutcome } from "./hub/workspace-agent.js";
+import { pathHelp } from "./hub/paths.js";
 import { current } from "./hub/context.js";
 import { requestOwners } from "./hub/call-id-view.js";
 import { askLocal } from "./hub/local-chat.js";
@@ -321,7 +323,10 @@ async function openSession(options) {
   let created = false;
   let launch = null;
   let modelMismatch = null;
+  const permissions = resolvePermissions(provider, options.permissions);
   const customCommand = options.command ?? process.env[`LLM_ROUTER_MCP_${config.envName}_CMD`];
+  if (permissions === "workspace" && (!options.cwd || customCommand))
+    throw new LlmRouterError("Agent workspace requires cwd and the built-in launcher", { sent: false });
   if (!info && customCommand && options.allowCustom === false)
     throw new LlmRouterError("Custom command is disabled for this Hub connection", { sent: false });
   const launchOptions = !info && !customCommand && options.launchDefaults
@@ -340,7 +345,8 @@ async function openSession(options) {
       !envCwd &&
       (provider !== "codex" || (await pathExists(path.join(cwd, ".git"))));
     const trust = options.trustCwd ?? managed;
-    launch = resolveLaunch(provider, { ...launchOptions, stateDir });
+    launch = resolveLaunch(provider, { ...launchOptions, stateDir, sessionName, cwd,
+      ...(permissions === "workspace" ? {model:selected,effort} : {}) });
     if (launch.custom && options.effort !== undefined) {
       throw new LlmRouterError("Set effort directly in the custom tmux command");
     }
@@ -366,7 +372,7 @@ async function openSession(options) {
           "-s",
           sessionName,
           "-c",
-          cwd.replaceAll("#", "##"),
+          (permissions === "workspace" ? requestDirFor(provider,stateDir) : cwd).replaceAll("#", "##"),
           ...(await hostEnvOverrides(version)),
           "--",
           ...launch.argv,
@@ -418,7 +424,7 @@ async function openSession(options) {
           "-t",
           target,
           "@llm_router_permissions",
-          launch.custom ? "" : resolvePermissions(provider),
+          launch.custom ? "" : permissions,
           ";",
           "set-option",
           "-t",
@@ -457,7 +463,8 @@ async function openSession(options) {
   // unmarked pane, or a session from another Hub state directory.
   if (current()?.hub && (!info.provider || !info.requestDir ||
       path.relative(path.resolve(info.requestDir), requestDirFor(provider, stateDir)) !== "" ||
-      (info.custom !== "1" && info.permissions !== "scoped") ||
+      (info.custom !== "1" && info.permissions !== permissions) ||
+      (permissions === "workspace" && (info.custom === "1" || !info.cwd || path.relative(info.cwd, options.cwd) !== "")) ||
       (info.custom === "1" && options.allowCustom === false))) {
     throw new LlmRouterError("Incompatible tmux permissions or ownership. Start a new sessionName. Nothing sent.", {
       code: "SESSION_POLICY_MISMATCH", sessionName, sent: false, retryable: false,
@@ -498,7 +505,7 @@ async function openSession(options) {
           // The full time for a start the router began (perhaps in a call that
           // was cancelled); a short look at a session it knows nothing about.
           timeoutMs: created || info.custom ? timeoutMs : Math.min(timeoutMs, REATTACH_TIMEOUT_MS),
-          readyPattern: readyPatternFor(config, custom),
+          readyPattern: readyPatternFor(config, custom, permissions),
           trustCwd,
           allowBypass: !current()?.hub && !custom && info.permissions === "full",
           signal: options.signal
@@ -513,7 +520,7 @@ async function openSession(options) {
 
   const paneText = readiness.paneText || (await safeCapture(sessionName, 80));
   // Ready is a startup milestone, not permission to type over a later menu.
-  if (readiness.ready && hasPendingPrompt(paneText, readyPatternFor(config, custom))) {
+  if (readiness.ready && hasPendingPrompt(paneText, readyPatternFor(config, custom, permissions))) {
     readiness.ready = false;
     readiness.blocker = "dialog";
   }
@@ -628,6 +635,7 @@ export async function sendInput(options = {}) {
       provider,
       sessionName,
       command: options.command,
+      permissions: options.permissions,
       cwd: options.cwd,
       // timeoutMs is for the answer; starting gets its own minute.
       timeoutMs: DEFAULT_READY_TIMEOUT_MS,
@@ -666,7 +674,7 @@ export async function sendInput(options = {}) {
       if (!previous.completed) throw busy(sessionName, { provider, nonce: session.activeNonce });
     }
     const screen = await capturePaneText(sessionName, null);
-    if (hasPendingPrompt(screen, readyPatternFor(config, session.custom))) {
+    if (hasPendingPrompt(screen, readyPatternFor(config, session.custom, session.permissions))) {
       throw new LlmRouterError(
         `${config.displayName} is waiting for an answer on its screen; attach with "${session.attachCommand}" and answer it, then retry.`,
         { ...session, ...startupBlock("dialog"), blocker: "prompt", paneTail: tailLines(screen, 40) }
@@ -715,10 +723,13 @@ export async function sendInput(options = {}) {
     let pasting = false;
     try {
       record = await reserveRequest(requestDir, metadata);
-      await writePrivateFile(promptPath, prompt);
+      await writePrivateFile(promptPath, session.permissions === "workspace" ? markdown : prompt);
 
       let pastePath = promptPath;
-      if (inputMode === "file") {
+      if (session.permissions === "workspace") {
+        pastePath = path.join(requestDir, `${safeFilePart(nonce)}.line.txt`);
+        await writePrivateFile(pastePath, "hub-turn " + nonce);
+      } else if (inputMode === "file") {
         pastePath = path.join(requestDir, `${safeFilePart(nonce)}.line.txt`);
         await writePrivateFile(pastePath, filePointerLine(promptPath));
       } else if (IS_WINDOWS && current()?.hub && ["codex", "grok", "muse"].includes(provider) && !session.custom) {
@@ -730,7 +741,7 @@ export async function sendInput(options = {}) {
 
       const submitted = await submitToTmux({
         sessionName,
-        readyPattern: readyPatternFor(config, session.custom),
+        readyPattern: readyPatternFor(config, session.custom, session.permissions),
         pastePath,
         onPaste: () => { pasting = true; },
         nonce,
@@ -851,7 +862,7 @@ export async function waitForResponse(options = {}) {
 
   validateSessionName(sessionName);
   const sessionInfo = await initialWaitPane(sessionName);
-  const readyPattern = readyPatternFor(config, isCustomSession(sessionInfo, config));
+  const readyPattern = readyPatternFor(config, isCustomSession(sessionInfo, config), sessionInfo?.permissions);
   const promptIsStable = createPromptDetector(readyPattern);
   const requestDir = sessionInfo?.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir());
   if (sessionInfo?.provider && sessionInfo.provider !== provider) {
@@ -886,10 +897,11 @@ export async function waitForResponse(options = {}) {
       ...summary(latest), provider, sessionName, nonce, startMarker, doneMarker,
       started: latest.started ?? latest.status === "completed", timedOut: false, cancelled: false, recovered: true
     };
-    if (latest.status === "completed" || latest.status === "answer_missing") {
+    const workspace = latest.permissions === "workspace" && ["failed", "blocked", "timed_out", "cancelled"].includes(latest.status);
+    if (latest.status === "completed" || latest.status === "answer_missing" || workspace) {
       const responsePath = path.join(stateDir, "responses", provider, safeFilePart(nonce) + ".response.md");
       let answer = await readAnswerFile(responsePath);
-      if (answer === null && expectFile) {
+      if (!workspace && answer === null && expectFile) {
         const late = await readAnswerFile(answerPath);
         if (late !== null) {
           const response = await writeResponseFile({ provider, stateDir, nonce, answer: late });
@@ -905,7 +917,13 @@ export async function waitForResponse(options = {}) {
         ...base, completed: true, answerMissing: answer === null, answer,
         answerSource: answer === null ? null : "saved", responsePath: answer === null ? null : responsePath,
         responseBytes: answer === null ? 0 : Buffer.byteLength(answer + "\n"),
-        status: answer === null ? "answer_missing" : "completed",
+        status: workspace ? latest.status : answer === null ? "answer_missing" : "completed",
+        ...(workspace ? {
+          ok: false, success: false, retryable: false,
+          timedOut: latest.status === "timed_out", cancelled: latest.status === "cancelled",
+          error: "Workspace turn " + latest.status + ". Check toolCalls and deniedTools."
+        } : {}),
+        ...(workspace && latest.status === "blocked" && latest.permissionDenials ? workspaceOutcome(latest) : {}),
         ...(answer === null ? { error: "The answer is unavailable", expectedAnswerPath: expectFile ? answerPath : null } : {})
       });
     }
@@ -1018,6 +1036,14 @@ export async function waitForResponse(options = {}) {
         if (collected) return collected;
       }
       const answerSource = fileAnswer !== null ? "file" : answer !== null ? "pane" : null;
+      let workspace = {};
+      if (record?.permissions === "workspace") {
+        try {
+          workspace = JSON.parse(await fs.readFile(path.join(requestDir, safeFilePart(nonce)+".workspace.json"), "utf8"));
+        } catch {
+          workspace = {status:"failed",ok:false,success:false,error:"Missing workspace receipt. Inspect before retrying."};
+        }
+      }
       const response = await writeResponseFile({ provider, stateDir, nonce, answer });
       answer = response.answer ?? answer;
       const fallbackPath = answer !== null
@@ -1044,6 +1070,7 @@ export async function waitForResponse(options = {}) {
         expectedAnswerPath: expectFile ? answerPath : null,
         ...(answer === null ? { error: "Done marker found but no answer was available" } : {}),
         answerSource,
+        ...workspace,
         answerPath: fileAnswer !== null ? answerPath : null,
         startMarker,
         doneMarker,
@@ -1136,7 +1163,7 @@ export async function waitForStart(options = {}) {
   const info = await initialWaitPane(sessionName);
   const dir = info?.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir());
   const record = current()?.account && await sessionRequest(dir, nonce, provider, sessionName);
-  const readyPattern = readyPatternFor(config, isCustomSession(info, config));
+  const readyPattern = readyPatternFor(config, isCustomSession(info, config), info?.permissions);
 
   const result = (state) => ({
     provider,
@@ -1270,7 +1297,7 @@ export async function headlessAsk(options = {}) {
   const { inputPath, markdown } = await readInput(options, provider, stateDir);
   // A video run has a native tool receipt and an MP4. Requesting a text
   // start marker before any action can end the headless turn prematurely.
-  let prompt = options.museVideo && provider === "muse" ? markdown : buildPrompt({
+  let prompt = options.permissions === "workspace" || (options.museVideo && provider === "muse") ? markdown : buildPrompt({
     provider,
     mode: "headless",
     inputPath,
@@ -1290,7 +1317,8 @@ export async function headlessAsk(options = {}) {
   await ensurePrivateDir(requestDir);
   await ensurePrivateDir(responseDir);
   const promptPath = path.join(requestDir, `${safeFilePart(nonce)}.headless.prompt.md`);
-  const { inputMode, checkEnd } = headlessInput(provider, options.inputMode, Buffer.byteLength(prompt));
+  const { inputMode, checkEnd } = options.permissions === "workspace"
+    ? {inputMode:"workspace",checkEnd:false} : headlessInput(provider, options.inputMode, Buffer.byteLength(prompt));
   const receipt = checkEnd ? "ROUTER_INPUT_END_" + crypto.randomUUID() : null;
   if (receipt) {
     prompt += "\nVerification line. After reading the entire request, print this exact token on its own line " +
@@ -1308,14 +1336,17 @@ export async function headlessAsk(options = {}) {
   const metadata = {
     provider, nonce, mode: options.museVideo ? "muse-agent" : "headless", cwd, inputPath, promptPath,
     inputMode, promptBytes, model: model || "CLI default/latest", requestedModel: options.model ?? null,
-    runningModel: model || null, effort, permissions: options.museVideo ? "scoped" : resolvePermissions(provider)
+    runningModel: model || null, effort, permissions: options.museVideo ? "scoped" : resolvePermissions(provider, options.permissions)
   };
   return trackRequest(requestDir, metadata, async () => {
     await writePrivateFile(promptPath, prompt);
     options.onPrepared?.();
     const run = await withHeadlessProgress(config, options.onProgress, () =>
-      runHeadlessProvider({
+      metadata.permissions === "workspace" ? workspaceTurn({
+        provider, model, effort, home: current().hub.home, cwd, prompt:markdown, timeoutMs, signal:options.signal
+      }) : runHeadlessProvider({
         provider, model, effort, inputMode, checkEnd,
+        permissions: metadata.permissions,
         prompt,
         promptPath,
         outputPath: path.join(responseDir, `${safeFilePart(nonce)}.last-message.md`),
@@ -1341,8 +1372,9 @@ export async function headlessAsk(options = {}) {
     const found = locateMarkers(output, startMarker, doneMarker, { raw: true });
     const clean = receipt ? output.replaceAll(receipt, "") : output;
     const body = headlessAnswer(clean, startMarker, doneMarker).trimEnd();
-    const success = run.code === 0 && !run.protocolError && Boolean(body.trim());
-    const answer = success ? body : null;
+    const denied = !run.timedOut && !run.cancelled && run.permissionDenials;
+    const success = run.code === 0 && !run.protocolError && !denied && Boolean(body.trim());
+    const answer = success || denied || metadata.permissions === "workspace" ? body || null : null;
     const response = await writeResponseFile({ provider, stateDir, nonce, answer });
 
     return publicResult({
@@ -1359,8 +1391,14 @@ export async function headlessAsk(options = {}) {
         : "Large agy prompt sent by file. The end token is missing. Treat coverage as unverified and split the input if needed." } : {}),
       ...(!success ? { error: run.timedOut ? "CLI timed out" : run.cancelled ? "CLI cancelled" :
         run.protocolError ? "CLI reported a protocol error" : run.code !== 0 ? "CLI exited with status " + run.code : "Empty CLI answer" } : {}),
+      ...(metadata.permissions === "workspace" ? workspaceOutcome(run) : {}),
+      ...(denied && metadata.permissions !== "workspace" ? {
+        status: "blocked", code: "PERMISSION_DENIED", permissionDenials: denied, deniedTools:denied.tools,
+        error: "The agent was denied tool access: " + denied.tools.join(", ") + ". Any returned answer is partial." +
+          (denied.tools.some((tool) => /read|file|write|edit/i.test(tool)) ? " " + pathHelp : "")
+      } : {}),
       command: run.command,
-      args: run.args.map(summarizeArg),
+      args: metadata.permissions === "workspace" ? ["workspace"] : run.args.map(summarizeArg),
       exitCode: run.code,
       success,
       timedOut: Boolean(run.timedOut),
@@ -1414,7 +1452,7 @@ export async function status(options = {}) {
     currentCommand: info?.currentCommand || null,
     ...(info && !info.dead ? startupBlock(
       (info.ready !== "1" && detectStartupDialog(pane)?.kind) ||
-        (hasPendingPrompt(pane, readyPatternFor(providerConfig(provider), isCustomSession(info, providerConfig(provider)))) && "dialog"),
+        (hasPendingPrompt(pane, readyPatternFor(providerConfig(provider), isCustomSession(info, providerConfig(provider)), info?.permissions)) && "dialog"),
       info.active?.nonce
     ) : {}),
     activeNonce: info?.active?.nonce || null,
@@ -1510,7 +1548,8 @@ function isCustomSession(info, config, command) {
   return Boolean(command ?? process.env[`LLM_ROUTER_MCP_${config.envName}_CMD`]);
 }
 
-function readyPatternFor(config, custom = false) {
+function readyPatternFor(config, custom = false, permissions) {
+  if (permissions === "workspace") return /Account Hub workspace ready/i;
   const pattern = process.env[`LLM_ROUTER_MCP_${config.envName}_READY_PATTERN`];
   if (!pattern) {
     return custom ? null : config.readyPattern;
@@ -1736,7 +1775,7 @@ async function readAnswerFile(answerPath) {
 }
 
 async function runHeadlessProvider({
-  provider, model, effort, inputMode, checkEnd,
+  provider, model, effort, inputMode, checkEnd, permissions,
   museVideo, museSessionId,
   museImages,
   prompt,
@@ -1756,7 +1795,7 @@ async function runHeadlessProvider({
     promptPath,
     outputPath,
     timeoutMs: Math.max(1000, timeoutMs - 5000),
-    permissions: resolvePermissions(provider)
+    permissions
   });
   // Keep Codex's stdin sentinel last, and Muse's exec subcommand first.
   spec.args.splice(provider === "codex" ? spec.args.length - 1 : spec.args.length, 0, ...effortArgs(provider, effort));

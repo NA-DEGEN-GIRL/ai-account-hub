@@ -69,6 +69,17 @@ try {
     "sound_generate",
     "sound_status",
   ]);
+  assert.ok(!names.some((name) => name.startsWith("workspace_")), "Private agent tools exposed to clients");
+  assert.ok(!("permissions" in restricted), "Restricted chat must remain separate from workspace");
+  for (const name of ["llm_headless_ask", "llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"]) {
+    const schema = tools.find((t) => t.name === name)?.inputSchema;
+    assert.deepEqual(
+      schema?.properties?.permissions?.enum,
+      ["scoped", "workspace"],
+      "Missing policy on " + name,
+    );
+    assert.ok(!schema.required?.includes("permissions"), "Agent permissions must remain opt-in");
+  }
   const chat = tools.find((t) => t.name === "llm_headless_ask").inputSchema.properties;
   assert.equal(chat.images?.type, "array", "Restart the service to enable local image input");
   const extension = tools.find((t) => t.name === "sound_extend").inputSchema.properties;
