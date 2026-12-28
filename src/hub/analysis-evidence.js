@@ -7,20 +7,55 @@ const readTool = "video_understanding.video_view";
 const positive = (n) => Number.isFinite(n) && n > 0;
 const time = (n) => Number.isFinite(n) && n >= 0;
 
-function parseMeta(result, blocks) {
-  // The first text block can carry next_cursor even if structuredContent
-  // contains only source metadata. Later text can be frame/audio captions.
-  const first = blocks.find((block) => block?.type === "text");
-  let text;
-  if (typeof first?.text === "string" && first.text.trimStart().startsWith("{")) {
-    try {
-      text = JSON.parse(first.text);
-    } catch {}
+// Read only the native header. Text after it can be a frame or audio caption.
+function readHeader(blocks) {
+  const text = blocks.find((block) => block?.type === "text")?.text;
+  if (typeof text !== "string" || !text.trimStart().startsWith("{")) return;
+  try {
+    return JSON.parse(text);
+  } catch {}
+}
+
+function decodePage(result) {
+  if (!result || result.isError || result.is_error || result.error) return;
+  let blocks = Array.isArray(result.content) ? result.content : [];
+  let header = readHeader(blocks);
+  let inner;
+  // Codex exec may serialize a whole MCP result as a single text block,
+  // even between two ordinary pages. Unwrap exactly one successful result.
+  if (header?.content !== undefined) {
+    if (
+      blocks.length !== 1 ||
+      !Array.isArray(header.content) ||
+      (header.isError !== false &&
+        header.is_error !== false &&
+        !Object.hasOwn(header, "structuredContent") &&
+        !Object.hasOwn(header, "structured_content")) ||
+      header.isError ||
+      header.is_error ||
+      header.error
+    )
+      return;
+    inner = header.structured_content ?? header.structuredContent;
+    blocks = header.content;
+    header = readHeader(blocks);
+    if (header?.content !== undefined) return;
   }
-  return {
-    ...text,
-    ...(result.structured_content ?? result.structuredContent),
-  };
+
+  const outer = result.structured_content ?? result.structuredContent;
+  const meta = Object.fromEntries(
+    [header, inner, outer].flatMap((part) =>
+      part && typeof part === "object" ? Object.entries(part).filter(([, value]) => value != null) : [],
+    ),
+  );
+  // A null placeholder must not erase a cursor. Never choose between
+  // contradictory references or cursor values in the same native result.
+  for (const key of ["source_ref", "next_cursor"]) {
+    const values = [header, inner, outer].map((part) => part?.[key]).filter((value) => value != null);
+    if (values.some((value) => value !== values[0])) return { mismatch: true };
+    if (values.length) meta[key] = values[0];
+  }
+  return { blocks, meta };
 }
 
 function canonical(file) {
@@ -50,7 +85,9 @@ function noteMetadata(slot, meta, direct) {
 }
 
 function audioRange(block, caption, meta, args) {
-  const label = /^Audio (?:from|at) (\d+(?:\.\d+)?)(?: seconds?)?(?: to (\d+(?:\.\d+)?))?\b/i.exec(caption);
+  const label =
+    /^Audio (?:from|at) (\d+(?:\.\d+)?)(?: seconds?)?(?: to (\d+(?:\.\d+)?))?\b/i.exec(caption) ??
+    /^Audio \[(\d+(?:\.\d+)?)s,\s*(\d+(?:\.\d+)?)s\]/i.exec(caption);
   const start =
     block.start_seconds ?? meta.audio?.start_seconds ?? meta.audio_start_seconds ?? Number(label?.[1]);
   const end = block.end_seconds ?? meta.audio?.end_seconds ?? meta.audio_end_seconds ?? Number(label?.[2]);
@@ -104,6 +141,14 @@ function audioEvidence(slot, options) {
   };
 }
 
+function hasMedia(block) {
+  return (
+    (block?.type === "image" || block?.type === "audio") &&
+    typeof block.data === "string" &&
+    block.data.length > 0
+  );
+}
+
 function recordMedia(slot, blocks, meta, args) {
   let media = false,
     caption = "";
@@ -112,7 +157,7 @@ function recordMedia(slot, blocks, meta, args) {
       caption = block.text.trim();
       continue;
     }
-    if (typeof block?.data === "string" && block.data.length) {
+    if (hasMedia(block)) {
       if (block.type === "image") {
         slot.frames++;
         media = true;
@@ -195,7 +240,7 @@ export function videoEvidence(files) {
     hasAudio: null,
     verifiedMetadata: false,
     timestamps: new Set(),
-    pending: new Set(),
+    pending: new Map(),
     audio: [],
   }));
   const refs = new Map();
@@ -233,22 +278,33 @@ export function videoEvidence(files) {
       invalid = true;
       return;
     }
-    if (
-      item.status !== "completed" ||
-      item.error ||
-      !item.result ||
-      item.result.isError ||
-      item.result.is_error
-    ) {
-      if (slot && item.tool === readTool && item.status !== "in_progress") slot.unverifiedReads++;
+    const page = item.status === "completed" && !item.error && decodePage(item.result);
+    if (!page) {
+      if (item.tool === readTool && item.status !== "in_progress") slot.unverifiedReads++;
       return;
     }
-    if (args.cursor != null && !slot.pending.delete(pageKey(args, args.cursor))) {
+    if (page.mismatch) {
       invalid = true;
       return;
     }
-    const blocks = Array.isArray(item.result.content) ? item.result.content : [];
-    const meta = parseMeta(item.result, blocks);
+    if (args.cursor != null) {
+      let key = pageKey(args, args.cursor);
+      if (!slot.pending.has(key)) {
+        // A read by path can issue the exact source_ref used on the continuation.
+        key = pageKey({ ...args, source_ref: undefined }, args.cursor);
+        if (!args.source_ref || slot.pending.get(key) !== args.source_ref) {
+          invalid = true;
+          return;
+        }
+      }
+      if (!page.meta.next_cursor && !page.blocks.some(hasMedia)) {
+        // A cut-off copy is not a receipt. Keep the cursor for a genuine retry.
+        slot.unverifiedReads++;
+        return;
+      }
+      slot.pending.delete(key);
+    }
+    const { blocks, meta } = page;
     if (typeof meta.source_ref === "string" && meta.source_ref) {
       if (refs.has(meta.source_ref) && refs.get(meta.source_ref) !== slot) {
         invalid = true;
@@ -259,7 +315,7 @@ export function videoEvidence(files) {
     noteMetadata(slot, meta, item.tool === metadataTool);
     if (item.tool !== readTool) return;
     if (typeof meta.next_cursor === "string" && meta.next_cursor)
-      slot.pending.add(pageKey(args, meta.next_cursor));
+      slot.pending.set(pageKey(args, meta.next_cursor), meta.source_ref);
     recordMedia(slot, blocks, meta, args);
   }
   function verify(options) {

@@ -157,6 +157,136 @@ test("native pagination follows the exact source and settings and can then inspe
   assert.doesNotMatch(JSON.stringify(clip), /SENSITIVE|private|cursor|mp4/);
 });
 
+// Large Codex CLI results can be one JSON-encoded MCP result inside a text
+// block. The inner first text block, not the envelope, describes the page.
+const wrapped = (content, patch = {}) => [
+  { type: "text", text: JSON.stringify({ content, structuredContent: null, isError: false, ...patch }) },
+];
+
+test("Codex can switch between direct and JSON-wrapped media pages within one read", () => {
+  const e = monitor();
+  e.probe(0, { ...metadata, has_audio: true });
+  e.read(sampling, [next, ...frame(0)]);
+  e.read(
+    { ...sampling, cursor: "private-cursor" },
+    wrapped([
+      { type: "text", text: JSON.stringify({ next_cursor: "middle", audio_status: "present" }) },
+      { type: "text", text: "Audio [0.000s, 45.000s]" },
+      sound,
+      ...frame(30),
+    ]),
+  );
+  assert.match(e.verify({})[0].warning, /Additional video_view pages/);
+  e.read({ ...sampling, cursor: "middle" }, [...frame(60)], { next_cursor: "tail" });
+  e.read({ ...sampling, cursor: "tail" }, wrapped([...frame(89), sound]));
+  const [clip] = e.verify({});
+  assert.deepEqual(clip.timestamps, [0, 30, 60, 89]);
+  assert.deepEqual([clip.frames, clip.pages, clip.unverifiedReads, clip.audioObserved], [4, 4, 0, true]);
+  assert.equal(clip.warning, undefined);
+  assert.deepEqual(clip.requestedAudioRanges, [{ startSeconds: 0, endSeconds: 90 }]);
+  assert.doesNotMatch(JSON.stringify(clip), /private|SENSITIVE|middle|tail|cursor|source_ref/);
+});
+
+test("a wrapped first page preserves its cursor across a failed continuation and retry", () => {
+  for (const flag of ["isError", "is_error"]) {
+    const e = monitor();
+    e.probe();
+    e.read(sampling, wrapped([next, ...frame(1)]), { frame_count: 1 });
+    const follow = { ...sampling, cursor: "private-cursor" };
+    e.read(follow, wrapped([...frame(5), sound], { [flag]: true }));
+    const [partial] = e.verify({});
+    assert.deepEqual([partial.frames, partial.pages, partial.unverifiedReads], [1, 1, 1]);
+    assert.match(partial.warning, /Additional video_view pages/);
+    e.read(follow, wrapped(frame(88)));
+    const [done] = e.verify({});
+    assert.deepEqual(done.timestamps, [1, 88]);
+    assert.doesNotMatch(done.warning, /Additional video_view pages/);
+    e.read(follow, wrapped(frame(89)));
+    assert.throws(() => e.verify({}), /mismatched/);
+  }
+});
+
+test("wrapped results honor structured metadata, source binding, and exact page settings", () => {
+  for (const field of ["structured_content", "structuredContent"]) {
+    for (const change of [{ fps: 3 }, { source_ref: "private-ref-1" }, { cursor: "invented" }]) {
+      const e = monitor(2);
+      e.call(
+        "get_metadata",
+        { path: files[0] },
+        wrapped([], {
+          [field]: { ...metadata, source_ref: "private-ref-0" },
+        }),
+      );
+      e.probe(1);
+      e.read({ source_ref: "private-ref-1" }, frame(0));
+      e.read(sampling, wrapped(frame(1), { [field]: { next_cursor: "private-cursor" } }));
+      assert.match(e.verify({})[0].warning, /Additional video_view pages/);
+      e.read({ ...sampling, cursor: "private-cursor", ...change }, wrapped(frame(2)));
+      assert.throws(() => e.verify({ mode: "compare" }), /mismatched/);
+    }
+  }
+});
+
+test("only an intact tool result can supply a wrapped page, never prose, captions or deeper JSON", () => {
+  const e = monitor();
+  e.probe();
+  const inner = wrapped([next, ...frame(3)]);
+  e.read({}, inner, {}, { type: "agent_message" });
+  e.read({}, inner, {}, { status: "failed" });
+  e.read({}, [{ type: "text", text: "Quoted: " + inner[0].text }]);
+  e.read({}, [{ type: "text", text: inner[0].text.slice(0, -2) }]);
+  e.read({}, wrapped(inner));
+  e.read({}, [{ type: "text", text: JSON.stringify({ content: frame(2) }) }]);
+  e.read({}, [inner[0], { type: "text", text: "Frame at 1 seconds." }]);
+  e.read({}, [{ type: "text", text: "caption" }, ...inner]);
+  assert.throws(() => e.verify({}), /No verified/);
+  e.read({}, frame(6));
+  const [only] = e.verify({});
+  assert.deepEqual(only.timestamps, [6]);
+  assert.doesNotMatch(only.warning, /Additional video_view pages/);
+});
+
+test("empty outer fields do not hide a wrapped cursor and conflicting page identities are rejected", () => {
+  const e = monitor();
+  e.probe();
+  e.read(sampling, wrapped([next, ...frame(1)]), { next_cursor: null });
+  e.read({ ...sampling, cursor: "private-cursor" }, frame(10));
+  assert.equal(e.verify({})[0].pages, 2);
+  for (const key of ["next_cursor", "source_ref"]) {
+    const conflict = monitor();
+    conflict.probe();
+    const header = { type: "text", text: JSON.stringify({ [key]: "a" }) };
+    conflict.read(sampling, wrapped([header, ...frame(1)]), { [key]: "b" });
+    assert.throws(() => conflict.verify({}), /mismatched/);
+  }
+});
+
+test("path reads can issue the next page reference and a cut-off copy does not consume it", () => {
+  const e = monitor();
+  const header = { type: "text", text: JSON.stringify({ ...metadata, source_ref: "private-ref-0" }) };
+  e.call("get_metadata", { path: files[0] }, wrapped([header], { isError: undefined }), {
+    duration_seconds: null,
+  });
+  assert.equal(e.verify({ mode: "metadata" })[0].durationSeconds, 90);
+  e.call("video_view", { path: files[0], ...sampling }, [next, ...frame(1)], { source_ref: "private-ref-0" });
+  const follow = { ...sampling, cursor: "private-cursor" };
+  e.read(follow, [{ type: "text", text: '{"content":[' }]);
+  e.read(follow, wrapped(frame(87)));
+  const [clip] = e.verify({});
+  assert.deepEqual(clip.timestamps, [1, 87]);
+  assert.equal(clip.unverifiedReads, 1);
+  assert.doesNotMatch(clip.warning, /Additional video_view pages/);
+});
+
+test("wrapped timed audio proves only the returned part of a wider request", () => {
+  const e = monitor();
+  e.probe(0, { ...metadata, has_audio: true });
+  e.read(sampling, wrapped([...frame(4), { type: "text", text: "Audio [5.000s, 10.000s]" }, sound]));
+  assert.equal(e.verify(window)[0].audioObserved, false);
+  e.read(sampling, wrapped([{ type: "text", text: "Audio [2.000s, 4.000s]" }, sound]));
+  assert.equal(e.verify(window)[0].audioObserved, true);
+});
+
 test("a foreign path is rejected even when its metadata call fails", () => {
   const e = monitor();
   e.probe();
