@@ -199,11 +199,11 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
     // A silently stripped mask, reference or interval could change a paid request.
     if (hub && ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask", "llm_headless_ask"].includes(name)) {
       managed.inputSchema.permissions = z.enum(["scoped", "workspace"]).optional().describe(
-        "Managed Claude, Codex or Antigravity agents only. Default scoped. For project commands or Hub media, use workspace with a specific allowed cwd on every call. Commands run via the local Codex sandbox. No direct shell or automatic folder trust. Use llm_chat for no-shell work.",
+        "Managed Codex, Claude, Antigravity, Grok or Muse agents only. Default scoped. For project commands or Hub media, use workspace with a specific allowed cwd on every call. Commands run via the local Codex sandbox. No direct shell or automatic folder trust. Use llm_chat for no-shell work on supported providers.",
       );
       managed.description =
         "Prefer llm_chat for Codex, Claude, Gemini or local conversation, review and no-shell edits. CLI agent tools may run commands even if the prompt forbids it. " +
-        "For a Claude, Codex or Gemini agent that needs Hub media or project tools, set permissions=workspace and an absolute cwd on every turn. Inspect toolCalls and deniedTools. " +
+        "For a Claude, Codex, Gemini, Grok or Muse agent that needs Hub media or project tools, set permissions=workspace and an absolute cwd on every turn. Inspect toolCalls and deniedTools. " +
         managed.description;
     }
     if (hub && (mediaRequest || name === "video_status" || name === "sound_status" || name === "llm_chat"))

@@ -7,9 +7,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Hub } from "../src/hub/store.js";
 import { createServer } from "../src/server.js";
-import { withHub } from "../src/hub/context.js";
-import { resolvePermissions, providerConfig } from "../src/providers.js";
+import { withAccount, withHub } from "../src/hub/context.js";
+import { resolveLaunch, resolvePermissions, providerConfig } from "../src/providers.js";
 import {
+  workspaceTurn,
   workspaceEvents,
   workspaceOutcome,
   mergeReceipts,
@@ -32,11 +33,13 @@ async function setup(t, nested = false) {
     script,
     "import " + JSON.stringify(new URL("./fixtures/workspace-cli.mjs", import.meta.url).href) + ";",
   );
-  if (IS_WINDOWS) await fs.writeFile(path.join(dir, "claude.cmd"), npmShim("provider.mjs"));
-  else
-    await fs.writeFile(path.join(dir, "claude"), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, {
-      mode: 0o755,
-    });
+  for (const name of ["claude", "muse", "grok"]) {
+    if (IS_WINDOWS) await fs.writeFile(path.join(dir, name + ".cmd"), npmShim("provider.mjs"));
+    else
+      await fs.writeFile(path.join(dir, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, {
+        mode: 0o755,
+      });
+  }
   process.env.LLM_ROUTER_MCP_PATH_PREFIX = dir;
   hub.add({ id: "fixture", provider: "claude" });
   const [l, r] = InMemoryTransport.createLinkedPair();
@@ -84,11 +87,15 @@ test("only designated agents can explicitly select workspace, with their own abs
       "workspace",
     ]);
   assert.equal(tools.find((t) => t.name === "llm_chat").inputSchema.properties.permissions, undefined);
-  for (const provider of ["codex", "claude", "antigravity"])
+  for (const provider of ["codex", "claude", "antigravity", "grok", "muse"])
     withHub(hub, () => {
       assert.equal(resolvePermissions(provider), "scoped");
+      assert.equal(resolvePermissions(provider, "scoped"), "scoped");
       assert.equal(resolvePermissions(provider, "workspace"), "workspace");
       assert.throws(() => resolvePermissions(provider, "full"));
+      const options = { permissions: "workspace", sessionName: "demo", cwd };
+      assert.throws(() => resolveLaunch(provider, { ...options, model: "--unknown" }), /model may contain/);
+      assert.throws(() => resolveLaunch(provider, { ...options, effort: "unknown" }), /Unsupported effort/);
     });
   for (const change of [
     { cwd: "" },
@@ -96,12 +103,13 @@ test("only designated agents can explicitly select workspace, with their own abs
     { cwd: hub.home },
     { cwd: hub.exchange },
     { permissions: "full" },
-    { provider: "grok" },
-    { provider: "muse" },
+    { provider: "grok", cwd: "" },
+    { provider: "muse", cwd: "." },
     { provider: "local" },
     { inputMode: "file" },
+    { outputMode: "pane" },
   ]) {
-    const d = await call("llm_headless_ask", {
+    const d = await call(change.outputMode ? "llm_tmux_ask" : "llm_headless_ask", {
       provider: "claude",
       cwd,
       permissions: "workspace",
@@ -113,6 +121,37 @@ test("only designated agents can explicitly select workspace, with their own abs
   const d = await call("llm_chat", { provider: "claude", permissions: "workspace", markdown: "no shell" });
   assert.equal(d.isError, true);
   assert.equal((await call("llm_requests", {})).total, 0);
+});
+
+test("Muse profile isolation failures give actionable instructions without echoing any config", () => {
+  const out = workspaceOutcome({ profileUnsupported: true, toolCalls: [], stderr: "sensitive settings" });
+  assert.equal(out.code, "MUSE_PROFILE_UNSUPPORTED");
+  assert.equal(out.success, false);
+  assert.equal(out.retryable, false);
+  assert.match(out.error, /clean Muse account profile/);
+  assert.doesNotMatch(JSON.stringify(out), /sensitive/);
+});
+
+test("managed Grok and Muse advertise workspace independently from restricted chat", async (t) => {
+  const { call, hub } = await setup(t);
+  const { providers } = await call("llm_list_providers", {});
+  for (const [id, alias] of [
+    ["grok", "xai"],
+    ["muse", "meta"],
+  ]) {
+    const info = providers.find((entry) => entry.id === id);
+    assert.equal(info.permissions, "scoped");
+    assert.deepEqual(info.agentPermissions, ["scoped", "workspace"]);
+    assert.equal(info.workspaceRequiresCwd, true);
+    assert.equal(info.restrictedChat, undefined);
+    assert.ok(info.aliases.includes(alias));
+    hub.add({ id: "fixture-" + id, provider: id });
+    const refused = await call("llm_chat", { provider: alias, markdown: "Do not submit" });
+    assert.equal(refused.isError, true);
+    assert.match(JSON.stringify(refused), /RESTRICTED_CHAT_UNSUPPORTED/);
+  }
+  assert.equal(providers.find((entry) => entry.id === "local").agentPermissions, undefined);
+  assert.throws(() => workspaceEvents("unknown"));
 });
 
 test("CLI returning success with permission_denials is blocked and never publishes private inputs", async (t) => {
@@ -158,6 +197,35 @@ test("managed CLI launches real private stdio MCP and returns its call receipts,
   }
 });
 
+test("Grok and Muse resume after a denied receipt with fresh stdio and no stale calls", async (t) => {
+  const { hub, cwd } = await setup(t);
+  for (const provider of ["grok", "muse"]) {
+    const conversation = {};
+    await withAccount(hub, { id: provider + "-fixture", provider, mode: "profile" }, async () => {
+      for (const denied of [true, false]) {
+        const turn = await workspaceTurn({
+          home: hub.home,
+          provider,
+          cwd,
+          conversation,
+          timeoutMs: 90000,
+          prompt: denied ? "DENIED_TOOL" : "Try again with the permitted file",
+        });
+        const result = workspaceOutcome(turn);
+        assert.equal(turn.sessionLost, false, JSON.stringify(result));
+        assert.equal(result.success, !denied);
+        assert.equal(result.confirmedModel, provider + "-fixture");
+        assert.deepEqual(result.deniedTools, denied ? ["workspace_read"] : []);
+        assert.deepEqual(turn.toolCalls, [
+          { tool: "hub_accounts", status: "completed" },
+          { tool: "workspace_read", status: denied ? "denied" : "completed" },
+        ]);
+        assert.doesNotMatch(JSON.stringify(turn), /private file body|unapproved|mcpServers/);
+      }
+    });
+  }
+});
+
 test("nested agent tools exclude llm delegation and refuse path escapes and secrets", async (t) => {
   const { call, client, cwd, audit, hub } = await setup(t, true);
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
@@ -189,6 +257,8 @@ test("nested agent tools exclude llm delegation and refuse path escapes and secr
     ".env",
     ".claude/config.json",
     ".git/config",
+    ".muse/settings.json",
+    ".grok/config.toml",
     ".mcp.json",
   ]) {
     const reply = await call("workspace_write", { path: name, text: "replacement" });

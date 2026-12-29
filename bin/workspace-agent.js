@@ -28,6 +28,12 @@ for (const sig of ["SIGHUP", "SIGTERM", "SIGINT"]) process.once(sig, stop);
 const input = createInterface({ input: process.stdin, terminal: false, crlfDelay: Infinity });
 console.log("Account Hub workspace ready");
 for await (const line of input) {
+  if (line.trim() === "#hub-close") {
+    retired = true;
+    await cleanup();
+    console.log("Hub workspace cleaned");
+    continue;
+  }
   const nonce = /^hub-turn ([\w-]{6,96})$/.exec(line.trim())?.[1];
   if (!nonce) continue;
   validateNonce(nonce);
@@ -64,6 +70,7 @@ for await (const line of input) {
     outcome = { status: "failed", success: false, ok: false, error: answer };
   } finally {
     clearInterval(heartbeat);
+    if (retired) await cleanup();
   }
   await atomicWrite(file + ".workspace.json", JSON.stringify(outcome));
   await atomicWrite(file + ".answer.md", answer || "No answer returned.");

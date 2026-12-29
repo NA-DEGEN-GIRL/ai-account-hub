@@ -14,7 +14,7 @@ import { PROVIDERS, normalizeHeadlessProvider, requestDirFor } from "./providers
 const fields = [
   "accountId",
   "nonce", "mode", "provider", "sessionName", "sessionId", "startedAt", "finishedAt", "status",
-  "deniedTools", "permissionDenials", "toolCalls", "lastBlocker", "model", "requestedModel", "runningModel", "confirmedModel", "effort", "requestedEffort", "appliedEffort", "permissions", "inputMode", "outputMode",
+  "deniedTools", "permissionDenials", "toolCalls", "failedTools", "sessionLost", "lastBlocker", "model", "requestedModel", "runningModel", "confirmedModel", "effort", "requestedEffort", "appliedEffort", "permissions", "inputMode", "outputMode",
   "promptBytes", "inputEndConfirmed", "inputPath", "promptPath", "cwd", "answerPath", "responsePath",
   "rawResponsePath", "fallbackPath", "videoPath", "elapsedMs", "exitCode", "exitStatus", "started", "timedOut", "cancelled", "recovered"
 ];

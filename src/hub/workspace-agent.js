@@ -5,17 +5,19 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { childEnv, runCommand } from "../process.js";
 import { ensurePrivateDir, LlmRouterError } from "../runtime.js";
-import { effortArgs, providerConfig } from "../providers.js";
+import { effortArgs, providerConfig, workspaceProviders } from "../providers.js";
 import { pathHelp } from "./paths.js";
 import { sandboxUnavailable } from "./workspace-run.js";
 import { agyDenial, codexDenial } from "./agent-events.js";
 import { workspaceTools } from "./workspace-tools.js";
+import { grokEvent, grokLaunch } from "./workspace-grok.js";
+import { museEvent, museLaunch } from "./workspace-muse.js";
 
 const bridge = fileURLToPath(new URL("../../bin/workspace-mcp.js", import.meta.url));
 const allowed = workspaceTools.map((t) => "mcp__account_hub__" + t);
 const deny = ["command", "unsandboxed", "read_file", "write_file", "read_url", "execute_url", "download_url"];
 
-// All three CLIs launch the same private stdio MCP. No editing a user's
+// All managed CLIs launch the same private stdio MCP. No editing a user's
 // login profile or loading a target project's hooks, skills or MCP config.
 async function agentArgs(provider, model, effort, server, run, session, persistent) {
   const modelArgs = [...(model ? ["--model", model] : []), ...effortArgs(provider, effort)];
@@ -124,14 +126,22 @@ async function agentArgs(provider, model, effort, server, run, session, persiste
   ];
 }
 
-const toolName = (name) =>
-  allowed.includes(name)
-    ? name.slice("mcp__account_hub__".length)
-    : typeof name === "string" && /^[a-zA-Z][a-zA-Z0-9_.-]{0,80}$/.test(name)
-      ? name
-      : "other";
+function toolName(name) {
+  if (typeof name !== "string") return "other";
+  const short = name.replace(/^(?:mcp__)?account_hub__/, "");
+  if (workspaceTools.includes(short)) return short;
+  return /^[a-zA-Z][a-zA-Z0-9_.-]{0,80}$/.test(name) ? name : "other";
+}
+
+const adapters = new Map([
+  ["grok", { launch: grokLaunch, event: grokEvent }],
+  ["muse", { launch: museLaunch, event: museEvent }],
+]);
 
 export function workspaceEvents(provider) {
+  if (!workspaceProviders.includes(provider)) throw Error("Unsupported workspace provider");
+  const adapter = adapters.get(provider);
+  const state = {};
   let answer,
     session,
     confirmedModel,
@@ -139,6 +149,7 @@ export function workspaceEvents(provider) {
     connected = false,
     invalid = false;
   const denied = new Map();
+  const failedTools = new Set();
   return {
     line(line) {
       let e;
@@ -149,8 +160,28 @@ export function workspaceEvents(provider) {
         invalid = true;
         return;
       }
-      if (!e) return;
-      if (provider === "claude") {
+      if (!e || typeof e !== "object" || Array.isArray(e)) {
+        invalid = true;
+        return;
+      }
+      if (adapter) {
+        try {
+          const step = adapter.event(e, state);
+          if (!step) return;
+          if (step.invalid || (complete && step.complete)) invalid = true;
+          if (step.complete) complete = true;
+          for (const name of step.failedTools ?? []) failedTools.add(toolName(name));
+          if (step.answer !== undefined) answer = step.answer;
+          if (step.session) {
+            if (session && session !== step.session) invalid = true;
+            session = step.session;
+          }
+          if (step.confirmedModel) confirmedModel = step.confirmedModel;
+          for (const name of step.denied ?? []) denied.set(denied.size, toolName(name));
+        } catch {
+          invalid = true;
+        }
+      } else if (provider === "claude") {
         if (e.type === "system" && e.subtype === "init") {
           connected =
             Array.isArray(e.tools) &&
@@ -177,7 +208,7 @@ export function workspaceEvents(provider) {
           answer = e.result?.response;
           session = e.result?.conversation_id;
         }
-      } else {
+      } else if (provider === "codex") {
         if (e.type === "thread.started") session = e.thread_id;
         if (e.type === "turn.completed") complete = true;
         if (e.type === "item.completed") {
@@ -194,6 +225,7 @@ export function workspaceEvents(provider) {
         session,
         confirmedModel,
         complete: complete && !invalid,
+        ...(failedTools.size ? { failedTools: [...failedTools] } : {}),
         denied: [...denied.values()],
       };
     },
@@ -236,12 +268,14 @@ export async function workspaceTurn({
   const parent = path.join(home, "state", "workspace-agents");
   await ensurePrivateDir(parent);
   const base = conversation?.base || (await mkdtemp(path.join(parent, "agent-")));
+  // The pane must be able to remove this directory even during the first turn.
+  if (conversation) conversation.base = base;
   const run = path.join(base, "work");
   const audit = path.join(base, randomUUID() + ".jsonl");
+  let launch;
   try {
     await ensurePrivateDir(run);
     const server = { command: process.execPath, args: [bridge, home, cwd, userHome, audit] };
-    const args = await agentArgs(provider, model, effort, server, run, conversation?.id, !!conversation);
     const text = [
       "You are a project agent in Account Hub workspace mode. You may directly use Account Hub MCP tools. You are not the isolated media worker.",
       "The assigned project is " +
@@ -254,19 +288,36 @@ export async function workspaceTurn({
       prompt,
     ].join("\n");
     const events = workspaceEvents(provider);
+    const adapter = adapters.get(provider);
+    const session = conversation?.id;
+    launch = adapter
+      ? await adapter.launch({
+          model,
+          effort,
+          server,
+          run,
+          session,
+          persistent: !!conversation,
+          prompt: text,
+        })
+      : {
+          args: await agentArgs(provider, model, effort, server, run, session, !!conversation),
+          input:
+            provider === "antigravity"
+              ? JSON.stringify({ event: "user", message: { content: text } }) + "\n"
+              : text,
+        };
     let result;
     try {
-      result = await runCommand(providerConfig(provider).executable, args, {
+      result = await runCommand(providerConfig(provider).executable, launch.args, {
         cwd: run,
+        env: launch.env,
+        input: launch.input,
         timeoutMs,
         signal,
         allowFailure: true,
         killTree: true,
         onStdoutLine: events.line,
-        input:
-          provider === "antigravity"
-            ? JSON.stringify({ event: "user", message: { content: text } }) + "\n"
-            : text,
       });
     } catch (e) {
       if (!e.details?.timedOut && !e.details?.cancelled)
@@ -287,13 +338,15 @@ export async function workspaceTurn({
     const calls = mergeReceipts(entries);
     const denied = [...parsed.denied, ...calls.filter((t) => t.status === "denied").map((t) => t.tool)];
     const ready = entries.some((t) => t?.ready === true);
-    if (conversation && typeof parsed.session === "string" && /^[a-z0-9_-]{6,128}$/i.test(parsed.session)) {
-      conversation.id = parsed.session;
-      conversation.base = base;
-    }
+    const validSession =
+      typeof parsed.session === "string" && /^[a-z0-9][a-z0-9_-]{5,127}$/i.test(parsed.session);
+    if (adapter && conversation && (!validSession || (session && parsed.session !== session))) invalid = true;
+    if (conversation && validSession && !invalid) conversation.id = parsed.session;
     // A test can fail before a fix and pass on the next run. Keep both receipts.
-    const failed = unresolvedCalls(calls);
-    const complete = ready && !invalid && parsed.complete && result.code === 0 && !!parsed.answer.trim();
+    const failedTools = parsed.failedTools?.filter((tool) => !denied.includes(tool));
+    const failed = unresolvedCalls(calls) || !!failedTools?.length;
+    const terminal = ready && !invalid && parsed.complete && result.code === 0;
+    const complete = terminal && !!parsed.answer.trim();
     return {
       code: result.code,
       stdout: parsed.answer,
@@ -305,12 +358,27 @@ export async function workspaceTurn({
       timedOut: result.timedOut,
       cancelled: result.cancelled,
       protocolError: !complete || failed,
-      sessionLost: !complete,
+      sessionLost: !terminal || (!complete && !denied.length),
+      ...(failedTools?.length ? { failedTools } : {}),
       workspaceUnavailable: !ready,
       toolCalls: calls,
       ...(denied.length ? { permissionDenials: { count: denied.length, tools: [...new Set(denied)] } } : {}),
     };
+  } catch (error) {
+    if (error.code !== "MUSE_PROFILE_UNSUPPORTED") throw error;
+    return {
+      code: null,
+      command: "muse",
+      args: [],
+      stdout: "",
+      stderr: "",
+      toolCalls: [],
+      protocolError: true,
+      sessionLost: true,
+      profileUnsupported: true,
+    };
   } finally {
+    if (launch?.cleanup) await launch.cleanup().catch(() => {});
     if (!conversation?.base) await rm(base, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }
@@ -323,8 +391,21 @@ export function workspaceOutcome(run) {
     toolCalls: run.toolCalls,
     confirmedModel: run.confirmedModel ?? null,
     deniedTools: denied?.tools ?? [],
+    ...(run.failedTools?.length ? { failedTools: run.failedTools } : {}),
+    ...(run.sessionLost ? { sessionLost: true } : {}),
     ...(denied ? { permissionDenials: denied } : {}),
   };
+  if (run.profileUnsupported)
+    return {
+      ...fields,
+      success: false,
+      ok: false,
+      status: "failed",
+      retryable: false,
+      code: "MUSE_PROFILE_UNSUPPORTED",
+      error:
+        "Use a clean Muse account profile without custom settings, hooks or MCP servers for workspace mode. No prompt was sent.",
+    };
   const sandboxMissing = run.toolCalls?.some((call) => call.code === "SANDBOX_UNAVAILABLE");
   const error = run.cancelled
     ? "Workspace turn cancelled"

@@ -104,7 +104,7 @@ Ask your assistant to **review a change with Claude and Gemini, then ask each ab
 
 On Windows and Ubuntu, `llm_chat` supports **Codex, Claude, Gemini and local models**. It needs no terminal or project trust prompt. Hub sends the selected files to the chosen provider. A local vision model can also inspect images attached to that turn.
 
-Grok and Muse Code still offer tools outside Hub’s control. You can use them for ordinary agent work. If you require a review without shell access, Hub declines before sending them any content.
+Grok and Muse Code support project work through the private Hub tool set. They do not offer a verified no-shell `llm_chat` mode. Hub declines a restricted review before sending either provider your content.
 
 | Task | What the assistant passes to `llm_chat` |
 | --- | --- |
@@ -117,7 +117,7 @@ The first turn fixes the account, model, reasoning effort and mode. The session 
 
 ## Give an agent a project and Hub tools
 
-Ask Claude, Codex or Gemini to **watch a gameplay clip, create a sound effect and run the project's tests**. Choose `permissions: "workspace"` and supply the absolute path of a permitted project on the Hub host. For example, call `llm_headless_ask` with the following arguments.
+Ask Claude, Codex, Gemini, Grok or Muse Code to **watch a gameplay clip, create a sound effect and run the project's tests**. Choose `permissions: "workspace"` and supply the absolute path of a permitted project on the Hub host. For example, call `llm_headless_ask` with the following arguments.
 
 ```json
 {
@@ -130,7 +130,7 @@ Ask Claude, Codex or Gemini to **watch a gameplay clip, create a sound effect an
 
 The agent can read and write project files, run sandboxed commands, consult all four Hub skills, check accounts and use media and status tools. It cannot call another `llm_*` tool. Requested media uses your configured routes and can incur charges.
 
-For a continuing session, repeat the same `permissions` and `cwd` on `llm_tmux_start`, `llm_tmux_send` and `llm_tmux_ask`. The default stays `scoped`. Use `llm_chat` for review without shell access. [See command requirements and how to recover a blocked turn](docs/chat.md#project-agents).
+For a continuing session, repeat the same `permissions` and `cwd` on `llm_tmux_start`, `llm_tmux_send` and `llm_tmux_ask`. The default `scoped` follows each CLI's own access rules. For a review without shell access, choose a provider that supports `llm_chat`. [See command requirements and how to recover a blocked turn](docs/chat.md#project-agents).
 
 ## Local models
 
@@ -356,7 +356,7 @@ node bin/ai-account-hub.js serve
 
 Windows와 Ubuntu에서 `llm_chat`으로 **Codex, Claude, Gemini, 로컬 모델**에 검토를 맡길 수 있습니다. 터미널을 열거나 프로젝트 폴더를 신뢰할 필요가 없습니다. 선택한 서비스에 지정한 파일 내용이 전달됩니다. 이미지를 볼 수 있는 로컬 모델에는 해당 질문에 그림도 첨부할 수 있습니다.
 
-Grok과 Muse Code에는 Hub가 통제할 수 없는 도구가 남아 있어 일반 에이전트 작업에만 사용합니다. 셸을 금지한 검토 요청이 이 두 모델에 들어오면 내용을 보내기 전에 중단합니다.
+Grok과 Muse Code도 프로젝트 작업에서 전용 Hub 도구를 쓸 수 있습니다. 두 CLI는 셸을 금지하는 `llm_chat` 모드를 보장할 수 없어, 해당 모드로 검토를 요청하면 내용을 보내기 전에 중단합니다.
 
 | 요청 | AI가 `llm_chat`에 전달하는 정보 |
 | --- | --- |
@@ -369,7 +369,7 @@ Grok과 Muse Code에는 Hub가 통제할 수 없는 도구가 남아 있어 일�
 
 ## 에이전트에 프로젝트 작업과 Hub 도구 맡기기
 
-Claude, Codex, Gemini에 **게임 영상을 보고 충돌 시점에 맞는 효과음을 만든 뒤 프로젝트 테스트까지 실행해 달라**고 할 수 있습니다. `permissions`를 `workspace`로 지정하고 Hub가 실행되는 컴퓨터에서 접근 가능한 프로젝트의 절대 경로를 `cwd`에 넣습니다. 다음은 `llm_headless_ask` 호출 예시입니다.
+Claude, Codex, Gemini, Grok, Muse Code에 **게임 영상을 보고 충돌 시점에 맞는 효과음을 만든 뒤 프로젝트 테스트까지 실행해 달라**고 할 수 있습니다. `permissions`를 `workspace`로 지정하고 Hub가 실행되는 컴퓨터에서 접근 가능한 프로젝트의 절대 경로를 `cwd`에 넣습니다. 다음은 `llm_headless_ask` 호출 예시입니다.
 
 ```json
 {
@@ -380,9 +380,9 @@ Claude, Codex, Gemini에 **게임 영상을 보고 충돌 시점에 맞는 효�
 }
 ```
 
-세 모델이 프로젝트 파일을 읽고 쓰고 격리된 환경에서 명령을 실행할 수 있습니다. Hub 스킬 4개와 계정 조회, 미디어 생성·분석, 상태 조회를 직접 사용합니다. 다른 모델을 다시 부르는 `llm_*` 도구는 제공하지 않습니다. 미디어 작업에는 설정된 계정이 쓰이며 비용이 발생할 수 있습니다.
+다섯 모델 모두 프로젝트 파일을 읽고 쓰고 격리된 환경에서 명령을 실행할 수 있습니다. Hub 스킬 4개와 계정 조회, 미디어 생성·분석, 상태 조회를 직접 사용합니다. 다른 모델을 다시 부르는 `llm_*` 도구는 제공하지 않습니다. 미디어 작업에는 설정된 계정이 쓰이며 비용이 발생할 수 있습니다.
 
-대화를 이어갈 때는 `llm_tmux_start`, `llm_tmux_send`, `llm_tmux_ask`에 같은 `permissions`와 `cwd`를 계속 넣습니다. 생략하면 기본 권한은 `scoped`입니다. 셸 없는 검토에는 `llm_chat`을 사용하세요. [명령 실행 조건과 거부된 작업 확인 방법](docs/chat.md#project-agents)을 참고하세요.
+대화를 이어갈 때는 `llm_tmux_start`, `llm_tmux_send`, `llm_tmux_ask`에 같은 `permissions`와 `cwd`를 계속 넣습니다. 기본값 `scoped`에서는 각 CLI의 접근 규칙이 적용됩니다. 셸을 금지한 검토에는 `llm_chat`을 지원하는 프로바이더를 선택하세요. [명령 실행 조건과 거부된 작업 확인 방법](docs/chat.md#project-agents)을 참고하세요.
 
 ## 로컬 모델
 

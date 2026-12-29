@@ -247,6 +247,22 @@ export async function killSession(options = {}) {
 
 async function closeSession(sessionName, info) {
   const pane = info?.active ? await safeCapture(sessionName, 240) : "";
+  // Windows ConPTY can terminate the pane before Node receives a signal.
+  // Let our idle handler discard private resume state before killing it.
+  if (IS_WINDOWS && info?.permissions === "workspace" && info.custom === "0" &&
+      !info.active && !info.dead && info.id && info.command?.endsWith(" (workspace)")) {
+    const target = info.id + ":";
+    try {
+      await runTmux(["send-keys", "-t", target, "#hub-close", "Enter"], { timeoutMs: TMUX_TIMEOUT_MS });
+      const deadline = Date.now() + 4000;
+      do {
+        await sleep(120);
+        if ((await safeCapture(sessionName, 8)).includes("Hub workspace cleaned")) break;
+      } while (Date.now() < deadline);
+    } catch {
+      // An old pane or one that already exited can still be closed below.
+    }
+  }
   const result = await runTmux(["kill-session", "-t", info?.id || sessionTarget(sessionName)], {
     allowFailure: true,
     timeoutMs: TMUX_TIMEOUT_MS

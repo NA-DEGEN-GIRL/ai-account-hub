@@ -1,5 +1,17 @@
 # AI Account Hub 검증 기록
 
+## 0.19.0 Grok과 Muse Code의 프로젝트 작업
+
+| 프로젝트 에이전트 | Windows | Ubuntu Server | 실제 효과음·이미지·영상 분석을 요청한 환경 |
+| --- | --- | --- | --- |
+| Grok 4.7 | Grok CLI 2.0.25 | Grok CLI 2.0.30 | Windows |
+| Muse Spark 1.2 | Muse Code 1.5.5 | Muse Code 1.5.5 | Ubuntu Server |
+
+- 두 환경에서 모두 관리형 `llm_headless_ask`에 `permissions: "workspace"`와 전용 작업 폴더를 지정했습니다. 각 모델이 `hub_accounts`를 호출하고, 임의 문자열을 파일에서 읽어 다른 파일에 저장했습니다. 격리된 Node 명령의 출력과 실제 파일 내용이 원본과 일치했습니다.
+- 두 환경에서 모두 `llm_tmux_ask`로 시작한 세션에 기억할 단어를 전달한 뒤 상위 경로 읽기를 시도했습니다. `blocked`와 `deniedTools: ["workspace_read"]`가 남았고 `llm_tmux_wait` 재조회 결과도 같았습니다. 다음 요청에서 두 모델 모두 처음 받은 단어를 기억하고 허용된 파일을 읽었습니다. 같은 세션에서 권한을 바꾸려는 요청은 전송 전에 거부됐습니다.
+- 각 모델이 `workspace_skill`로 세 스킬을 읽고 `hub_accounts`, `sound_generate`, `image_generate`, `video_understand`를 직접 호출했습니다. 실제 미디어 작업 6건의 식별자가 각각 `sound_status`, `image_status`, `analysis_status`와 일치했습니다. 생성된 효과음은 모두 2초, 48 kHz였으며 그림은 정사각형 PNG였습니다. 두 분석 모두 6~10초 구간에서 8초에 빨강에서 파랑으로 바뀌고 소리는 일정하다고 확인했습니다.
+- 실계정 검증은 로그인 계정을 사용했습니다. 별도로 모의 키와 기존 로그인 파일이 함께 있을 때의 계정 분리, 기본 `scoped` 권한의 거부 이벤트, 외부 MCP 차단과 잘못된 응답 처리를 자동 테스트로 확인합니다. 이 버전에서 영상 생성은 새로 과금하여 시험하지 않았습니다.
+
 ## 0.18.1 Windows 임시 폴더의 짧은 경로
 
 - Windows에서 임시 폴더에 8.3 형식의 짧은 이름을 사용해 에이전트 연결, 파일 쓰기와 명령 실행이 거부되는 문제를 재현했습니다. 검증된 Hub 저장소 경로의 접두사를 실제 경로로 통일한 뒤 같은 조건에서 명령 격리를 포함한 작업 권한 테스트 9개가 통과했습니다.

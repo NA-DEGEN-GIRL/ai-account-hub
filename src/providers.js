@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { agyDenial, claudeReceipt, codexReceipt } from "./hub/agent-events.js";
+import { agyDenial, claudeReceipt, codexReceipt, grokScopedOutput, museScopedReceipt } from "./hub/agent-events.js";
 import { current } from "./hub/context.js";
 import { localEffort } from "./hub/local-config.js";
 import path from "node:path";
@@ -149,7 +149,8 @@ export const PROVIDERS = {
           "80",
           "--no-memory"
         ],
-        stdin: false
+        stdin: false,
+        ...(current()?.hub && permissions === "scoped" ? { parseOutput: grokScopedOutput } : {})
       };
     }
   },
@@ -229,9 +230,11 @@ export const PROVIDERS = {
       return ["muse", ...museArgs(model, permissions)];
     },
     headless({ model, promptPath, permissions, museVideo, museSessionId, museImages = [] }) {
+      const managed = !!current()?.hub && !museVideo && permissions === "scoped";
       return {
+        ...(managed ? museScopedReceipt() : {}),
         args: [
-          "exec", "--prompt-file", promptPath, ...(museVideo && museSessionId ? ["--session-id",museSessionId] : ["--no-session-log"]),
+          "exec", ...(managed ? ["--json"] : []), "--prompt-file", promptPath, ...(museVideo && museSessionId ? ["--session-id",museSessionId] : ["--no-session-log"]),
           ...museImages.flatMap((filename) => ["--image", filename]),
           ...museArgs(model, museVideo ? "scoped" : permissions),
           ...(museVideo ? ["--disable-web-tools", "--disable-reminders", "--no-foreign-personal-context"] : [])
@@ -250,13 +253,14 @@ function museArgs(model, permissions) {
   ];
 }
 
+export const workspaceProviders = ["codex", "claude", "antigravity", "grok", "muse"];
 export const PERMISSION_LEVELS = ["full", "scoped"];
 export const OUTPUT_MODES = ["file", "pane"];
 
 export function resolvePermissions(provider, requested) {
   if (current()?.hub && requested !== undefined) {
-    if (["claude", "antigravity", "codex"].includes(provider) && ["scoped", "workspace"].includes(requested)) return requested;
-    throw new LlmRouterError("Only managed Claude, Codex and Antigravity agents support permissions=scoped or workspace", { sent: false });
+    if (workspaceProviders.includes(provider) && ["scoped", "workspace"].includes(requested)) return requested;
+    throw new LlmRouterError("Only managed CLI agents support permissions=scoped or workspace", { sent: false });
   }
   const override = provider && `LLM_ROUTER_MCP_${providerConfig(provider).envName}_PERMISSIONS`;
   const key = override && process.env[override] ? override : "LLM_ROUTER_MCP_PERMISSIONS";
@@ -351,7 +355,7 @@ function describeProvider(provider, defaults) {
       : {}),
     ...(provider.id === "antigravity" ? { headlessInputModes: AGY_INPUT_MODES, inlineLimitBytes: AGY_INLINE_LIMIT } : {}),
     permissions: resolvePermissions(provider.id),
-    ...(current()?.hub && ["claude","codex","antigravity"].includes(provider.id)
+    ...(current()?.hub && workspaceProviders.includes(provider.id)
       ? { agentPermissions: ["scoped", "workspace"], workspaceRequiresCwd: true } : {}),
     defaultInputMode: resolveInputMode(provider.id),
     defaultOutputMode: resolveOutputMode(provider.id),
@@ -451,7 +455,9 @@ export function resolveLaunch(provider, { command, model, effort, stateDir, perm
   const config = providerConfig(provider);
   const custom = command ?? process.env[`LLM_ROUTER_MCP_${config.envName}_CMD`];
   if (permissions === "workspace") {
-    const policy = {provider:config.id,model,effort,cwd,sessionName,home:current().hub.home,userHome:homedir()};
+    const selected = resolveModel(config.id, model);
+    const policy = {provider:config.id,model:selected,effort:resolveEffort(config.id, effort, selected),
+      cwd,sessionName,home:current().hub.home,userHome:homedir()};
     if(custom || !cwd || !sessionName) throw new LlmRouterError("Invalid workspace launch");
     return {argv:[process.execPath, fileURLToPath(new URL("../bin/workspace-agent.js",import.meta.url)),
       Buffer.from(JSON.stringify(policy)).toString("base64url")],display:config.executable+" (workspace)",custom:false};

@@ -9,6 +9,7 @@ export const protectedProjectNames = [
   ".ssh",
   ".gnupg",
   ".grok",
+  ".muse",
   ".config",
   ".aws",
   ".git",

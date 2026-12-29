@@ -118,6 +118,15 @@ if (args.includes("--input-format") && args[args.indexOf("--input-format") + 1] 
       type: "result", subtype: "success", is_error: false,
       permission_denials: [], result: answer(prompt, "headless")
     }));
+  } else if (args[0] === "exec" && args.includes("--prompt-file") && args.includes("--json")) {
+    const stream = { kind: "session", id: "12345678-1234-1234-1234-123456789abc" };
+    const emit = (payload_type, payload) => console.log(JSON.stringify({ stream, payload_type, payload }));
+    emit("run.model.configured", { provider_id: "meta", model_id: "muse-fixture" });
+    emit("tool.result", {
+      call_id: "read", text: "private-tool-result",
+      correlation_facts: { tool_name: "read_file", outcome: prompt.includes("MUSE_DENIED") ? "denied" : "success" }
+    });
+    emit("run.terminal.completed", { terminal: "completed", text: answer(prompt, "headless") });
   } else {
     process.stdout.write(answer(prompt, "headless"));
   }

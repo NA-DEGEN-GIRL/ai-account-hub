@@ -7,7 +7,7 @@ import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
 import { readDefaults } from "./model-defaults.js";
 import { modelEfforts } from "./model-catalog.js";
-import { agyEffortSuffix, resolveModel, resolveEffort } from "../providers.js";
+import { agyEffortSuffix, resolveModel, resolveEffort, workspaceProviders } from "../providers.js";
 import { automaticVideo, videoReservation } from "../video-jobs.js";
 import { museVideoPlan } from "../muse-video.js";
 import { grokVideoPlan } from "../grok-video.js";
@@ -210,13 +210,13 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   const args = scopedInput(hub, input, http);
   if (input.permissions !== undefined) {
     if (
-      !["claude", "codex", "antigravity"].includes(normalizeProvider(input.provider)) ||
+      !workspaceProviders.includes(normalizeProvider(input.provider)) ||
       !["llm_headless_ask", "llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"].includes(name)
     )
-      throw Error("permissions is only available for managed Claude, Codex and Antigravity agents");
+      throw Error("permissions is only available for managed CLI agents");
     if (input.permissions === "workspace") {
       args.cwd = checkProject(hub, args.cwd && path.isAbsolute(input.cwd) ? args.cwd : null);
-      if (input.command !== undefined || input.inputMode === "file" || input.outputMode === "file")
+      if (input.command !== undefined || input.inputMode === "file" || input.outputMode !== undefined)
         throw Error("Agent workspace uses the built-in launcher and its managed input and output");
       if (name.startsWith("llm_tmux_")) args.inputMode = "paste";
     }
