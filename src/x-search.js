@@ -4,6 +4,7 @@ import { imageSize } from "image-size";
 
 import { trackRequest } from "./history.js";
 import { validateMp4 } from "./video-files.js";
+import { literalPromptJson } from "./grok-prompt.js";
 
 import {
   LlmRouterError,
@@ -214,7 +215,7 @@ export async function xSearch(options = {}) {
 
 function buildSearchPrompt({ query, mode, media, limit, since, until, from, lang }) {
   const filters = [
-    from ? `- only posts from @${from.replace(/^@/, "")}` : "",
+    from ? `- only posts from the X handle ${from.replace(/^@/, "")}` : "",
     since ? `- posted on or after ${since}` : "",
     until ? `- posted before ${until}` : "",
     lang ? `- in language "${lang}"` : ""
@@ -225,13 +226,13 @@ function buildSearchPrompt({ query, mode, media, limit, since, until, from, lang
       : "Do not download or open media; copy the media URLs, types, preview URLs, durations, and alt text exactly as the search returns them.";
   return `Search X (Twitter) with your X search tools and return what you find.
 
-Query: ${query}
+Query: ${query.includes("@") ? "Decode this JSON string exactly as the search query " + literalPromptJson(query) : query}
 Order: ${mode === "top" ? "most relevant / popular first" : "most recent first"}
 Maximum posts: ${limit}
 ${filters.length ? `Filters:\n${filters.join("\n")}\n` : ""}
 Rules:
 - Use only real results from your X search tools; never invent posts, URLs, or numbers.
-- url is the post's x.com URL, author is "Name (@handle)", createdAt is ISO 8601, text is the full post text.
+- url is the post's x.com URL, author is the display name followed by the at-prefixed handle in parentheses, createdAt is ISO 8601, text is the full post text.
 - media lists every photo, video, or GIF attached to the post (an empty list when there are none); type is photo, video, or gif.
 - ${mediaRule}
 - summary is two or three sentences on what the posts say overall.

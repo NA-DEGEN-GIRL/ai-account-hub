@@ -132,8 +132,8 @@ test("Muse profile isolation failures give actionable instructions without echoi
   assert.doesNotMatch(JSON.stringify(out), /sensitive/);
 });
 
-test("managed Grok and Muse advertise workspace independently from restricted chat", async (t) => {
-  const { call, hub } = await setup(t);
+test("managed Grok and Muse advertise both workspace and restricted chat", async (t) => {
+  const { call } = await setup(t);
   const { providers } = await call("llm_list_providers", {});
   for (const [id, alias] of [
     ["grok", "xai"],
@@ -143,12 +143,12 @@ test("managed Grok and Muse advertise workspace independently from restricted ch
     assert.equal(info.permissions, "scoped");
     assert.deepEqual(info.agentPermissions, ["scoped", "workspace"]);
     assert.equal(info.workspaceRequiresCwd, true);
-    assert.equal(info.restrictedChat, undefined);
+    assert.deepEqual(info.restrictedChat, {
+      tool: "llm_chat",
+      modes: ["chat", "review", "edit"],
+      shell: "denied",
+    });
     assert.ok(info.aliases.includes(alias));
-    hub.add({ id: "fixture-" + id, provider: id });
-    const refused = await call("llm_chat", { provider: alias, markdown: "Do not submit" });
-    assert.equal(refused.isError, true);
-    assert.match(JSON.stringify(refused), /RESTRICTED_CHAT_UNSUPPORTED/);
   }
   assert.equal(providers.find((entry) => entry.id === "local").agentPermissions, undefined);
   assert.throws(() => workspaceEvents("unknown"));

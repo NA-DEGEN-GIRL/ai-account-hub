@@ -102,9 +102,9 @@ Asking for “both Muse and Grok” or “one image each from GPT and Nano Banan
 
 Ask your assistant to **review a change with Claude and Gemini, then ask each about its findings without running shell commands**. Hub keeps each conversation separate. You can follow up on a finding without copying the whole discussion back into a new prompt.
 
-On Windows and Ubuntu, `llm_chat` supports **Codex, Claude, Gemini and local models**. It needs no terminal or project trust prompt. Hub sends the selected files to the chosen provider. A local vision model can also inspect images attached to that turn.
+On Windows and Ubuntu, `llm_chat` supports **Codex, Claude, Gemini, Grok, Muse Code and local models**. It needs no terminal or project trust prompt. Hub sends the selected files to the chosen provider. A local vision model can also inspect images attached to that turn.
 
-Grok and Muse Code support project work through the private Hub tool set. They do not offer a verified no-shell `llm_chat` mode. Hub declines a restricted review before sending either provider your content.
+For example, ask Grok to review two files, then ask which issue to fix first. Hub keeps the conversation in memory and resends the text to the same account on each Grok or Muse follow-up. Use a new chat for an independent review. [See how Hub restricts each CLI](docs/chat.md).
 
 | Task | What the assistant passes to `llm_chat` |
 | --- | --- |
@@ -354,9 +354,9 @@ node bin/ai-account-hub.js serve
 
 **“이 변경을 Claude와 Gemini에게 각각 검토받고, 셸 명령 없이 각자 지적한 부분을 한 번 더 물어봐 줘.”** 이렇게 요청하면 두 모델은 각자의 대화에서 검토를 이어갈 수 있습니다. 처음부터 다시 설명할 필요가 없습니다.
 
-Windows와 Ubuntu에서 `llm_chat`으로 **Codex, Claude, Gemini, 로컬 모델**에 검토를 맡길 수 있습니다. 터미널을 열거나 프로젝트 폴더를 신뢰할 필요가 없습니다. 선택한 서비스에 지정한 파일 내용이 전달됩니다. 이미지를 볼 수 있는 로컬 모델에는 해당 질문에 그림도 첨부할 수 있습니다.
+Windows와 Ubuntu에서 `llm_chat`으로 **Codex, Claude, Gemini, Grok, Muse Code, 로컬 모델**에 검토를 맡길 수 있습니다. 터미널을 열거나 프로젝트 폴더를 신뢰할 필요가 없습니다. 선택한 서비스에 지정한 파일 내용이 전달됩니다. 이미지를 볼 수 있는 로컬 모델에는 해당 질문에 그림도 첨부할 수 있습니다.
 
-Grok과 Muse Code도 프로젝트 작업에서 전용 Hub 도구를 쓸 수 있습니다. 두 CLI는 셸을 금지하는 `llm_chat` 모드를 보장할 수 없어, 해당 모드로 검토를 요청하면 내용을 보내기 전에 중단합니다.
+예를 들어 Grok에 파일 두 개를 검토시킨 뒤 어떤 문제부터 고칠지 이어서 물어볼 수 있습니다. Grok과 Muse Code에서는 Hub가 대화 내용을 메모리에 보관하고 후속 질문마다 같은 계정에 이전 내용을 함께 보냅니다. 독립적인 검토가 필요하면 새 대화로 시작하세요. [프로바이더별 권한 제한 방식](docs/chat.md)도 확인할 수 있습니다.
 
 | 요청 | AI가 `llm_chat`에 전달하는 정보 |
 | --- | --- |

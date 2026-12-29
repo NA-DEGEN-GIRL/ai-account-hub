@@ -7,9 +7,13 @@ Use `llm_chat` on Account Hub MCP for questions, reviews and narrow edits withou
 | `codex` (also `gpt`, `openai`) | Starts an ephemeral app-server thread. Before sending your first message, Hub checks that Codex confirmed `isolatedDynamicTools` with an empty tool list, a read-only sandbox and no approvals. Older hosts that omit confirmation receive no prompt. For a key account, Hub verifies ephemeral credential storage before passing the key to the private stream, then verifies the login method. |
 | `claude` | Starts Claude Code in safe mode with built-in tools disabled and a strict MCP configuration. Hub checks the empty tool list. |
 | `antigravity` (also `gemini`, `agy`, `google`) | Uses process-specific denial rules for commands, unsandboxed execution, MCP, file operations and web actions. A listed tool may still return a denial. |
+| `grok` (also `xai`) | Starts a private CLI with a deny-all tool hook. Hub checks that the tool and MCP server lists are empty and accepts a single completed text turn. It escapes `@` references so the CLI cannot silently attach a file. |
+| `muse` (also `meta`, `muse-code`, `musecode`) | Starts Muse Code with the empty preset, shell and write controls disabled, no project trust or Hub MCP connection. Hub checks the model event stream and rejects tool activity. Use a clean Muse profile without personal MCP servers or hooks. |
 | `local` | Sends chat messages to the registered loopback model without tools. Rejects unexpected tool calls and requires a complete response with `finish_reason: "stop"`. Hub cannot control tools implemented inside a separate model server. |
 
-Grok and Muse Code can still expose additional capabilities after the CLI’s shell controls are applied. Hub returns `RESTRICTED_CHAT_UNSUPPORTED` before submitting a restricted request to either provider. Never resend a restricted request through an agent. The standalone router keeps its existing interface.
+Install Git on the Hub host for Grok and Muse Code. Each turn runs in a fresh private folder. The restriction relies on the CLI’s tool controls. Hub stops the process and withholds the answer if it sees unexpected tool activity or cannot verify the event stream. Never resend a restricted request through an agent. The standalone router keeps its existing interface.
+
+Grok and Muse use a Hub conversation handle. On each follow-up, Hub sends the previous text, including earlier attachments, along with the new question to the same account. Longer discussions use more input tokens. The full encoded conversation must fit within 8 MiB. Hub keeps this history in memory, uses a temporary prompt file per turn and saves answers under its usual retention policy. Closing a chat clears its in-memory history. The provider may retain its own copy.
 
 ## A two-turn review
 
@@ -58,7 +62,7 @@ Hub infers the first mode from `editPath`, then `files`, then plain chat. Choose
 
 A request with `editPath` authorizes the write. Hub saves the model response first and checks the original file again before replacement. If a match is ambiguous or the file changed, inspect the error's `details.responsePath` and `details.applied`. When available, `details.sessionId` lets you correct the proposed edit with the same reviewer. Avoid concurrent external writes during replacement. The final filesystem check and rename are separate operations.
 
-Paths are local to the **Hub host**. Use the exchange folder, an allowed `AI_HUB_WORKSPACES` root or the stdio process's working directory. File paths on a Windows client do not resolve on an Ubuntu server. Provide inline text for remote review when the server has no copy. Keep credentials out of the supplied text and files. Hub rejects binary files, common credential filenames, hard links and final symlinks. The prompt budget per turn, including the file contents and instructions, is 150 KiB for agy and 2 MiB for Codex, Claude and local models. Split larger reviews into turns. Hub never automatically grants CLI file access to fit more text.
+Paths are local to the **Hub host**. Use the exchange folder, an allowed `AI_HUB_WORKSPACES` root or the stdio process's working directory. File paths on a Windows client do not resolve on an Ubuntu server. Provide inline text for remote review when the server has no copy. Keep credentials out of the supplied text and files. Hub rejects binary files, common credential filenames, hard links and final symlinks. The prompt budget per turn, including the file contents and instructions, is 150 KiB for agy and 2 MiB for the other providers. Split larger reviews into turns. Hub never automatically grants CLI file access to fit more text.
 
 ## Local vision and conversation history
 

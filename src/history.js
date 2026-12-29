@@ -1,6 +1,7 @@
 import { current } from "./hub/context.js";
 import { requestOwners } from "./hub/call-id-view.js";
 import { localTokenUsage } from "./hub/local-config.js";
+import { pruneAgentDirectories } from "./hub/workspace-lifecycle.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -14,7 +15,7 @@ import { PROVIDERS, normalizeHeadlessProvider, requestDirFor } from "./providers
 const fields = [
   "accountId",
   "nonce", "mode", "provider", "sessionName", "sessionId", "startedAt", "finishedAt", "status",
-  "deniedTools", "permissionDenials", "toolCalls", "failedTools", "sessionLost", "lastBlocker", "model", "requestedModel", "runningModel", "confirmedModel", "effort", "requestedEffort", "appliedEffort", "permissions", "inputMode", "outputMode",
+  "deniedTools", "permissionDenials", "toolCalls", "failedTools", "sessionLost", "cleanupPending", "lastBlocker", "model", "requestedModel", "runningModel", "confirmedModel", "effort", "requestedEffort", "appliedEffort", "permissions", "inputMode", "outputMode",
   "promptBytes", "inputEndConfirmed", "inputPath", "promptPath", "cwd", "answerPath", "responsePath",
   "rawResponsePath", "fallbackPath", "videoPath", "elapsedMs", "exitCode", "exitStatus", "started", "timedOut", "cancelled", "recovered"
 ];
@@ -231,15 +232,21 @@ export async function pruneState(stateDir = defaultStateDir(), days = retentionD
             const jobId = entry.name.split(".")[0];
             if (jobId && await active(jobId)) continue;
           }
-          await fs.rm(entryPath, { force: true }).catch(() => {});
-          removed += 1;
+          if (await fs.rm(entryPath, { force: true }).then(() => true, () => false)) removed += 1;
         }
       }
     }
   };
-  for (const sub of ["inputs", "requests", "responses", "media", "video-jobs", "workspace-agents"]) {
-    await walk(path.join(path.resolve(stateDir), sub), sub === "media" || sub === "workspace-agents");
+  for (const sub of ["inputs", "requests", "responses", "media", "video-jobs"]) {
+    await walk(path.join(root, sub), sub === "media");
   }
+  const pruned = await pruneAgentDirectories(path.join(root, "workspace-agents"), async (base) => {
+    const before = removed;
+    await walk(base, true);
+    if (removed > before || (await fs.lstat(base).catch(() => null))?.mtimeMs < cutoff)
+      await fs.rmdir(base).catch(() => {});
+  });
+  removed += pruned;
   return { removed };
 }
 

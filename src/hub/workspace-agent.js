@@ -1,7 +1,7 @@
 import path from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { childEnv, runCommand } from "../process.js";
 import { ensurePrivateDir, LlmRouterError } from "../runtime.js";
@@ -12,6 +12,7 @@ import { agyDenial, codexDenial } from "./agent-events.js";
 import { workspaceTools } from "./workspace-tools.js";
 import { grokEvent, grokLaunch } from "./workspace-grok.js";
 import { museEvent, museLaunch } from "./workspace-muse.js";
+import { createAgentDirectory, removeAgentDirectory } from "./workspace-lifecycle.js";
 
 const bridge = fileURLToPath(new URL("../../bin/workspace-mcp.js", import.meta.url));
 const allowed = workspaceTools.map((t) => "mcp__account_hub__" + t);
@@ -253,23 +254,25 @@ export function unresolvedCalls(calls) {
   return [...last.values()].some((status) => !["completed", "succeeded", "success"].includes(status));
 }
 
-export async function workspaceTurn({
-  provider,
-  model,
-  effort,
-  home,
-  userHome = homedir(),
-  cwd,
-  prompt,
-  signal,
-  timeoutMs,
-  conversation,
-}) {
-  const parent = path.join(home, "state", "workspace-agents");
-  await ensurePrivateDir(parent);
-  const base = conversation?.base || (await mkdtemp(path.join(parent, "agent-")));
+export async function workspaceTurn(options) {
+  const { home, conversation } = options;
+  const base =
+    conversation?.base || (await createAgentDirectory(path.join(home, "state", "workspace-agents")));
   // The pane must be able to remove this directory even during the first turn.
   if (conversation) conversation.base = base;
+  let result;
+  try {
+    result = await runTurn(options, base);
+  } finally {
+    if (!conversation && !(await removeAgentDirectory(base)) && result) result.cleanupPending = true;
+  }
+  return result;
+}
+
+async function runTurn(
+  { provider, model, effort, home, userHome = homedir(), cwd, prompt, signal, timeoutMs, conversation },
+  base,
+) {
   const run = path.join(base, "work");
   const audit = path.join(base, randomUUID() + ".jsonl");
   let launch;
@@ -299,6 +302,7 @@ export async function workspaceTurn({
           session,
           persistent: !!conversation,
           prompt: text,
+          signal,
         })
       : {
           args: await agentArgs(provider, model, effort, server, run, session, !!conversation),
@@ -379,7 +383,6 @@ export async function workspaceTurn({
     };
   } finally {
     if (launch?.cleanup) await launch.cleanup().catch(() => {});
-    if (!conversation?.base) await rm(base, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }
 
@@ -393,6 +396,7 @@ export function workspaceOutcome(run) {
     deniedTools: denied?.tools ?? [],
     ...(run.failedTools?.length ? { failedTools: run.failedTools } : {}),
     ...(run.sessionLost ? { sessionLost: true } : {}),
+    ...(run.cleanupPending ? { cleanupPending: true } : {}),
     ...(denied ? { permissionDenials: denied } : {}),
   };
   if (run.profileUnsupported)

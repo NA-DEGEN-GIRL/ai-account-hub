@@ -1,8 +1,94 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
+import { existsSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 
 const args = process.argv.slice(2);
+if (args.includes("--prompt-file")) {
+  const grok = args.includes("--verbatim");
+  const model = grok ? "grok-test" : "muse-test";
+  const id = randomUUID();
+  const prompt = readFileSync(args[args.indexOf("--prompt-file") + 1], "utf8");
+  assert.doesNotMatch(prompt, /@/);
+  assert.ok(
+    !args.includes("--trust-workspace") && !args.includes("--resume") && !args.includes("--session-id"),
+  );
+  assert.equal(existsSync(".mcp.json"), false);
+  assert.equal(process.env[grok ? "XAI_API_KEY" : "META_API_KEY"], "synthetic-key");
+  assert.equal(process.env[grok ? "META_API_KEY" : "XAI_API_KEY"], undefined);
+  const history = JSON.parse(prompt.split("\n").at(-1));
+  const request = history.at(-1).content.request;
+  if (request.includes("FOLLOW_UP")) {
+    assert.deepEqual(
+      history.map((item) => item.role),
+      ["user", "assistant", "user"],
+    );
+    assert.match(history[0].content.readOnlyReferences[0].content, /file-내용 @Image1/);
+    assert.equal(history[1].content, "saw @Image1");
+  } else assert.equal(history.length, 1);
+  const answer = request.includes("REPLACE_TEXT")
+    ? JSON.stringify({ answer: "done", changes: [{ before: "file-내용", after: "edited" }] })
+    : request.includes("FOLLOW_UP")
+      ? "remembered"
+      : "saw @Image1";
+  const send = (e) =>
+    console.log(JSON.stringify(grok ? { ...e, session_id: id } : { ...e, stream: { kind: "session", id } }));
+  send(
+    grok
+      ? { type: "system", subtype: "init", tools: [], mcp_servers: [], model, permissionMode: "dontAsk" }
+      : { payload_type: "run.model.configured", payload: { provider_id: "meta", model_id: model } },
+  );
+  if (request.includes("BAD_JSON")) console.log("private-payload");
+  if (request.includes("CLI_FAILURE"))
+    send(
+      grok
+        ? { type: "result", subtype: "error", is_error: true, result: "private-payload" }
+        : { payload_type: "run.terminal.failed", payload: { terminal: "failed", text: "private-payload" } },
+    );
+  if (request.includes("TOOL_ATTEMPT"))
+    send(
+      grok
+        ? { type: "user", message: { content: [{ type: "tool_result" }] } }
+        : { payload_type: "tool.result", payload: {} },
+    );
+  if (!grok) {
+    const task_id = randomUUID();
+    for (const kind of ["proposed", "accepted", "side_effect_intent", "started", "completed"])
+      send({
+        payload_type: "task.lifecycle." + kind,
+        payload: {
+          task_id,
+          event: { task_id, kind, task_kind: "model.meta.response", operation: "model.meta.response" },
+        },
+      });
+  }
+  if (grok)
+    send({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        model,
+        stop_reason: "end_turn",
+        content: [{ type: "text", text: answer }],
+      },
+    });
+  const terminal = grok
+    ? {
+        type: "result",
+        result: answer,
+        num_turns: 1,
+        subtype: "success",
+        stop_reason: "end_turn",
+        is_error: false,
+      }
+    : { payload_type: "run.terminal.completed", payload: { terminal: "completed", text: answer } };
+  if (!request.includes("NO_RESULT")) send(terminal);
+  if (request.includes("EXTRA_RESULT")) send(terminal);
+  if (request.includes("FAILED_EXIT")) process.exitCode = 1;
+  console.error("private-payload");
+  process.exit(process.exitCode ?? 0);
+}
 if (args.includes("status") || args.includes("--status")) {
   console.log('{"loggedIn":true,"authMethod":"claude.ai"}');
   process.exit(0);

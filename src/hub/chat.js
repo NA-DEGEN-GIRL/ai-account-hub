@@ -8,6 +8,7 @@ import { current } from "./context.js";
 import { prepareChatInput } from "./chat-files.js";
 import { openChatStream } from "./chat-stream.js";
 import { openLocalChat } from "./chat-local.js";
+import { openReplayChat, usesReplayChat } from "./chat-replay.js";
 
 const IDLE = 15 * 60 * 1000;
 const keyOf = (id) => createHash("sha256").update(id).digest("hex");
@@ -82,15 +83,6 @@ function verify(hub, session, submitted = false) {
 // pinned route and start options even if the user changed their defaults.
 export function bindChat(hub, args) {
   if (args.provider !== "local") args.provider = normalizeProvider(args.provider);
-  if (["muse", "grok"].includes(args.provider))
-    throw new LlmRouterError(
-      "This CLI cannot guarantee a tool-free chat. No prompt sent. Do not switch to an agent when tools are forbidden.",
-      {
-        code: "RESTRICTED_CHAT_UNSUPPORTED",
-        notSubmitted: true,
-        retryable: false,
-      },
-    );
   if (!args.sessionId) {
     if (args.action === "close") throw Error("Closing a chat requires sessionId");
     args.mode ??= args.editPath ? "edit" : args.files ? "review" : "chat";
@@ -129,7 +121,7 @@ function start(hub, id, policy, token) {
     throw new LlmRouterError("Close an idle chat before starting another.", { code: "CHAT_CAPACITY" });
   const session = { id, registration: hub.registration(id), login: revision(hub, id), policy, busy: true };
   const isLocal = policy.provider === "local";
-  const open = isLocal ? openLocalChat : openChatStream;
+  const open = isLocal ? openLocalChat : usesReplayChat(policy.provider) ? openReplayChat : openChatStream;
   session.stream = open(hub, policy, () => {
     session.closed = true;
     clearTimeout(session.timer);
@@ -163,7 +155,13 @@ export async function chat(hub, args, { signal }, http, oneShot) {
   const metadata = {
     mode: "chat",
     permissions: mode,
-    inputMode: local ? "http" : provider === "codex" ? "app-server" : "stream-json",
+    inputMode: local
+      ? "http"
+      : provider === "codex"
+        ? "app-server"
+        : usesReplayChat(provider)
+          ? "replay"
+          : "stream-json",
     ...(local ? { imageCount: args.images?.length ?? 0 } : {}),
     provider,
     model,
@@ -192,17 +190,25 @@ export async function chat(hub, args, { signal }, http, oneShot) {
     }
     let result, saved;
     try {
-      result = await session.stream.ask(input.prompt, active, { images: args.images, timeoutMs });
+      result = await session.stream.ask(input.prompt, active, {
+        images: args.images,
+        replay: input.replay,
+        timeoutMs,
+        beforeSubmit: () => verify(hub, session),
+      });
       throwIfAborted(active);
       verify(hub, session, true);
       // Do not mutate a working file until the raw response is recoverable.
       saved = await writeResponseFile({ provider, stateDir: hub.state, nonce, answer: result.answer });
     } catch (error) {
-      session.stream.close();
+      const recover = usesReplayChat(provider) && sessionId && error.details?.notSubmitted && !active.aborted;
+      if (!recover) session.stream.close();
+      const state = recover ? settle() : { closed: true };
       throw new LlmRouterError(error.message, {
         ...error.details,
         ...interrupted(),
-        sessionClosed: true,
+        ...state,
+        sessionClosed: !!state.closed,
         nonce,
         retryable: false,
       });

@@ -41,6 +41,8 @@ export async function runCommand(command, args = [], options = {}) {
   let launch;
   try {
     launch = resolveSpawn(command, args, env);
+    if (options.noCmd && launch.via === "cmd")
+      throw Error("Restricted chat requires a native executable or npm shim.");
   } catch (error) {
     // No process exists at this point. Preserve the diagnostic for the
     // caller without forwarding the argument list into the job journal.

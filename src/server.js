@@ -202,7 +202,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
         "Managed Codex, Claude, Antigravity, Grok or Muse agents only. Default scoped. For project commands or Hub media, use workspace with a specific allowed cwd on every call. Commands run via the local Codex sandbox. No direct shell or automatic folder trust. Use llm_chat for no-shell work on supported providers.",
       );
       managed.description =
-        "Prefer llm_chat for Codex, Claude, Gemini or local conversation, review and no-shell edits. CLI agent tools may run commands even if the prompt forbids it. " +
+        "Prefer llm_chat for conversation, review and no-shell edits on all providers. CLI agent tools may run commands even if the prompt forbids it. " +
         "For a Claude, Codex, Gemini, Grok or Muse agent that needs Hub media or project tools, set permissions=workspace and an absolute cwd on every turn. Inspect toolCalls and deniedTools. " +
         managed.description;
     }
@@ -324,13 +324,13 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
     {
       title: "Converse, review or edit without shell commands",
       description:
-        "Preferred Codex, Claude, Gemini (agy) and local tool for questions, code reviews, no-shell edits and follow-ups. No tmux or workspace trust. Grok and Muse cannot verify this restriction. " +
+        "Preferred tool for questions, code reviews, no-shell edits and follow-ups on all providers. No tmux or workspace trust. Grok and Muse resend prior conversation text on follow-ups. " +
         "Pass markdown or inputPath. Supply files for review or editPath for one authorized edit. Reuse sessionId with the same provider to continue. " +
         "Never retry via a more permissive agent when shell use is forbidden. For interactive agent work use llm_tmux_ask.",
       inputSchema: {
         ...chatFields,
         provider: headlessProvider.describe(
-          "Use codex (gpt/openai), claude, antigravity (agy/gemini/google) or local. Grok and Muse are rejected before submission.",
+          "Use codex (gpt/openai), claude, antigravity (agy/gemini/google), grok (xai), muse (meta/muse-code/musecode) or local.",
         ),
         images: chatImages,
         markdown: promptInput.markdown, inputPath: promptInput.inputPath,

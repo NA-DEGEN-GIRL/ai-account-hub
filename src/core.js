@@ -1,6 +1,7 @@
 import { workspaceTurn, workspaceOutcome } from "./hub/workspace-agent.js";
 import { pathHelp } from "./hub/paths.js";
 import { current } from "./hub/context.js";
+import { literalGrokPrompt } from "./grok-prompt.js";
 import { requestOwners } from "./hub/call-id-view.js";
 import { askLocal } from "./hub/local-chat.js";
 import crypto from "node:crypto";
@@ -257,7 +258,7 @@ async function closeSession(sessionName, info) {
       const deadline = Date.now() + 4000;
       do {
         await sleep(120);
-        if ((await safeCapture(sessionName, 8)).includes("Hub workspace cleaned")) break;
+        if (/Hub workspace (?:cleaned|cleanup pending)/.test(await safeCapture(sessionName, 8))) break;
       } while (Date.now() < deadline);
     } catch {
       // An old pane or one that already exited can still be closed below.
@@ -1668,7 +1669,7 @@ function sessionNotReadyError(config, session) {
   if (session.cancelled) {
     message = "request was cancelled";
   } else if (session.blocker === "trust") {
-    message = `${config.displayName} is asking whether to trust ${session.cwd || "its folder"}. No request sent. Attach with "${session.attachCommand}" to check the path. For a new Codex, Claude, Gemini or local review use llm_chat without cwd.`;
+    message = `${config.displayName} is asking whether to trust ${session.cwd || "its folder"}. No request sent. Attach with "${session.attachCommand}" to check the path. For a new review use llm_chat without cwd.`;
   } else if (session.blocker === "dialog" || session.blocker === "bypass") {
     message = `${config.displayName} is waiting for a decision. Inspect with "${session.attachCommand}". ${session.activeNonce ? resumeWait : "No new request was sent."}`;
   } else if (session.blocker === "login" || session.blocker === "onboarding") {
@@ -1767,7 +1768,7 @@ ${inputPath}
 Markdown input begins below.
 
 --- BEGIN MCP MARKDOWN INPUT ---
-${markdown}
+${provider === "grok" && current()?.hub ? literalGrokPrompt(markdown) : markdown}
 --- END MCP MARKDOWN INPUT ---
 `;
 }

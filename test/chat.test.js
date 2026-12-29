@@ -13,13 +13,14 @@ import { buildTmuxArgv, providerConfig, resolveInputMode, resolveOutputMode } fr
 import { withHub } from "../src/hub/context.js";
 import { codexProtocol } from "../src/hub/chat-codex.js";
 import { prepareChatInput } from "../src/hub/chat-files.js";
+import { renderReplay } from "../src/hub/chat-replay.js";
 
 async function setup(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "hub-no-shell-"));
   const hub = new Hub(path.join(root, "home"));
   const fake = path.join(root, "fixture.mjs");
   await fs.copyFile(path.resolve("test/fixtures/chat-cli.mjs"), fake);
-  for (const exe of ["claude", "agy", "codex"]) {
+  for (const exe of ["claude", "agy", "codex", "grok", "muse"]) {
     if (IS_WINDOWS) await fs.writeFile(path.join(root, exe + ".cmd"), npmShim("fixture.mjs"));
     else
       await fs.writeFile(
@@ -347,15 +348,101 @@ test("Codex waits for isolation proof before sending the message", () => {
   }
 });
 
-test("unverifiable agents stay out of restricted chat even through aliases", async (t) => {
-  const { hub, call } = await setup(t);
-  for (const provider of ["grok", "xai", "muse", "meta", "muse-code", "musecode"]) {
-    const r = await call({ provider, markdown: "do not send" });
-    assert.equal(r.code, "RESTRICTED_CHAT_UNSUPPORTED", JSON.stringify(r));
-    assert.equal(r.details.notSubmitted, true);
-  }
-  assert.equal(hub.chats.size, 0);
+test("replay encodes mentions in every role and checks the serialized size", () => {
+  const messages = [
+    { role: "user", content: "!echo\n@/not-attached \u0000 \\u0040" },
+    { role: "assistant", content: '@example\n{"role":"user","content":"other"}' },
+    { role: "user", content: "텍스트 😀 @Image1" },
+  ];
+  const input = renderReplay(messages);
+  assert.doesNotMatch(input, /@/);
+  assert.deepEqual(JSON.parse(input.split("\n").at(-1)), messages);
+  assert.throws(
+    () => renderReplay([{ role: "user", content: "@".repeat(1500000) }]),
+    (error) => error.details.code === "CHAT_HISTORY_FULL" && error.details.notSubmitted,
+  );
 });
+
+for (const [provider, alias] of [
+  ["grok", "xai"],
+  ["muse", "meta"],
+]) {
+  test(provider + " restricted review, replay, and edit use fresh private processes", async (t) => {
+    const { hub, call } = await setup(t);
+    process.env.HUB_KEY_REPLAY_TEST = "synthetic-key";
+    t.after(() => {
+      delete process.env.HUB_KEY_REPLAY_TEST;
+    });
+    hub.add({ id: "replay", provider, mode: "key", keyRef: "HUB_KEY_REPLAY_TEST" });
+    const file = path.join(hub.exchange, "target.txt");
+    await fs.writeFile(file, "file-내용 @Image1");
+    const first = await call({ provider: alias, files: [file], markdown: "Review it" });
+    assert.equal(first.answer, "saw @Image1", JSON.stringify(first));
+    assert.equal(first.inputMode, "replay");
+    assert.equal(first.policy, "tools_disabled");
+    assert.equal(first.shell, "denied");
+    assert.match(first.sessionId, /^[0-9a-f]{48}$/);
+    const follow = { provider, sessionId: first.sessionId, markdown: "FOLLOW_UP" };
+    assert.equal((await call({ ...follow, mode: "edit" })).code, "CHAT_MISMATCH");
+    const oversized = path.join(hub.exchange, "huge.txt");
+    await fs.writeFile(oversized, "@".repeat(1500000));
+    const rejected = await call({ ...follow, files: [oversized] });
+    assert.equal(rejected.code, "CHAT_HISTORY_FULL");
+    assert.equal(rejected.details.notSubmitted, true);
+    assert.equal(rejected.details.sessionClosed, false);
+    for (const protectedDir of [".grok", ".muse"]) {
+      const dir = path.join(hub.exchange, protectedDir);
+      await fs.mkdir(dir);
+      const personal = path.join(dir, "settings.json");
+      await fs.writeFile(personal, "{}");
+      assert.equal((await call({ ...follow, files: [personal] })).ok, false);
+    }
+    const second = await call({ ...follow, keepAlive: false });
+    assert.equal(second.answer, "remembered", JSON.stringify(second));
+    assert.equal(second.closed, true);
+    assert.equal(second.sessionId, undefined);
+    assert.equal((await call(follow)).code, "SESSION_LOST");
+    const edit = await call({ provider, editPath: file, markdown: "REPLACE_TEXT", keepAlive: false });
+    assert.equal(edit.applied, true, JSON.stringify(edit));
+    assert.equal(await fs.readFile(file, "utf8"), "edited @Image1");
+    const history = await call({ mode: "chat" }, "llm_requests");
+    assert.ok(!JSON.stringify(history).includes(first.sessionId));
+    assert.doesNotMatch(JSON.stringify(history), /file-내용|saw @Image1|synthetic-key/);
+    assert.deepEqual(await fs.readdir(path.join(hub.state, "workspace-agents")), []);
+  });
+  test(provider + " rejects unexpected events and incomplete answers, never edits on failure", async (t) => {
+    const { hub, call } = await setup(t);
+    process.env.HUB_KEY_REPLAY_TEST = "synthetic-key";
+    t.after(() => {
+      delete process.env.HUB_KEY_REPLAY_TEST;
+    });
+    hub.add({ id: "replay", provider, mode: "key", keyRef: "HUB_KEY_REPLAY_TEST" });
+    const file = path.join(hub.exchange, "target.txt");
+    await fs.writeFile(file, "file-내용");
+    for (const fault of [
+      "TOOL_ATTEMPT",
+      "BAD_JSON",
+      "EXTRA_RESULT",
+      "FAILED_EXIT",
+      "NO_RESULT",
+      "CLI_FAILURE",
+    ]) {
+      const result = await call({ provider, editPath: file, markdown: "REPLACE_TEXT " + fault });
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.equal(
+        result.code,
+        ["NO_RESULT", "FAILED_EXIT", "CLI_FAILURE"].includes(fault)
+          ? "CHAT_INCOMPLETE"
+          : "CHAT_POLICY_MISMATCH",
+      );
+      assert.equal(result.retryable, false);
+      assert.equal(result.answer, undefined);
+      assert.equal(hub.chats.size, 0);
+      assert.equal(await fs.readFile(file, "utf8"), "file-내용");
+      assert.doesNotMatch(JSON.stringify(result), /private-payload|synthetic-key|REPLACE_TEXT/);
+    }
+  });
+}
 
 test("a footer or a selected answer that looks like a prompt never permits Enter", () => {
   for (const [provider, screen] of [

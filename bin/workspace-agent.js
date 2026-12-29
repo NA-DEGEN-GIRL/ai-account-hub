@@ -1,9 +1,10 @@
 // Own the pane so structured permission denials survive a wait, disconnect
 // or reattach. The CLI's conversation identifier stays in this process.
 import { createInterface } from "node:readline";
-import { readFile, writeFile, rm } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { workspaceTurn, workspaceOutcome } from "../src/hub/workspace-agent.js";
+import { removeAgentDirectory } from "../src/hub/workspace-lifecycle.js";
 import { getRequest } from "../src/history.js";
 import { atomicWrite, validateNonce, safeFilePart } from "../src/runtime.js";
 import { providerConfig } from "../src/providers.js";
@@ -16,8 +17,10 @@ const prefix = providerConfig(provider).envName + "_TMUX_";
 const conversation = {};
 let retired = false;
 const cleanup = async () => {
-  if (conversation.base)
-    await rm(conversation.base, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  if (!conversation.base) return true;
+  if (!(await removeAgentDirectory(conversation.base))) return false;
+  delete conversation.base;
+  return true;
 };
 const stop = async () => {
   terminateChildren();
@@ -30,8 +33,7 @@ console.log("Account Hub workspace ready");
 for await (const line of input) {
   if (line.trim() === "#hub-close") {
     retired = true;
-    await cleanup();
-    console.log("Hub workspace cleaned");
+    console.log((await cleanup()) ? "Hub workspace cleaned" : "Hub workspace cleanup pending");
     continue;
   }
   const nonce = /^hub-turn ([\w-]{6,96})$/.exec(line.trim())?.[1];
@@ -70,7 +72,7 @@ for await (const line of input) {
     outcome = { status: "failed", success: false, ok: false, error: answer };
   } finally {
     clearInterval(heartbeat);
-    if (retired) await cleanup();
+    if (retired && !(await cleanup())) outcome.cleanupPending = true;
   }
   await atomicWrite(file + ".workspace.json", JSON.stringify(outcome));
   await atomicWrite(file + ".answer.md", answer || "No answer returned.");

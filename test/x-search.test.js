@@ -45,6 +45,16 @@ function withEnv(t, values) {
   });
 }
 
+test("Grok X search treats handles and paths as query text", async (t) => {
+  await installFakeClis(t);
+  const stateDir = await tempDir(t, "llm-router-x-");
+  const query = "from:example @example @/synthetic.txt";
+  const result = await xSearch({ query, from: "@example", stateDir, timeoutMs: 20000 });
+  const prompt = await fs.readFile(path.join(stateDir, "requests", "grok", result.nonce + ".x-search.prompt.md"), "utf8");
+  assert.doesNotMatch(prompt, /@/);
+  assert.equal(JSON.parse(prompt.split("exactly as the search query ")[1].split("\n")[0]), query);
+});
+
 test("x search returns structured posts and media URLs without downloading", async (t) => {
   await installFakeClis(t);
   const stateDir = await tempDir(t, "llm-router-x-");

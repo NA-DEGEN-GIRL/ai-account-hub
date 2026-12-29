@@ -61,8 +61,15 @@ try {
   assert.equal(names.length, 29);
   assert.ok(names.includes("llm_chat"));
   const restricted = tools.find((t) => t.name === "llm_chat").inputSchema.properties;
-  for (const provider of ["codex", "claude", "antigravity", "local"])
+  const listed = await client.callTool({ name: "llm_list_providers", arguments: {} });
+  assert.ok(!listed.isError);
+  const { providers } = JSON.parse(listed.content[0].text);
+  for (const provider of ["codex", "claude", "antigravity", "grok", "muse", "local"]) {
     assert.ok(restricted.provider.enum.includes(provider), "Missing restricted provider " + provider);
+    const policy = providers.find((entry) => entry.id === provider)?.restrictedChat;
+    assert.equal(policy?.shell, "denied", "Missing restricted chat policy for " + provider);
+    assert.deepEqual(policy.modes, ["chat", "review", "edit"]);
+  }
   assert.equal(restricted.images?.type, "array");
   assert.deepEqual(names.filter((n) => n.startsWith("sound_")).sort(), [
     "sound_extend",

@@ -28,6 +28,7 @@ function simulate(handle) {
     const value = (key) => args[args.indexOf(key) + 1];
     const prompt = await fs.readFile(value("--prompt-file"), "utf8");
     assert.doesNotMatch(prompt, /private source/);
+    assert.doesNotMatch(prompt, /@/);
     const request = JSON.parse(prompt.split("\n").at(-1));
     const media = { type: "GenerateVideo", path: path.join(cwd, "clip.mp4"), filename: "clip.mp4" };
     const event = {
@@ -47,11 +48,12 @@ test("Grok video keeps 14 ordered references separate from pinned first, last an
   const { stateDir, file, ref } = await setup(t);
   const referenceImages = Array.from({ length: 14 }, (_, i) => ({ ...ref, role: `role ${i}` }));
   const result = await generateGrokVideo({
-    stateDir, prompt: "Start on <IMAGE_0> and include <IMAGE_14>", firstFramePath: file, lastFramePath: file,
+    stateDir, prompt: "Start on <IMAGE_0> and include <IMAGE_14>. Keep @Image1.", firstFramePath: file, lastFramePath: file,
     referenceImages, durationSeconds: 15, resolution: "720p", aspectRatio: "3:2",
     keyframes: [0.5, 2, 7, 14.9].map((timestampSeconds) => ({ path: file, timestampSeconds }))
   }, simulate(async ({ request, cwd }) => {
     const staged = (i) => path.join(cwd, `reference-${i}.png`);
+    assert.match(request.prompt, /Keep @Image1\./);
     assert.equal(request.image_path, staged(1));
     assert.equal(request.last_frame_path, staged(16));
     assert.deepEqual(request.reference_image_paths, referenceImages.map((_, i) => staged(i + 2)));
