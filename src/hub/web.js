@@ -12,7 +12,7 @@ import { localBaseUrl } from "./local-config.js";
 import { localModelCatalog, localProbeFailure } from "./local-chat.js";
 import { removeAccount } from "./remove-account.js";
 import { BusyError, serialized } from "./locks.js";
-import { providers, RegistrationChangedError } from "./store.js";
+import { ModelAliasConflict, providers, RegistrationChangedError } from "./store.js";
 import { maintenance } from "./maintenance.js";
 import { SettingsError } from "./model-defaults.js";
 
@@ -352,6 +352,7 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
         return;
       }
       if (e instanceof RegistrationChangedError) return reply(res, 409, { error: e.message });
+      if (e instanceof ModelAliasConflict) return reply(res, 409, { error: e.message });
       if (route.startsWith("/api/private-key/")) {
         // Never echo parser errors, request fields, filesystem paths or provider output.
         if (e instanceof BusyError || e instanceof AuthError)
@@ -371,10 +372,10 @@ export function createWeb(hub, { mcp, cliManager, loadCatalog } = {}) {
       if (
         (route === "/api/accounts" || route === "/api/update") &&
         e instanceof z.ZodError &&
-          e.issues.some((issue) => ["baseUrl", "model", "effort"].includes(issue.path[0]))
+        e.issues.some((issue) => ["baseUrl", "model", "modelAlias", "effort"].includes(issue.path[0]))
       )
         return reply(res, 400, {
-            error: "이 기기의 로컬 서버 주소(/v1), 모델 ID와 추론 강도를 확인하세요.",
+          error: "이 기기의 로컬 서버 주소(/v1), 모델 ID, 모델 호출명과 추론 강도를 확인하세요.",
         });
       if (e instanceof BusyError)
         return reply(res, 409, {

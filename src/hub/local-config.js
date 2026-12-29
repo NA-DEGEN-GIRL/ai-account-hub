@@ -19,6 +19,19 @@ export const localModel = z
 
 export const normalizeLocalBaseUrl = (value) => localBaseUrl.parse(value);
 export const normalizeLocalModel = (value) => localModel.parse(value);
+// Public, optional shortcuts for MCP. Never derive these from private display names.
+export const localModelAlias = z.string().trim().max(50).regex(/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]*$/u);
+export const aliasKey = (value) => value.normalize("NFC").toLowerCase();
+
+export function resolveLocalModel(accounts, value) {
+  const name = normalizeLocalModel(value);
+  const local = accounts.filter((a) => a.provider === "local");
+  if (local.some((a) => a.model === name)) return name;
+  const key = aliasKey(name);
+  const matches = new Set(local.filter((a) => a.modelAlias && aliasKey(a.modelAlias) === key).map((a) => a.model));
+  if (matches.size > 1) throw Error("Ambiguous local model alias. Specify the exact Model ID.");
+  return matches.size ? [...matches][0] : name;
+}
 // Only forward known values. Absence preserves the server's own default.
 export const localEffort = z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 

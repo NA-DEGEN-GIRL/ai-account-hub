@@ -9,9 +9,19 @@ internal sealed partial class AccountDialog
 {
     private static readonly string[] EffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
     private readonly Dictionary<(string, string), string> efforts = [];
-    private JsonObject[] details = [];
+    private readonly Dictionary<string, string> aliases = [];
+    private Dictionary<string, JsonObject> details = [];
     private int modelGeneration;
     private bool filling;
+
+    private sealed record ModelChoice(string Id, bool? Loaded)
+    {
+        public string State => LoadLabel(Loaded);
+    }
+
+    private static string LoadLabel(bool? loaded) => loaded switch { true => "로드됨", false => "미로드", _ => "" };
+    private static bool? LoadedState(JsonObject? model) =>
+        model?["loaded"] is JsonValue v && v.TryGetValue<bool>(out var loaded) ? loaded : null;
 
     private (string, string) ModelKey()
     {
@@ -32,24 +42,30 @@ internal sealed partial class AccountDialog
         };
         ModelId.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) =>
         {
-            if (!filling) FillEffort();
+            if (!filling) FillModelSettings();
         }));
+        ModelAlias.TextChanged += (_, _) =>
+        {
+            if (!filling) aliases[ModelId.Text.Trim()] = ModelAlias.Text;
+        };
         Effort.SelectionChanged += (_, _) =>
         {
             if (filling || Effort.SelectedValue is not string level) return;
             efforts[ModelKey()] = level;
             FillEffort();
         };
-        FillEffort();
+        FillModelSettings();
     }
 
     private void LoadLocal()
     {
         if (BaseUrl.Text != account.Str("baseUrl")) BaseUrl.Text = account.Str("baseUrl");
         ModelId.Text = account.Str("model");
+        aliases.Clear();
+        aliases[ModelId.Text] = account.Str("modelAlias");
         efforts.Clear();
         efforts[ModelKey()] = account.Str("effort");
-        FillEffort();
+        FillModelSettings();
     }
 
     private static string[] Values(JsonNode? list) =>
@@ -59,7 +75,7 @@ internal sealed partial class AccountDialog
     {
         var key = ModelKey();
         var saved = efforts.GetValueOrDefault(key, "");
-        var info = details.FirstOrDefault(m => m.Str("id") == key.Item2);
+        var info = details.GetValueOrDefault(key.Item2);
         var levels = Values(info?["efforts"]);
         var defaultLevel = info.Str("defaultEffort");
         var choices = new Dictionary<string, string>
@@ -78,13 +94,24 @@ internal sealed partial class AccountDialog
             : "서버 기본값을 선택하면 요청에 추론 강도를 지정하지 않습니다.";
     }
 
-    private void FillModelChoices(string[] models, string value)
+    private void FillModelSettings()
+    {
+        var id = ModelId.Text.Trim();
+        LoadState.Text = LoadLabel(LoadedState(details.GetValueOrDefault(id)));
+        filling = true;
+        ModelAlias.IsEnabled = id.Length > 0;
+        ModelAlias.Text = aliases.GetValueOrDefault(id, "");
+        filling = false;
+        FillEffort();
+    }
+
+    private void FillModelChoices(ModelChoice[] models, string value)
     {
         filling = true;
         ModelId.ItemsSource = models;
         ModelId.Text = value;
         filling = false;
-        FillEffort();
+        FillModelSettings();
     }
 
     private async void LoadModelsClick(object sender, RoutedEventArgs e) => await FetchModelsAsync(true);
@@ -108,20 +135,30 @@ internal sealed partial class AccountDialog
         {
             var response = await session.PostAsync("/api/local/models", new { baseUrl = url }, token);
             if (!Current()) return;
-            details = response.Rows("modelDetails").ToArray();
-            var models = Values(response["models"]);
+            details = response.Rows("modelDetails").ToDictionary(m => m.Str("id"));
+            var models = Values(response["models"])
+                .Select(id => new ModelChoice(id, LoadedState(details.GetValueOrDefault(id)))).ToArray();
             var selected = ModelId.Text.Trim();
-            if (interactive && selected.Length == 0 && models.Length > 0) selected = models[0];
+            if (interactive && adding && selected.Length == 0)
+            {
+                var loaded = models.Where(m => m.Loaded == true).ToArray();
+                if (loaded.Length == 1) selected = loaded[0].Id;
+            }
             FillModelChoices(models, selected);
             if (interactive)
                 ModelHint.Text = models.Length == 0 ? "모델 목록이 비어 있습니다. 모델 ID를 직접 입력할 수 있습니다."
-                    : models.Contains(selected) ? $"모델 {models.Length}개를 찾았습니다."
+                    : selected.Length == 0 ? $"모델 {models.Length}개를 찾았습니다. 사용할 모델을 선택하세요."
+                    : models.Any(m => m.Id == selected) ? $"모델 {models.Length}개를 찾았습니다."
                     : "입력한 ID가 목록에 없습니다. 대화하려면 모델이 서버에 있어야 합니다.";
         }
         catch (Exception e)
         {
             if (Current() && interactive)
+            {
+                details = [];
+                FillModelChoices([], ModelId.Text);
                 ModelHint.Text = (e is UserErrorException ? e.Message : "모델 목록을 가져오지 못했습니다.") + " ID를 직접 저장할 수 있습니다.";
+            }
         }
         finally { if (Current()) LoadModels.IsEnabled = true; }
     }
@@ -133,6 +170,9 @@ internal sealed partial class AccountDialog
         if (url.Length == 0 || model.Length is < 1 or > 256)
             throw new UserErrorException("서버 주소와 모델 ID(최대 256자)를 입력하세요.");
         var fields = new Dictionary<string, object?> { ["baseUrl"] = url, ["model"] = model };
+        var alias = ModelAlias.Text.Trim();
+        if (alias.Length > 50) throw new UserErrorException("모델 호출명은 50자 이내로 입력하세요.");
+        if (alias.Length > 0 || !adding) fields["modelAlias"] = alias;
         var effort = efforts.GetValueOrDefault(ModelKey(), "");
         if (effort.Length > 0) fields["effort"] = effort;
         else if (!adding) fields["effort"] = null;

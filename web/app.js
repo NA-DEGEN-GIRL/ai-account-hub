@@ -36,6 +36,7 @@ const states = {
   unchecked: "미확인",
   "probe-error": "확인 실패",
   "model-missing": "목록에 모델 없음",
+  "model-unloaded": "미로드",
   "local-unreachable": "서버 연결 불가",
   "local-interrupted": "연결 끊김",
   "local-tls": "인증서 확인 실패",
@@ -110,17 +111,19 @@ async function api(url, data) {
   if (!r.ok) throw Object.assign(Error(json.error), { status: r.status });
   return json;
 }
-let removalRevision = 0;
+let snapshotRevision = 0;
 // Login revisions are scoped to one registration. Older hubs omit the UUID.
 const sameRegistration = (a, b) =>
   !!b && a.registration === b.registration && a.mode === b.mode && a.provider === b.provider;
 const sameAccount = (a, b) => sameRegistration(a, b) && a.keyStorage === b.keyStorage;
 async function request(url = "/api/summary", data, identityId) {
   const revision = authRevision;
-  const beforeRemoval = removalRevision;
+  const before = snapshotRevision;
   const snapshot = await api(url, data);
-  // A late response from a different operation must not recreate a deleted row.
-  if (beforeRemoval !== removalRevision) return request();
+  // Discard snapshots started before a removal or a model alias edit. Renaming
+  // a model does not advance the login revision or invalidate running chats.
+  if (before !== snapshotRevision) return request();
+  if (url === "/api/update" && data.patch?.modelAlias !== undefined) snapshotRevision++;
   const changed = new Set();
   for (const a of snapshot.accounts) {
     const prior = view && byId(a.id);
@@ -131,6 +134,7 @@ async function request(url = "/api/summary", data, identityId) {
     if (a.mode === "local") {
       // Editing the server or model advances the revision and resets checkedAt.
       // Only compare probe timestamps within the same endpoint revision.
+      if (a.loginRevision < prior.loginRevision) a.modelAlias = prior.modelAlias;
       if (
         a.loginRevision < prior.loginRevision ||
         (a.loginRevision === prior.loginRevision && (a.checkedAt ?? 0) < (prior.checkedAt ?? 0))
@@ -161,7 +165,7 @@ async function request(url = "/api/summary", data, identityId) {
   for (const a of view?.accounts ?? []) {
     const next = remaining.get(a.id);
     if (sameAccount(a, next)) continue;
-    removalRevision++;
+    snapshotRevision++;
     // Changing storage in place keeps the account and unsaved route drafts.
     // Only this dialog's own confirmed conversion may keep its form open.
     const converted =
@@ -292,6 +296,7 @@ function accountInfo(a, grouped = false) {
   const mode = grouped ? connection : providers[a.provider] + " · " + connection;
   const reference = node("span", "호출 ID ", "callRef");
   reference.append(node("strong", callId(a)));
+  if (a.mode === "local" && a.modelAlias) meta.append(node("span", "모델 호출명 " + a.modelAlias));
   meta.append(reference, node("span", mode));
   if (a.mode === "local") meta.append(node("span", "추론 강도 " + (a.effort || "서버 기본값")));
   info.append(name, meta);
@@ -633,6 +638,7 @@ function localFields(host) {
   host.append($("localFields").content.cloneNode(true));
   const url = host.querySelector('[name="baseUrl"]');
   const model = host.querySelector('[name="model"]');
+  const modelAlias = host.querySelector('[name="modelAlias"]');
   const fetchList = host.querySelector("button");
   const list = host.querySelector("select:not([name])");
   const effort = host.querySelector('[name="effort"]');
@@ -643,6 +649,18 @@ function localFields(host) {
   // Different servers can expose the same ID with different capabilities.
   // Keep unsaved choices only for this form and this exact endpoint/model.
   const effortByModel = new Map();
+  // An alias identifies a model, even if its server address changes.
+  const aliasByModel = new Map();
+  modelAlias.oninput = () => aliasByModel.set(model.value.trim(), modelAlias.value);
+  function bindPendingAlias() {
+    // A user may enter the alias before typing an ID or discovering models.
+    const id = model.value.trim();
+    if (id && aliasByModel.delete("")) aliasByModel.set(id, modelAlias.value);
+  }
+  function syncModel() {
+    modelAlias.value = aliasByModel.get(model.value.trim()) ?? aliasByModel.get("") ?? "";
+    syncEffort();
+  }
   function effortKey() {
     const base = url.value.trim().replace(/\/$/, "");
     return JSON.stringify([URL.canParse(base) ? new URL(base).href : base, model.value.trim()]);
@@ -680,7 +698,8 @@ function localFields(host) {
     details = [];
     syncEffort();
   };
-  model.oninput = syncEffort;
+  model.oninput = syncModel;
+  model.onchange = bindPendingAlias;
   effort.onchange = () => {
     effortByModel.set(effortKey(), effort.value);
     syncEffort();
@@ -693,7 +712,8 @@ function localFields(host) {
       model.focus();
       model.select();
     }
-    syncEffort();
+    syncModel();
+    bindPendingAlias();
   };
   async function loadModels(interactive) {
     if (!url.reportValidity()) return;
@@ -716,11 +736,19 @@ function localFields(host) {
         return;
       }
       const previous = model.value.trim();
-      options(list, [...models.map((id) => [id, id]), ["", "직접 입력…"]]);
+      const loadState = new Map(details.map(({ id, loaded }) => [id, loaded]));
+      const loaded = models.filter((id) => loadState.get(id) === true);
+      const entries = models.map((id) => {
+        const state = loadState.get(id);
+        return [id, id + (state === true ? " (로드됨)" : state === false ? " (미로드)" : "")];
+      });
+      options(list, [...entries, ["", "모델 선택 또는 직접 입력…"]]);
       list.hidden = false;
-      list.value = previous ? (models.includes(previous) ? previous : "") : models[0];
+      // A server's catalog can include models that aren't in memory.
+      const suggested = host === $("newLocal") && loaded.length === 1 ? loaded[0] : "";
+      list.value = previous ? (models.includes(previous) ? previous : "") : suggested;
       list.onchange();
-      if (!list.value)
+      if (previous && !list.value)
         message.textContent = "입력한 ID가 목록에 없습니다. 대화하려면 서버에 표시되는 모델을 선택하세요.";
     } catch (error) {
       if (current !== generation || !interactive) return;
@@ -736,12 +764,14 @@ function localFields(host) {
   return (account, opening = false) => {
     resetList();
     if (opening || account?.baseUrl !== url.value.trim().replace(/\/$/, "")) details = [];
-    host.hidden = url.disabled = model.disabled = effort.disabled = !account;
+    host.hidden = url.disabled = model.disabled = modelAlias.disabled = effort.disabled = !account;
     url.value = account?.baseUrl || "";
     model.value = account?.model || "";
+    aliasByModel.clear();
+    if (account?.modelAlias) aliasByModel.set(model.value, account.modelAlias);
     effortByModel.clear();
     if (account?.effort) effortByModel.set(effortKey(), account.effort);
-    syncEffort();
+    syncModel();
     // Refresh model capabilities without changing the saved ID or the probe status.
     if (opening && account) loadModels(false);
   };
@@ -768,7 +798,7 @@ function openManager(id) {
   $("localForm").hidden = !local;
   setEditLocal(local ? a : null, true);
   if (local) {
-    $("aliasHint").textContent = "표시 이름을 비우면 모델 ID로 구분합니다.";
+    $("aliasHint").textContent = "관리 화면에만 표시됩니다. 비우면 모델 ID로 구분합니다.";
     $("localMessage").textContent = "";
     $("saveLocal").disabled = $("removeAccount").disabled = false;
     $("manager").showModal();
@@ -858,6 +888,7 @@ $("localForm").onsubmit = async (event) => {
   if (byId(id)?.mode !== "local" || $("saveLocal").disabled || $("removeAccount").disabled) return;
   const version = dialogVersion;
   const patch = Object.fromEntries(new FormData(event.target));
+  patch.modelAlias = patch.modelAlias.trim();
   if (!patch.effort) patch.effort = null;
   $("saveLocal").disabled = $("removeAccount").disabled = true;
   $("localMessage").textContent = "";
@@ -1024,7 +1055,7 @@ $("removeAccount").onclick = async () => {
       expectedCallId: callId(a),
       expectedRegistration: a.registration,
     });
-    removalRevision++;
+    snapshotRevision++;
     if (version === dialogVersion) $("manager").close();
     try {
       await request();
@@ -1370,9 +1401,7 @@ function loadOrder() {
   const billing = $("billing");
   billing.classList.toggle("paid", groups.has(true));
   if (manual && order.length > 128) billing.textContent = "직접 지정할 수 있는 계정은 최대 128개입니다.";
-  else if (p === "local")
-    billing.textContent =
-      "로컬 모델을 지정한 대화에만 이 순서를 적용합니다. 각 계정에 저장한 서버 주소와 모델 ID를 사용합니다.";
+  else if (p === "local") billing.textContent = $("localRouting").textContent.trim();
   else if (t === "sound")
     billing.textContent =
       "공식 Sound 플러그인이 연결된 Codex 로그인만 사용합니다. 생성 요청을 보낸 뒤에는 다른 계정으로 다시 생성하지 않습니다.";
@@ -1599,6 +1628,8 @@ $("create").onsubmit = async (e) => {
   const data = Object.fromEntries(new FormData(e.target));
   if (data.provider === "local") {
     data.mode = "local";
+    data.modelAlias = data.modelAlias.trim();
+    if (!data.modelAlias) delete data.modelAlias;
     if (!data.effort) delete data.effort;
   }
   data.priority = Number(data.priority);

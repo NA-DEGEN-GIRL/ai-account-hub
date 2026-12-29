@@ -96,7 +96,7 @@ internal sealed class RouteOrder
     private string BillingHint(string? group)
     {
         if (Manual is { Length: > 128 }) return "직접 지정할 수 있는 계정은 최대 128개입니다.";
-        if (Key.Provider == "local") return "로컬 모델을 지정한 대화에만 적용됩니다. 계정별 서버 주소와 모델 ID를 사용합니다.";
+        if (Key.Provider == "local") return HubLabels.LocalSelection;
         if (Key.Purpose == "analysis") return "영상 분석은 Codex 로그인 계정만 사용합니다.";
         if (Key.Purpose == "sound") return "Sound 플러그인이 연결된 Codex 로그인만 사용합니다. 생성 요청을 보낸 뒤에는 다른 계정으로 다시 생성하지 않습니다.";
         if (Key is { Provider: "antigravity", Purpose: "image" })
@@ -120,7 +120,7 @@ internal sealed class RouteAccount(JsonObject account, int rank, int count) : IN
     public bool Draggable => Included && count > 1;
     public bool Enabled => account.Flag("enabled");
     public string Name { get; private set; } = "";
-    public string Detail => $"호출 ID {CallId}   ·   " + (account.Str("mode") switch
+    public string Detail => HubLabels.CallLabel(account) + "   ·   " + (account.Str("mode") switch
     {
         "key" => account.Str("keyStorage") == "private" ? "API 키 · 직접 저장" : "API 키 · 환경 변수",
         "system" => "기본 CLI",

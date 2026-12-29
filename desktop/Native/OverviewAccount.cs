@@ -56,7 +56,7 @@ internal sealed class OverviewAccount(HubSession session, JsonObject account) : 
             return detail.Length != 0 && detail != main ? main + "   ·   " + detail : main;
         }
     }
-    public string Info => $"호출 ID  {CallId}    ·    " + (Mode switch
+    public string Info => HubLabels.CallLabel(Account) + "    ·    " + (Mode switch
     {
         "local" => Account.Str("baseUrl") + "    ·    추론 강도 " + Account.Str("effort", "서버 기본값"),
         "key" => Account.Str("keyStorage") == "private" ? "API 키 · 직접 저장" : "API 키 · 환경 변수",

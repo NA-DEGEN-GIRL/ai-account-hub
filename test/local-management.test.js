@@ -146,6 +146,27 @@ test("upgrading existing local accounts keeps server defaults and isolates optio
   assert.equal(hub.db.prepare("SELECT count(*) AS n FROM local_effort").get().n, 0);
 });
 
+test("model aliases migrate separately, collide only across models and clear on model changes or removal", async (t) => {
+  const { hub, open } = setup(t);
+  hub.add(local);
+  hub.db.exec("DROP TABLE local_model_alias");
+  const peer = open();
+  assert.equal(peer.get(local.id).modelAlias, "");
+  assert.equal(hub.update(local.id, { modelAlias: "  별명 " }).modelAlias, "별명");
+  peer.add({ ...local, id: "second", modelAlias: "별명" });
+  assert.throws(() => hub.add({ ...local, id: "third", model: "별명" }), /모델/);
+  assert.throws(() => hub.add({ ...local, id: "third", model: "other", modelAlias: "별명" }), /모델/);
+  peer.add({ ...local, id: "third", model: "other", enabled: false, modelAlias: "PrivateModel" });
+  for (const modelAlias of ["OTHer", "privatemodel", "a\nb", "a".repeat(51)])
+    assert.throws(() => hub.update(local.id, { modelAlias }));
+  assert.equal(hub.update(local.id, { baseUrl: "http://localhost:2333/v1" }).modelAlias, "별명");
+  assert.equal(hub.update(local.id, { model: "new" }).modelAlias, "");
+  assert.equal(hub.update("second", { modelAlias: "" }).modelAlias, "");
+  await removeAccount(peer, { id: "third", expectedCallId: "third", confirm: true });
+  assert.equal(hub.db.prepare("SELECT count(*) AS n FROM local_model_alias").get().n, 0);
+  assert.throws(() => hub.add({ id: "cloud", provider: "codex", modelAlias: "cloud" }));
+});
+
 test("local accounts never inherit login, private key, environment, profile or transfer state", async (t) => {
   const { hub } = setup(t);
   for (const patch of [

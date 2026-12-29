@@ -19,7 +19,7 @@ internal static class AccountChecks
             {
               "accounts": [
                 {"id":"local-01","provider":"local","registration":"00000000000000000000000000000001",
-                 "mode":"local","baseUrl":"http://localhost:1234/v1","model":"a","effort":"high",
+                 "mode":"local","baseUrl":"http://localhost:1234/v1","model":"a","modelAlias":"연구용","effort":"high",
                  "callId":"renamed","alias":"test-label","loginRevision":5,"status":"ready"},
                 {"id":"codex-01","provider":"codex","registration":"00000000000000000000000000000002",
                  "mode":"profile","auth":"login","callId":"codex-01","loginRevision":1,"status":"login-required"},
@@ -35,6 +35,11 @@ internal static class AccountChecks
         public int AuthChecks;
         public bool Cancelled;
         public string LoginUrl = "https://auth.openai.com/codex/device";
+        public string Models = """
+            {"models":["b","a"],"modelDetails":[
+                {"id":"a","efforts":["medium","high"],"defaultEffort":"medium","loaded":true},
+                {"id":"b","efforts":["xhigh"],"defaultEffort":"xhigh","loaded":false}]}
+            """;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage msg, CancellationToken token)
         {
@@ -45,11 +50,7 @@ internal static class AccountChecks
             if (path == "/api/auth/status" && ++AuthChecks == 1) throw new HttpRequestException();
             var response = path switch
             {
-                "/api/local/models" => """
-                    {"models":["a","b"],"modelDetails":[
-                       {"id":"a","efforts":["medium","high"],"defaultEffort":"medium"},
-                       {"id":"b","efforts":["xhigh"],"defaultEffort":"xhigh"}]}
-                    """,
+                "/api/local/models" => Models,
                 "/api/auth/status" when !Cancelled => new JsonObject
                 {
                     ["state"] = "pending", ["action"] = "login", ["url"] = LoginUrl, ["code"] = "TEST-0000"
@@ -123,23 +124,55 @@ internal static class AccountChecks
             dialog.BaseUrl.Text = "http://localhost:1234/v1";
             Click(dialog.LoadModels);
             await Until(() => dialog.ModelId.Items.Count == 2);
-            Check(dialog.ModelId.Text == "a" && dialog.Effort.Items.Count == 3, "model list and supported efforts");
+            Check(dialog.ModelId.Text == "a" && dialog.LoadState.Text == "로드됨" && dialog.Effort.Items.Count == 3,
+                "only loaded model is selected, even when not first");
+            dialog.Alias.Text = "관리 전용";
+            dialog.ModelAlias.Text = "  연구용  ";
             dialog.Effort.SelectedValue = "high";
-            dialog.ModelId.SelectedItem = "b";
+            dialog.ModelId.SelectedValue = "b";
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             Check(dialog.Effort.Items.Count == 2 && (string)dialog.Effort.SelectedValue == "", "second model resets effort");
+            Check(dialog.ModelAlias.Text == "" && dialog.LoadState.Text == "미로드", "model change clears old alias and state");
             dialog.Effort.SelectedValue = "xhigh";
-            dialog.ModelId.SelectedItem = "a";
+            dialog.ModelId.SelectedValue = "a";
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             Check((string)dialog.Effort.SelectedValue == "high", "restore first model effort");
+            Check(dialog.ModelAlias.Text == "  연구용  ", "restore first model alias");
             dialog.BaseUrl.Text = "http://localhost:1235/v1";
-            Check((string)dialog.Effort.SelectedValue == "", "effort scoped by Base URL");
+            Check((string)dialog.Effort.SelectedValue == "" && dialog.LoadState.Text == "", "effort and load state scoped by Base URL");
             Click(dialog.Register);
             await Until(() => dialog.RegisteredId != null);
         });
         var data = fake.Requests["/api/accounts"];
         Check(data.Str("model") == "a" && !data.ContainsKey("effort") && data.Flag("enabled") && !data.ContainsKey("key"),
             "local registration payload");
+        Check(data.Str("modelAlias") == "연구용" && data.Str("alias") == "관리 전용" && data.Str("id") == "local-02",
+            "public model alias must not replace private label or call ID");
+        var knownStates = fake.Models;
+        fake.Models = """{"models":["a","b"],"modelDetails":[{"id":"a"},{"id":"b"}]}""";
+        await InDialog(session, null, async dialog =>
+        {
+            dialog.ProviderBox.SelectedValue = "local";
+            dialog.BaseUrl.Text = "http://localhost:1234/v1";
+            Click(dialog.LoadModels);
+            await Until(() => dialog.ModelId.Items.Count == 2);
+            Check(dialog.ModelId.Text == "" && dialog.LoadState.Text == "" && !dialog.ModelAlias.IsEnabled,
+                "unknown load state must not auto-select a model");
+            fake.Models = knownStates.Replace("false", "true");
+            Click(dialog.LoadModels);
+            await Until(() => dialog.LoadModels.IsEnabled);
+            Check(dialog.ModelId.Text == "", "multiple loaded models must not preselect one");
+            dialog.ModelId.Text = "b";
+            fake.Models = knownStates;
+            Click(dialog.LoadModels);
+            await Until(() => dialog.LoadModels.IsEnabled);
+            Check(dialog.ModelId.Text == "b" && dialog.LoadState.Text == "미로드", "preserve manual selection on refresh");
+            dialog.ModelAlias.Text = "  ";
+            Click(dialog.Register);
+            await Until(() => dialog.RegisteredId != null);
+        });
+        Check(!fake.Requests["/api/accounts"].ContainsKey("modelAlias"), "omit blank new alias");
+        fake.Models = knownStates;
         await InDialog(session, null, async dialog =>
         {
             dialog.ModeBox.SelectedValue = "key";
@@ -163,6 +196,17 @@ internal static class AccountChecks
         {
             await Until(() => dialog.ModelId.Items.Count == 2);
             Check((string)dialog.Effort.SelectedValue == "high", "saved effort");
+            Check(dialog.ModelAlias.Text == "연구용" && dialog.ModelAlias.MaxLength == 50, "editable saved model alias");
+            Check(HubLabels.Status("model-unloaded") == "미로드" && HubLabels.Status("model-missing") != "미로드",
+                "distinguish missing models from unloaded models");
+            var editable = (TextBox)dialog.ModelId.Template.FindName("PART_EditableTextBox", dialog.ModelId);
+            editable.Text = "manual-model";
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(dialog.ModelAlias.Text == "" && dialog.LoadState.Text == "", "manual model ID resets alias and state");
+            editable.Text = "a";
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(dialog.ModelAlias.Text == "연구용", "return to saved model ID");
+            dialog.ModelAlias.Text = " ";
             dialog.Effort.SelectedValue = "";
             Click(dialog.SaveLocal);
             await Until(() => dialog.Form.IsEnabled);
@@ -170,13 +214,18 @@ internal static class AccountChecks
             Check(payload.Str("expectedRegistration").EndsWith("01") &&
                 payload["patch"]!.AsObject().ContainsKey("effort") && payload["patch"]!["effort"] == null,
                 "explicit effort clear and registration guard");
+            Check(payload["patch"].Str("modelAlias", "missing") == "", "explicitly clear existing model alias");
+            dialog.ModelAlias.Text = "  개발용 ";
+            Click(dialog.SaveLocal);
+            await Until(() => dialog.Form.IsEnabled);
+            Check(fake.Requests["/api/update"]["patch"].Str("modelAlias") == "개발용", "trim edited model alias");
             dialog.Alias.Text = "custom";
             dialog.CallId.Text = "renamed-2";
             Click(dialog.SaveNames);
             await Until(() => dialog.Form.IsEnabled);
             payload = fake.Requests["/api/names"];
             Check(payload.Str("expectedRegistration").EndsWith("01") && payload.Str("expectedCallId") == "renamed" &&
-                payload.Str("expectedAlias") == "test-label", "names concurrency guards");
+                payload.Str("expectedAlias") == "test-label" && !payload.ContainsKey("modelAlias"), "names concurrency guards");
         });
         await InDialog(session, 1, async dialog =>
         {

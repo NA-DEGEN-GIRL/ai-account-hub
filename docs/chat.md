@@ -64,6 +64,25 @@ A request with `editPath` authorizes the write. Hub saves the model response fir
 
 Paths are local to the **Hub host**. Use the exchange folder, an allowed `AI_HUB_WORKSPACES` root or the stdio process's working directory. File paths on a Windows client do not resolve on an Ubuntu server. Provide inline text for remote review when the server has no copy. Keep credentials out of the supplied text and files. Hub rejects binary files, common credential filenames, hard links and final symlinks. The prompt budget per turn, including the file contents and instructions, is 150 KiB for agy and 2 MiB for the other providers. Split larger reviews into turns. Hub never automatically grants CLI file access to fit more text.
 
+## Selecting a local model
+
+For `llm_chat` and `llm_headless_ask`, pass `provider: "local"` and set `model` to an exact Model ID or a public `modelAlias` from `hub_accounts`. A shortcut resolves to one Model ID across servers. The private display name is never used for routing. Use `account` only to pin a connection. A manual order limits automatic selection to its members, including when a model name is supplied.
+
+Use `hub_accounts` with `{"checkLocal":true}` to check enabled local connections without sending a prompt. Read `availability` for this check. The ordinary `status` field describes an earlier probe.
+
+| Availability | Meaning |
+| --- | --- |
+| `loaded` | The server confirmed this exact ID is ready. |
+| `listed` | The catalog lists the ID without a load state. The server may load it on demand. |
+| `model-unloaded` | The ID exists but is not ready. Load the model before requesting it. |
+| `model-missing` | The ID is absent from the catalog. Check the registration or start the correct server. |
+
+When no model or connection is specified, Hub prefers a single confirmed loaded ID. With a catalog-only server, a sole eligible listed ID can be selected. If more than one ID is possible, `LOCAL_MODEL_AMBIGUOUS` asks for a name before the prompt is sent. After selecting a model, Hub checks connections in order for that ID and never retries a submitted request. A later turn keeps the initial model and connection.
+
+If the final check loses confirmation or discovers a competing model on that server, `LOCAL_MODEL_CHANGED` stops the request before submission. Refresh the list or choose a model explicitly. Partial, conflicting or non-boolean load flags make a catalog invalid. Legacy servers can omit the field entirely.
+
+Servers can opt into two HTTP extensions. On `GET /v1/models` with `X-Local-LLM-Include-Runtime: 1`, report a boolean `loaded` on each model, including each pinned replica. On `POST /v1/chat/completions` with `X-Local-LLM-Require-Loaded: 1`, reserve a compatible ready instance atomically and return HTTP 409 if no instance is available. This prevents automatic model replacement between the catalog check and submission. A server that ignores these headers controls its own loading behavior.
+
 ## Local vision and conversation history
 
 ```json

@@ -94,7 +94,7 @@ internal sealed partial class ModelPanel : UserControl, IDisposable
     {
         public string Name => HubLabels.AccountName(Account, null);
         public string Endpoint => Join(Name == Account.Str("model") ? "" : Account.Str("model"), Account.Str("baseUrl"));
-        public string Detail => Join("호출 ID " + Account.Str("callId", Account.Str("id")),
+        public string Detail => Join(HubLabels.CallLabel(Account),
             "추론 강도 " + Account.Str("effort", "서버 기본값"));
         public string Status => !Account.Flag("enabled") ? "꺼짐" :
             Account.Str("status") == "ready" ? "모델 확인됨" : HubLabels.Status(Account.Str("status"));
@@ -103,6 +103,7 @@ internal sealed partial class ModelPanel : UserControl, IDisposable
     private void RenderLocal()
     {
         if (token.IsCancellationRequested || Current.Id != "local") return;
+        LocalHint.Text = HubLabels.LocalSelection + " " + HubLabels.LocalOrder + " 추론 강도를 생략하면 모델별 기본값을 사용합니다.";
         var rows = session.Snapshot.Rows("accounts").Where(a => a.Str("mode") == "local")
             .Select(a => new LocalEntry(a)).ToList();
         LocalModels.ItemsSource = rows;

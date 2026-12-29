@@ -48,6 +48,8 @@ async function fixture(t) {
     model,
     {
       models = [model],
+      upgrade,
+      malformed,
       enabled = true,
       status = 200,
       hang = false,
@@ -61,14 +63,21 @@ async function fixture(t) {
     let probes = 0;
     const posted = Promise.withResolvers();
     const socket = http.createServer(async (req, res) => {
+      if (malformed) return req.socket.end("Malformed status line\r\n\r\n");
+      if (upgrade === req.method) {
+        res.writeHead(101, { Connection: "Upgrade", Upgrade: "unavailable" }).end();
+        return;
+      }
       res.setHeader("Content-Type", "application/json");
       if (req.method === "GET" && req.url === "/v1/models") {
+        assert.equal(req.headers["x-local-llm-include-runtime"], "1");
         probes++;
         onProbe?.();
         if (!models) return;
-        return res.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
+        return res.end(JSON.stringify({ data: models.map((entry) => typeof entry === "string" ? { id: entry } : entry) }));
       }
       if (req.method !== "POST" || req.url !== "/v1/chat/completions") return res.writeHead(404).end();
+      assert.equal(req.headers["x-local-llm-require-loaded"], "1");
       let data = "";
       req.setEncoding("utf8");
       for await (const chunk of req) data += chunk;
@@ -360,7 +369,7 @@ test("invalid local attachments cannot be dropped, partially sent or forwarded t
 test("a backend rejecting vision gets one image POST and no text retry or account fallback", async (t) => {
   const { hub, add, ask, call } = await fixture(t);
   const first = await add("first", "one", { status: 400, response: { error: "private rejection" } });
-  const second = await add("second", "two");
+  const second = await add("second", "one");
   hub.setRoute({ provider: "local", purpose: "chat", order: ["first", "second"] });
   const { filename, part } = await writeImage(hub, "private-vision.png");
   const nonce = "local-rejected";
@@ -413,7 +422,7 @@ test("local length errors retain safe MCP diagnostics and never publish or resub
       usage: { ...usage, completion_tokens_details: { reasoning_tokens: "private" }, secret: "private" },
     },
   });
-  const second = await add("second", "two");
+  const second = await add("second", "one");
   hub.setRoute({ provider: "local", purpose: "chat", order: ["first", "second"] });
   const nonce = "local-truncated";
   const result = await client.callTool({
@@ -441,6 +450,166 @@ test("local length errors retain safe MCP diagnostics and never publish or resub
   assert.equal(Object.hasOwn(first.posts[0], "max_tokens"), false);
   assert.equal(second.probes(), 0);
   assert.equal(hub.activeRequests.size, 0);
+});
+
+test("one loaded local model wins over the order, without inferring readiness from sibling replicas", async (t) => {
+  const { hub, add, call, ask } = await fixture(t);
+  const models = [
+    { id: "base", loaded: false },
+    { id: "other", loaded: true },
+    { id: "other-a", replica_of: "other", loaded: true },
+    { id: "other-b", replica_of: "other", loaded: false },
+  ];
+  const server = await add("first", "base", { models });
+  hub.add({ id: "second", provider: "local", mode: "local", baseUrl: server.baseUrl, model: "other-a", modelAlias: "둘째", effort: "max" });
+  hub.add({ id: "third", provider: "local", mode: "local", baseUrl: server.baseUrl, model: "other-b" });
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["first", "third", "second"] });
+  const live = await call("hub_accounts", { checkLocal: true });
+  assert.equal(server.probes(), 1);
+  assert.deepEqual(live.accounts.map((a) => a.availability), ["model-unloaded", "loaded", "model-unloaded"]);
+  assert.equal(live.accounts[1].modelAlias, "둘째");
+  assert.ok(!JSON.stringify(live).includes(server.baseUrl));
+  const answer = await ask({ markdown: "auto" });
+  assert.equal(answer.accountId, "second");
+  assert.equal(answer.model, "other-a");
+  assert.equal(server.posts[0].reasoning_effort, "max");
+  await assert.rejects(ask({ model: "base", markdown: "no" }), /LOCAL_MODEL_UNLOADED/);
+  await assert.rejects(ask({ account: "third", markdown: "no" }), /LOCAL_MODEL_UNLOADED/);
+  models[0].loaded = true;
+  await assert.rejects(ask({ markdown: "ambiguous" }), /LOCAL_MODEL_AMBIGUOUS/);
+  models[2].loaded = false;
+  assert.equal((await ask({ markdown: "changed" })).model, "base");
+  models[0].loaded = false;
+  await assert.rejects(ask({ markdown: "none" }), /LOCAL_MODEL_UNAVAILABLE/);
+  assert.deepEqual(server.posts.map((p) => p.model), ["other-a", "base"]);
+});
+
+test("local aliases resolve to one exact ID, honor same-model fallback, pin chats and stay separate from private names", async (t) => {
+  const { hub, add, call, ask } = await fixture(t);
+  const response = { model: "real-id", choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }] };
+  const offline = await add("front", "real-id", { models: [{ id: "real-id", loaded: false }] });
+  const second = await add("back", "real-id", { response });
+  const other = await add("third", "ignored-id");
+  hub.setNames("front", { alias: "display-only", callId: "private-call" });
+  hub.update("front", { modelAlias: "  MyModel " });
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["third", "front", "back"] });
+  for (const output of [await call("llm_list_providers"), await call("hub_accounts")]) {
+    assert.match(JSON.stringify(output), /MyModel/);
+    assert.doesNotMatch(JSON.stringify(output), /display-only|127\.0\.0\.1/);
+  }
+  await assert.rejects(ask({ model: "display-only", markdown: "ignore" }), /Model ID/);
+  await assert.rejects(ask({ model: "MyModel", account: "third", markdown: "ignore" }), /Model ID/);
+  const first = await ask({ model: " MYmodel ", markdown: "hello" });
+  assert.equal(first.accountId, "back");
+  assert.equal(first.model, "real-id");
+  assert.equal(offline.posts.length + other.probes(), 0);
+  const chat = (args) => call("llm_chat", { provider: "local", markdown: "hi", ...args });
+  const { sessionId } = await chat({ model: "mymodel" });
+  await assert.rejects(chat({ sessionId, model: "ignored-id" }), /CHAT_MISMATCH/);
+  await chat({ sessionId, model: "MyModel" });
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["back"] });
+  const providerInfo = async () => (await call("llm_list_providers")).providers.find((p) => p.id === "local");
+  assert.deepEqual((await providerInfo()).modelAliases, [{ model: "real-id", modelAlias: "MyModel" }]);
+  hub.update("back", { modelAlias: "mymodel" });
+  assert.equal((await providerInfo()).modelAliases.length, 1);
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["third"] });
+  assert.deepEqual((await providerInfo()).modelAliases, []);
+  await assert.rejects(ask({ model: "MyModel", markdown: "excluded" }), /Model ID/);
+  assert.deepEqual((await call("llm_list_providers")).providers.find((p) => p.id === "local").models, ["ignored-id"]);
+  hub.update("front", { modelAlias: "new" });
+  await chat({ sessionId, keepAlive: false });
+  assert.deepEqual(second.posts.map((p) => p.model), Array(4).fill("real-id"));
+  assert.equal(other.probes(), 0);
+});
+
+test("unverified catalogs cannot choose between IDs, verified readiness beats an unverified ID", async (t) => {
+  const { add, call, ask } = await fixture(t);
+  const models = [{ id: "b" }];
+  const first = await add("first", "a");
+  const second = await add("second", "b", { models });
+  await assert.rejects(ask({ markdown: "do not guess" }), /LOCAL_MODEL_AMBIGUOUS/);
+  assert.equal(first.posts.length + second.posts.length, 0);
+  assert.deepEqual((await call("hub_accounts", { checkLocal: true })).accounts.map((a) => a.availability), ["listed", "listed"]);
+  models[0].loaded = true;
+  assert.equal((await ask({ markdown: "auto" })).model, "b");
+  assert.equal((await ask({ model: "a", markdown: "explicit" })).model, "a");
+});
+
+test("automatic selection stops if the leased catalog loses confirmation or gains another model", async (t) => {
+  const { hub, add, ask } = await fixture(t);
+  const models = [{ id: "a" }, { id: "b" }];
+  let change;
+  const server = await add("first", "a", {
+    models,
+    onProbe: () => { if (server.probes() % 2 === 0) change(); },
+  });
+  hub.add({ id: "second", provider: "local", mode: "local", baseUrl: server.baseUrl, model: "b" });
+  for (const [initial, next, other] of [
+    [true, true, true],
+    [true, undefined, undefined],
+    [undefined, undefined, undefined],
+  ]) {
+    models[0].loaded = initial;
+    models.splice(1, 1, { id: "b", loaded: false });
+    if (initial === undefined) models.pop();
+    change = () => {
+      models[0].loaded = next;
+      models.splice(1, 1, { id: "b", loaded: other });
+    };
+    await assert.rejects(ask({ markdown: "never submit" }), /LOCAL_MODEL_CHANGED/);
+  }
+  assert.equal(server.posts.length, 0);
+  assert.equal(hub.db.prepare("SELECT count(*) AS n FROM lease").get().n, 0);
+});
+
+test("inconsistent load flags cannot authorize a prompt or select a different model", async (t) => {
+  const { add, ask, call } = await fixture(t);
+  const models = [{ id: "a", loaded: true }, { id: "a", loaded: false }];
+  const first = await add("first", "a", { models });
+  const second = await add("second", "b", { models: [{ id: "b", loaded: true }] });
+  for (const other of [{ id: "a", loaded: false }, { id: "b" }, { id: "a", loaded: "false" }]) {
+    models[1] = other;
+    assert.equal((await call("hub_accounts", { checkLocal: true })).accounts[0].availability, "local-invalid");
+    await assert.rejects(ask({ markdown: "never submit" }), /LOCAL_MODEL_AMBIGUOUS/);
+    await assert.rejects(ask({ model: "a", markdown: "never submit" }), /local-invalid/);
+  }
+  assert.equal(first.posts.length + second.posts.length, 0);
+});
+
+test("a malformed HTTP response cannot be treated as an offline competitor", async (t) => {
+  const { add, ask, call } = await fixture(t);
+  await add("first", "other-id", { malformed: true });
+  const ready = await add("second", "available", { models: [{ id: "available", loaded: true }] });
+  const accounts = (await call("hub_accounts", { checkLocal: true })).accounts;
+  assert.equal(accounts[0].availability, "local-invalid");
+  await assert.rejects(ask({ markdown: "never submit" }), /LOCAL_MODEL_AMBIGUOUS/);
+  assert.equal(ready.posts.length, 0);
+});
+
+test("a lost catalog cannot pick a different ID and an unexpected upgrade releases the request", { timeout: 15000 }, async (t) => {
+  const { hub, add, ask } = await fixture(t);
+  await add("first", "unverified", { upgrade: "GET" });
+  const healthy = await add("other", "other-id", { models: [{ id: "other-id", loaded: true }] });
+  await assert.rejects(ask({ markdown: "never send" }), /LOCAL_MODEL_AMBIGUOUS/);
+  assert.equal(healthy.posts.length, 0);
+  await add("post", "upgrade", { upgrade: "POST" });
+  await assert.rejects(ask({ model: "upgrade", markdown: "test" }), /interrupted/);
+  assert.equal(hub.activeRequests.size, 0);
+  assert.equal(hub.db.prepare("SELECT count(*) AS n FROM lease").get().n, 0);
+});
+
+test("local lost readiness and response model mismatch never cause another POST or publish a foreign answer", async (t) => {
+  const { add, ask } = await fixture(t);
+  const server = await add("first", "a", {
+    response: { model: "unexpected", choices: [{ message: { role: "assistant", content: "wrong answer" } }] },
+  });
+  const conflict = await add("second", "b", { status: 409 });
+  const backup = await add("third", "b");
+  await assert.rejects(ask({ model: "a", markdown: "check" }), (e) => /LOCAL_MODEL_MISMATCH/.test(e.message) && !e.message.includes("wrong answer"));
+  await assert.rejects(ask({ model: "b", markdown: "check" }), /LOCAL_MODEL_CONFLICT/);
+  assert.equal(server.posts.length, 1);
+  assert.equal(conflict.posts.length, 1);
+  assert.equal(backup.probes(), 0);
 });
 
 test("local explicit models, pins and unsupported options fail closed before contacting other accounts", async (t) => {

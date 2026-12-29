@@ -6,6 +6,7 @@ import { jobQuery, lookupJob } from "./hub/jobs.js";
 import { chat, chatFields } from "./hub/chat.js";
 import { mediaTools, workspaceRegistry } from "./hub/workspace-tools.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
+import { localAvailability } from "./hub/accounts.js";
 import { registerHubSkills } from "./hub/skills.js";
 import { videoSchema } from "./hub/videos.js";
 import { readDefaults } from "./hub/model-defaults.js";
@@ -82,6 +83,9 @@ const optionalCommon = {
     .describe("Runtime state directory for generated Markdown input, prompts, and responses."),
   model: z.string().optional().describe("Provider model to request, passed to the CLI's model flag."),
 };
+const managedModel = z.string().optional().describe(
+  "CLI model or local Model ID (exact) or modelAlias from hub_accounts. For local, pass the requested model name. Omit only for automatic selection of a single available model.",
+);
 
 const waitExtension = {
   maxWaitMs: millis()
@@ -242,13 +246,15 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       {
         title: "Account routing",
         description:
-          "List current call IDs for the account parameter, providers, local Model IDs, enabled state, priority and explicit routes. An empty explicit route excludes all accounts from automatic selection. Credentials and local server URLs are never returned.",
-        inputSchema: {},
+          "List call IDs, providers, local Model IDs and modelAlias shortcuts, enabled state, priority and routes. Pass a local ID or modelAlias as model, not account. checkLocal=true checks live availability without inference. Listed alone does not prove loaded. An empty route excludes all automatic choices. No credentials or server URLs.",
+        inputSchema: { checkLocal: z.boolean().optional().describe("Refresh enabled local entries. Only loaded confirms readiness. No model is started.") },
       },
-      () => {
+      async ({ checkLocal }, extra) => {
         const view = callIdView(hub);
+        const rows = hub.list();
+        const states = checkLocal ? await localAvailability(hub, rows, extra?.signal) : null;
         return {
-          accounts: hub.list().map(({ id, provider, enabled, priority, status, mode, model, effort }) =>
+          accounts: rows.map(({ id, provider, enabled, priority, status, mode, model, modelAlias, effort }) =>
             view.account({
               id,
               provider,
@@ -256,7 +262,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
               priority,
               status,
               mode,
-              ...(provider === "local" ? { model, defaultEffort: effort } : {}),
+              ...(provider === "local" ? { model, ...(modelAlias ? { modelAlias } : {}), defaultEffort: effort, ...states?.get(id) } : {}),
             }),
           ),
           routes: hub.routes().map(view.route),
@@ -334,7 +340,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
         ),
         images: chatImages,
         markdown: promptInput.markdown, inputPath: promptInput.inputPath,
-        model: optionalCommon.model, effort, nonce: nonceSchema, timeoutMs: optionalCommon.timeoutMs,
+        model: managedModel, effort, nonce: nonceSchema, timeoutMs: optionalCommon.timeoutMs,
       },
     },
     (args, extra) => chat(hub, args, extra, http, oneShot),
@@ -479,12 +485,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
             "agy only. Auto uses stream-json up to 150 KiB and a request file for larger prompts. Check inputEndConfirmed.",
           ),
         nonce: nonceSchema,
-        model: hub
-          ? z
-              .string()
-              .optional()
-              .describe("CLI model or exact local Model ID. Omit for the configured default.")
-          : optionalCommon.model,
+        model: hub ? managedModel : optionalCommon.model,
         cwd: z
           .string()
           .optional()

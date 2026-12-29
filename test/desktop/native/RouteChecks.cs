@@ -17,7 +17,7 @@ internal static class RouteChecks
             {"id":"key","registration":"reg3","provider":"codex","mode":"key","keyStorage":"private","callId":"api","enabled":true},
             {"id":"login3","registration":"reg4","provider":"codex","mode":"profile","callId":"test","enabled":false},
             {"id":"gemini","registration":"reg5","provider":"antigravity","mode":"system","enabled":true},
-            {"id":"deep","registration":"reg6","provider":"local","mode":"local","model":"test-local","enabled":true}
+            {"id":"deep","registration":"reg6","provider":"local","mode":"local","model":"test-local","modelAlias":"연구용","enabled":true}
           ],
           "routeRevisions":{"codex":"rev1","local":"rev-local","antigravity":"rev-agy"},
           "defaultBilling":{"codex":{"chat":"login","analysis":"login","sound":"login","image":"login"},"antigravity":{"chat":"login","image":"login"}},
@@ -104,7 +104,13 @@ internal static class RouteChecks
         }
         panel.SelectProvider("local");
         Check(Order() == "deep", "local default");
+        Layout(panel);
+        var local = (RouteAccount)panel.Included.Items[0];
+        Check(local.Name == "test-local" && local.Detail.Contains("모델 호출명 연구용") && local.Detail.Contains("호출 ID deep"),
+            "local row distinguishes model ID, alias and account");
+        Check(panel.OrderHint.Text.Contains("같은 모델") && panel.Billing.Text.Contains("로드된 모델"), "model-first routing help");
         panel.SelectProvider("antigravity");
+        Check(!panel.OrderHint.Text.Contains("같은 모델"), "reset local routing help on provider change");
         panel.Purpose.SelectedValue = "image";
         Check(Order() == "gemini", "agy image");
         panel.SelectProvider("codex");

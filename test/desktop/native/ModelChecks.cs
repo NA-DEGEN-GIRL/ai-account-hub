@@ -89,7 +89,7 @@ internal static class ModelChecks
         using var session = new HubSession(new Uri("http://127.0.0.1:1/"), () => true, default, handler);
         session.Adopt(JsonNode.Parse("""
             {"accounts":[{"id":"local-01","registration":"test","mode":"local","provider":"local","model":"test-local",
-            "baseUrl":"http://127.0.0.1:1/v1","status":"ready","enabled":true,"effort":"high"}],"routes":[],"routeRevisions":{}}
+            "modelAlias":"연구용","baseUrl":"http://127.0.0.1:1/v1","status":"ready","enabled":true,"effort":"high"}],"routes":[],"routeRevisions":{}}
             """)!.AsObject());
         using var panel = new ModelPanel(session);
         panel.SelectProvider("local");
@@ -104,6 +104,15 @@ internal static class ModelChecks
             window.Show();
             await Until(() => panel.LocalModels.Items.Count == 1, "Could not open local models directly");
             Require(handler.Checks == 0, "The local model shortcut should not start any CLI");
+            var local = session.Snapshot.Rows("accounts").Single();
+            Require(new OverviewAccount(session, local).Info.Contains("모델 호출명 연구용") &&
+                panel.LocalHint.Text.Contains("같은 모델"), "Show model alias and local routing rules");
+            var changed = session.Snapshot.DeepClone().AsObject();
+            changed["accounts"]![0]!["model"] = new string('a', 256);
+            changed["accounts"]![0]!["modelAlias"] = new string('한', 50);
+            session.Adopt(changed);
+            window.UpdateLayout();
+            Require(panel.Scroller.ScrollableWidth == 0, "Long model ID or alias widened the local settings panel");
             panel.SelectProvider("antigravity");
             await Until(() => panel.Features.Items.Count == 2 && panel.AllVersions.IsEnabled && handler.Checks == 5,
                 "CLI discovery or provider settings failed");

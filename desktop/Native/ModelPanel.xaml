@@ -183,8 +183,7 @@
               <Button DockPanel.Dock="Right" Content="＋ 로컬 모델 추가" Style="{StaticResource Primary}" Click="AddLocal"/>
               <TextBlock Style="{StaticResource Title}" Text="로컬 모델"/>
             </DockPanel>
-            <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,16"
-                       Text="대화 요청에서 추론 강도를 생략하면 각 모델에 설정한 기본값을 사용합니다."/>
+            <TextBlock x:Name="LocalHint" Style="{StaticResource Hint}" Margin="0,6,0,16"/>
             <TextBlock x:Name="Empty" Style="{StaticResource Hint}" Text="등록된 로컬 모델이 없습니다. 서버 주소와 모델 ID로 추가하세요."/>
             <ItemsControl x:Name="LocalModels">
               <ItemsControl.ItemTemplate>
@@ -196,8 +195,10 @@
                       <TextBlock DockPanel.Dock="Right" Text="{Binding Status}" VerticalAlignment="Center" Foreground="#53706B"
                                  TextWrapping="Wrap" MaxWidth="130" Margin="10,0,18,0"/>
                       <StackPanel>
-                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap"/>
-                        <TextBlock Text="{Binding Endpoint}" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+                        <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" FontWeight="SemiBold" FontSize="15"
+                                   TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="44"/>
+                        <TextBlock Text="{Binding Endpoint}" ToolTip="{Binding Endpoint}" Style="{StaticResource Hint}"
+                                   Margin="0,4,0,0" TextTrimming="CharacterEllipsis" MaxHeight="40"/>
                         <TextBlock Text="{Binding Detail}" Style="{StaticResource Hint}"/>
                       </StackPanel>
                     </DockPanel>

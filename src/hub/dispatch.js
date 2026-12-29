@@ -19,7 +19,7 @@ import { LlmRouterError, normalizeTimeout, throwIfAborted } from "../runtime.js"
 import { acquire, pin, pinned, serialized, unpin, withCliUse } from "./locks.js";
 import { bindChat } from "./chat.js";
 import { scopedInput, checkProject, pathHelp } from "./paths.js";
-import { localEffort, normalizeLocalModel } from "./local-config.js";
+import { localEffort, resolveLocalModel } from "./local-config.js";
 
 const direct = new Set([
   "llm_list_providers",
@@ -161,7 +161,8 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   }
   const paid = name === "image_generate" || name === "image_edit" || media[name]?.[1] === "video";
   const localChat = (name === "llm_headless_ask" || name === "llm_chat") && input.provider === "local";
-  if (http || !direct.has(name) || name === "sound_status") {
+  const localCheck = name === "hub_accounts" && input.checkLocal === true;
+  if (http || !direct.has(name) || name === "sound_status" || localCheck) {
     const signals = [hub.stopping.signal, extra?.signal].filter(Boolean);
     // Cover queued probes and fallback as well as the chat request itself.
     if (localChat && input.timeoutMs !== undefined)
@@ -182,7 +183,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result,
   );
   // Let cancelled analysis jobs and local requests finish recording status before closing SQLite.
-  if (!http && !paid && name !== "video_understand" && !purposeSound(name) && !localChat && name !== "llm_chat") return request;
+  if (!http && !paid && name !== "video_understand" && !purposeSound(name) && !localChat && !localCheck && name !== "llm_chat") return request;
   hub.activeRequests.add(request);
   try {
     return await request;
@@ -224,6 +225,8 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   if (["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"].includes(name))
     args.allowCustom = !http && process.env.AI_HUB_ALLOW_COMMANDS === "1";
   if (args.account) args.account = hub.resolveId(args.account);
+  // Bind sessions, history and the HTTP request to the canonical ID, never a shortcut.
+  if (args.provider === "local" && args.model !== undefined) args.model = resolveLocalModel(hub.list(), args.model);
   if (name === "llm_chat") {
     const closed = bindChat(hub, args);
     if (closed) return closed;
@@ -256,7 +259,6 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
     for (const key of ["cwd", "inputMode"]) {
       if (args[key] !== undefined) throw Error(key + " is not supported for local chat");
     }
-    if (args.model !== undefined) args.model = normalizeLocalModel(args.model);
     if (args.images) args.images = await readChatImages(args.images, extra.signal);
   } else if (purpose === "sound") {
     const prior = soundReplay(hub, args);

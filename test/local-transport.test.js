@@ -251,6 +251,21 @@ test("a truncated tool call exposes only validated counts, effort and the caller
   assert.equal(sent[0].chat_template_kwargs, undefined);
 });
 
+test("malformed, cancelled and explicitly incomplete replies cannot become local answers", async (t) => {
+  const choice = { message: { role: "assistant", content: "partial" } };
+  const result = { choices: { 0: choice } };
+  const a = await endpoint(t, (_, res) => res.end(JSON.stringify(result)));
+  await assert.rejects(askLocal(a, { prompt: "test" }), /Missing assistant/);
+  result.choices = [choice];
+  for (const stop of ["error", "cancelled", "content_filter"]) {
+    choice.finish_reason = stop;
+    await assert.rejects(askLocal(a, { prompt: "test" }), (e) => e.details.code === "CHAT_INCOMPLETE");
+  }
+  choice.finish_reason = "tool_calls";
+  choice.message.tool_calls = [{ type: "function", function: {} }];
+  await assert.rejects(completeLocal(a, { messages: [], tools: [{}] }), /Invalid local tool request/);
+});
+
 test("local client tool calls are handed to the calling harness and never executed by the transport", async (t) => {
   const action = {
     id: "call_one",

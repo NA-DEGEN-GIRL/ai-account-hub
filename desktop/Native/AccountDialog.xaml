@@ -91,13 +91,34 @@
                        Style="{StaticResource Hint}" Margin="0,0,0,10"/>
             <DockPanel LastChildFill="False">
               <TextBlock Text="모델 ID" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <TextBlock x:Name="LoadState" Margin="10,0,0,0" Foreground="#53706B" VerticalAlignment="Center" FontSize="13"/>
               <Button DockPanel.Dock="Right" x:Name="LoadModels" Content="모델 목록 조회" Padding="10,5" Style="{StaticResource Secondary}" Click="LoadModelsClick"/>
             </DockPanel>
-            <ComboBox x:Name="ModelId" IsEditable="True" IsTextSearchEnabled="False" AutomationProperties.Name="모델 ID"/>
+            <ComboBox x:Name="ModelId" IsEditable="True" IsTextSearchEnabled="False" AutomationProperties.Name="모델 ID"
+                      TextSearch.TextPath="Id" SelectedValuePath="Id" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="3,2" ToolTip="{Binding Id}">
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding State}" Margin="10,0,0,0" Foreground="#53706B" FontSize="13"/>
+                    <TextBlock Text="{Binding Id}" MaxWidth="460" TextTrimming="CharacterEllipsis"/>
+                  </DockPanel>
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
             <TextBlock x:Name="ModelHint" Text="모델 ID를 직접 입력하거나 목록에서 선택하세요." Style="{StaticResource Hint}" Margin="0,0,0,12"/>
-            <TextBlock Text="기본 추론 강도 (effort)" FontWeight="SemiBold"/>
-            <ComboBox x:Name="Effort" DisplayMemberPath="Value" SelectedValuePath="Key" AutomationProperties.Name="기본 추론 강도"/>
-            <TextBlock x:Name="EffortHint" Style="{StaticResource Hint}"/>
+            <UniformGrid Columns="2">
+              <StackPanel Margin="0,0,7,0">
+                <TextBlock Text="모델 호출명 (선택)" FontWeight="SemiBold"/>
+                <TextBox x:Name="ModelAlias" MaxLength="50" AutomationProperties.Name="모델 호출명" Margin="0,6,0,8"/>
+                <TextBlock Text="예) 딥시크 · 모델 ID 대신 씁니다.&#10;MCP에 공개되므로 개인 정보는 빼세요."
+                           Style="{StaticResource Hint}"/>
+              </StackPanel>
+              <StackPanel Margin="7,0,0,0">
+                <TextBlock Text="기본 추론 강도 (effort)" FontWeight="SemiBold"/>
+                <ComboBox x:Name="Effort" DisplayMemberPath="Value" SelectedValuePath="Key" AutomationProperties.Name="기본 추론 강도"/>
+                <TextBlock x:Name="EffortHint" Style="{StaticResource Hint}"/>
+              </StackPanel>
+            </UniformGrid>
             <Button x:Name="SaveLocal" Content="모델 설정 저장" Margin="0,12,0,0" HorizontalAlignment="Right"
                     Style="{StaticResource Primary}" Click="SaveLocalClick"/>
           </StackPanel>

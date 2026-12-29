@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { agyDenial, claudeReceipt, codexReceipt, grokScopedOutput, museScopedReceipt } from "./hub/agent-events.js";
 import { current } from "./hub/context.js";
-import { localEffort } from "./hub/local-config.js";
+import { aliasKey, localEffort } from "./hub/local-config.js";
 import path from "node:path";
 
 import { IS_WINDOWS, LlmRouterError, defaultStateDir, normalizeTimeout } from "./runtime.js";
@@ -316,12 +316,22 @@ export function listProviders(defaultsFor, hub) {
     }
   });
   if (hub) {
-    const accounts = hub.list().filter((a) => a.provider === "local" && a.mode === "local" && a.enabled);
+    const registered = hub.list().filter((a) => a.provider === "local" && a.mode === "local");
+    const local = registered.filter((a) => a.enabled);
+    const order = hub.routes().find((r) => r.provider === "local" && r.purpose === "chat")?.order;
+    const accounts = order ? order.map((id) => local.find((a) => a.id === id)).filter(Boolean) : local;
     const models = [...new Set(accounts.map((a) => a.model))];
+    const aliases = new Map();
+    for (const { model, modelAlias } of registered) {
+      if (!modelAlias || !models.includes(model)) continue;
+      const key = aliasKey(modelAlias);
+      if (!aliases.has(key)) aliases.set(key, { model, modelAlias });
+    }
     result.push({
       id: "local",
       displayName: "Local model",
       models,
+      modelAliases: [...aliases.values()],
       defaultModel: models.length === 1 ? models[0] : null,
       headlessAvailable: accounts.length > 0,
       restrictedChat: { tool: "llm_chat", modes: ["chat", "review", "edit"], shell: "denied", images: true },

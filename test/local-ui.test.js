@@ -69,6 +69,8 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   await page.fill("#newLocal [name=baseUrl]", baseUrl + "/");
   await page.click("#newLocal button");
   await page.locator("#newLocal " + modelList).waitFor();
+  assert.equal(await page.inputValue("#newLocal " + modelList), "");
+  await page.selectOption("#newLocal " + modelList, "test-a");
   assert.deepEqual(await page.locator("#newLocal [name=effort] option").allTextContents(), [
     "서버 기본값 (max)",
     "low",
@@ -84,6 +86,7 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   await page.selectOption("#newLocal " + modelList, "test-b");
   const [created] = await Promise.all([page.waitForRequest("**/api/accounts"), page.click("#register")]);
   assert.ok(!("effort" in created.postDataJSON()));
+  assert.ok(!("modelAlias" in created.postDataJSON()));
   await page.locator("#accounts-local").getByText("test-b", { exact: true }).waitFor();
   assert.equal(hub.get("desk").baseUrl, baseUrl);
   assert.equal(hub.get("desk").model, "test-b");
@@ -128,6 +131,7 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   assert.deepEqual(await page.locator("#purpose option").allTextContents(), ["대화"]);
   assert.equal(await page.locator("#order .orderRow").count(), 2);
   assert.doesNotMatch(await page.textContent("#billing"), /로그인|API 키/);
+  assert.match(await page.textContent("#billing"), /모델 호출명.*로드된 모델.*여러 개.*같은 모델/s);
   await page.click("#move1-desk");
   await page.click("#save");
   await page.getByText("호출 순서를 저장했습니다.").waitFor();
@@ -147,6 +151,123 @@ browserTest("local models can be discovered, probed, edited, routed, disabled an
   assert.deepEqual(hub.routes()[0].order, ["desk"]);
 });
 
+browserTest("only a single verified loaded model can prefill a blank new connection", async (t) => {
+  const { page, hub } = await dashboard(t);
+  const field = "#newLocal [name=model]";
+  const list = "#newLocal " + modelList;
+  const baseUrl = "http://localhost:8000/v1";
+  const models = ["first", "second", "third"];
+  let modelDetails = [{ id: "first", loaded: false }, { id: "second", loaded: true }, { id: "third" }];
+  await page.route("**/api/local/models", (route) => route.fulfill({ json: { models, modelDetails } }));
+  const discover = async () => {
+    await page.click("#newLocal button");
+    await page.locator(list).waitFor();
+  };
+  await page.fill("#newLocal [name=baseUrl]", baseUrl);
+  await discover();
+  assert.equal(await page.inputValue(list), "second");
+  assert.equal(await page.inputValue(field), "second");
+  assert.deepEqual((await page.locator(list + " option").allTextContents()).slice(0, 3), [
+    "first (미로드)",
+    "second (로드됨)",
+    "third",
+  ]);
+  await page.selectOption(list, "first");
+  await discover();
+  assert.equal(await page.inputValue(list), "first");
+  await page.selectOption(list, "");
+  await page.fill(field, "manual");
+  await discover();
+  assert.equal(await page.inputValue(field), "manual");
+  assert.equal(await page.inputValue(list), "");
+  await page.fill(field, "");
+  modelDetails[0].loaded = true;
+  await discover();
+  assert.equal(await page.inputValue(field), "");
+  assert.equal(await page.inputValue(list), "");
+  await page.click("#cancel");
+  modelDetails[0].loaded = false;
+  hub.add({ id: "desk", provider: "local", mode: "local", baseUrl, model: "first" });
+  await page.click("#reload");
+  await page.click("#manage-desk");
+  await page.click("#editLocal button");
+  await page.locator("#editLocal " + modelList).waitFor();
+  assert.equal(await page.inputValue("#editLocal " + modelList), "first");
+  await page.selectOption("#editLocal " + modelList, "");
+  await page.fill("#editLocal [name=model]", "");
+  await page.click("#editLocal button");
+  await page.locator("#editLocal " + modelList).waitFor();
+  assert.equal(await page.inputValue("#editLocal [name=model]"), "");
+  await page.click("#closeManager");
+  assert.equal(hub.get("desk").status, "unchecked");
+  hub.recordProbe("desk", "model-unloaded");
+  await page.click("#reload");
+  await page.locator("#accounts-local .model-unloaded").waitFor();
+  assert.equal(await page.textContent("#accounts-local .model-unloaded"), "미로드");
+  assert.equal(await page.textContent("#localModels .model-unloaded"), "미로드");
+  assert.equal(await page.locator("#accounts-local .model-missing").count(), 0);
+});
+
+browserTest(
+  "a public model alias can be created, changed and cleared independently of account names",
+  async (t) => {
+    const { page, hub } = await dashboard(t);
+    const add = "#newLocal [name=modelAlias]";
+    const edit = "#editLocal [name=modelAlias]";
+    const row = page.locator("#accounts-local");
+    await page.route("**/api/local/models", (route) =>
+      route.fulfill({ json: { models: ["first", "second"] } }),
+    );
+    await page.fill("#create [name=id]", "desk");
+    await page.fill("#newAlias", "개인 PC");
+    await page.fill("#newLocal [name=baseUrl]", "http://localhost:8000/v1");
+    await page.fill(add, "  빠른 모델  ");
+    await page.click("#newLocal button");
+    await page.locator("#newLocal " + modelList).waitFor();
+    await page.selectOption("#newLocal " + modelList, "first");
+    assert.equal(await page.getAttribute(add, "maxlength"), "50");
+    assert.equal(await page.inputValue(add), "  빠른 모델  ");
+    await page.selectOption("#newLocal " + modelList, "second");
+    assert.equal(await page.inputValue(add), "");
+    await page.selectOption("#newLocal " + modelList, "first");
+    assert.equal(await page.inputValue(add), "  빠른 모델  ");
+    const [created] = await Promise.all([page.waitForRequest("**/api/accounts"), page.click("#register")]);
+    assert.equal(created.postDataJSON().modelAlias, "빠른 모델");
+    await row.getByText("모델 호출명 빠른 모델").waitFor();
+    assert.equal(hub.get("desk").modelAlias, "빠른 모델");
+    assert.equal(await row.locator(".accountName .alias").textContent(), "개인 PC");
+    assert.equal(await row.locator(".callRef strong").textContent(), "desk");
+    assert.match(await page.textContent("#localModels"), /모델 호출명 빠른 모델/);
+    await page.click("[data-provider=local] .configure");
+    await page.locator("#order").getByText("모델 호출명 빠른 모델").waitFor();
+    await page.click("[data-tab=accounts]");
+    await page.click("#manage-desk");
+    assert.equal(await page.inputValue(edit), "빠른 모델");
+    await page.fill("#editLocal [name=baseUrl]", "http://localhost:8001/v1");
+    assert.equal(await page.inputValue(edit), "빠른 모델");
+    await page.fill("#editLocal [name=model]", "second");
+    assert.equal(await page.inputValue(edit), "");
+    await page.fill(edit, "  느린 모델  ");
+    const [updated] = await Promise.all([page.waitForRequest("**/api/update"), page.click("#saveLocal")]);
+    assert.equal(updated.postDataJSON().patch.modelAlias, "느린 모델");
+    await page.locator("#managedAccount").getByText("모델 호출명 느린 모델").waitFor();
+    assert.equal(hub.get("desk").modelAlias, "느린 모델");
+    await page.fill(edit, "   ");
+    const [cleared] = await Promise.all([page.waitForRequest("**/api/update"), page.click("#saveLocal")]);
+    assert.equal(cleared.postDataJSON().patch.modelAlias, "");
+    await page
+      .locator("#managedAccount")
+      .getByText(/모델 호출명/)
+      .waitFor({ state: "detached" });
+    assert.ok(!hub.get("desk").modelAlias);
+    assert.equal(await page.inputValue("#alias"), "개인 PC");
+    assert.equal(await page.inputValue("#callId"), "desk");
+    await page.click("#closeManager");
+    await page.click("#manage-desk");
+    assert.equal(await page.inputValue(edit), "");
+  },
+);
+
 browserTest(
   "local effort follows model capabilities, persists per account, and resets to server default",
   async (t) => {
@@ -164,6 +285,7 @@ browserTest(
     await page.fill("#newLocal [name=baseUrl]", "http://localhost:8000/v1");
     await page.click("#newLocal button");
     await page.locator("#newLocal " + modelList).waitFor();
+    await page.selectOption("#newLocal " + modelList, "fast");
     assert.deepEqual(await options(add), ["서버 기본값 (low)", "low", "high"]);
     await page.selectOption("#newLocal " + modelList, "deep");
     assert.deepEqual(await options(add), ["서버 기본값 (max)", "low", "high", "xhigh", "max"]);
@@ -250,12 +372,13 @@ browserTest("late model lists cannot replace manual edits or leak into non-local
   assert.equal(await page.inputValue("#newLocal [name=effort]"), "");
   await page.fill(url, "http://localhost:8001/v1");
   assert.equal(await page.inputValue("#newLocal [name=effort]"), "medium");
+  await page.fill("#newLocal [name=modelAlias]", "테스트");
   await page.selectOption("#provider", "codex");
   assert.equal(await page.inputValue("#mode"), "profile");
   assert.ok(await page.isEnabled("#mode"));
   assert.ok(await page.isHidden("#newLocal"));
   const data = await page.evaluate(() => Object.fromEntries(new FormData(document.getElementById("create"))));
-  assert.ok(!("baseUrl" in data || "model" in data || "effort" in data));
+  assert.ok(!("baseUrl" in data || "model" in data || "modelAlias" in data || "effort" in data));
 });
 
 browserTest("late summaries keep the latest local endpoint and its most recent probe", async (t) => {
@@ -290,6 +413,7 @@ browserTest("late summaries keep the latest local endpoint and its most recent p
   await page.click("#manage-desk");
   await page.fill("#editLocal [name=baseUrl]", newUrl);
   await page.fill("#editLocal [name=model]", "second");
+  await page.fill("#editLocal [name=modelAlias]", "새 모델");
   await page.selectOption("#editLocal [name=effort]", "high");
   const [edited] = await Promise.all([page.waitForResponse("**/api/update"), page.click("#saveLocal")]);
   assert.equal((await edited.json()).accounts[0].loginRevision, beforeEdit.account.loginRevision + 1);
@@ -298,6 +422,7 @@ browserTest("late summaries keep the latest local endpoint and its most recent p
   await beforeEdit.release();
   assert.equal(await row.locator(".accountName").textContent(), "second");
   assert.ok((await row.textContent()).includes(newUrl));
+  assert.ok((await row.textContent()).includes("모델 호출명 새 모델"));
   assert.ok((await row.textContent()).includes("추론 강도 high"));
   assert.ok(await row.locator(".unchecked").isVisible());
 
@@ -306,5 +431,15 @@ browserTest("late summaries keep the latest local endpoint and its most recent p
   await page.click("#reload");
   await row.locator(".model-missing").waitFor();
   await beforeProbe.release();
+  assert.ok(await row.locator(".model-missing").isVisible());
+
+  const beforeRename = await holdSummary();
+  await page.click("#manage-desk");
+  await page.fill("#editLocal [name=modelAlias]", "변경된 호출명");
+  await page.click("#saveLocal");
+  await page.locator("#managedAccount").getByText("모델 호출명 변경된 호출명").waitFor();
+  await page.click("#closeManager");
+  await beforeRename.release();
+  assert.match(await row.textContent(), /모델 호출명 변경된 호출명/);
   assert.ok(await row.locator(".model-missing").isVisible());
 });

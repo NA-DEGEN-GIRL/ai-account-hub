@@ -117,7 +117,7 @@
                 <TextBlock x:Name="Mode" FontWeight="SemiBold" FontSize="13" Foreground="#08735B"/>
               </Border>
             </DockPanel>
-            <TextBlock Text="위에서부터 사용 가능한 계정을 찾습니다. 손잡이를 드래그하거나 화살표로 옮기세요."
+            <TextBlock x:Name="OrderHint"
                        Style="{StaticResource Hint}" Margin="0,5,0,14"/>
             <ItemsControl x:Name="Included" AutomationProperties.Name="호출할 계정" ItemTemplate="{StaticResource AccountRow}"/>
             <TextBlock x:Name="Empty" Style="{StaticResource Hint}" Margin="4,15,4,24" TextAlignment="Center"/>

@@ -36,6 +36,9 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
           : {}),
         headers: {
           accept: "application/json",
+          // Optional loopback extension. Plain OpenAI-compatible servers can
+          // ignore it. Studio rechecks readiness when reserving the engine.
+          ...(body ? { "x-local-llm-require-loaded": "1" } : { "x-local-llm-include-runtime": "1" }),
           ...(body
             ? {
                 "content-type": "application/json",
@@ -47,16 +50,26 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
       resolve,
     );
     req.on("error", reject);
+    // An unsupported protocol upgrade can close without a response or error.
+    // Once response headers have arrived the promise is already settled.
+    req.once("close", () => reject(Object.assign(Error("Connection closed"), { code: "ECONNRESET" })));
     req.end(body);
   }).catch((error) => {
     stop.throwIfAborted();
-    if (error.code === "ECONNRESET") throw Error("Local model connection interrupted");
     if (/CERT|TLS|SSL|SELF_SIGNED/.test(error.code)) throw Error("Local model TLS verification failed");
-    throw Error("Local model server unavailable. Check the Base URL and the running server.");
+    if (error.code?.startsWith("HPE_")) throw Error("Invalid HTTP from local model server");
+    if (error.code === "ECONNREFUSED" && (!error.errors || error.errors.every((e) => e.code === "ECONNREFUSED")))
+      throw Error("Local model server unavailable. Check the Base URL and the running server.");
+    throw Error("Local model connection interrupted");
   });
   try {
     if (res.statusCode !== 200) {
       const status = "Local model server HTTP " + res.statusCode;
+      if (data && res.statusCode === 409)
+        throw new LlmRouterError(status + ". Check that the requested model is still loaded. No retry.", {
+          code: "LOCAL_MODEL_CONFLICT",
+          retryable: false,
+        });
       if (
         [400, 413, 415, 422].includes(res.statusCode) &&
         data?.messages?.some(
@@ -71,10 +84,17 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
     }
     const chunks = [];
     let size = 0;
-    for await (const chunk of res) {
-      if ((size += chunk.length) > limit) throw Error("Local model response too large");
-      chunks.push(chunk);
+    try {
+      for await (const chunk of res) {
+        if ((size += chunk.length) > limit) break;
+        chunks.push(chunk);
+      }
+    } catch (error) {
+      if (error.code?.startsWith("HPE_")) throw Error("Invalid HTTP from local model server");
+      throw Error("Local model connection interrupted");
     }
+    if (size > limit) throw Error("Local model response too large");
+    if (!res.complete) throw Error("Local model connection interrupted");
     try {
       // Some compatible servers explicitly report a normalized effective effort.
       // Never copy arbitrary response headers or trust a value outside the enum.
@@ -95,27 +115,35 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
 export async function localModelCatalog(baseUrl, signal) {
   const { body: response } = await request(baseUrl, "/models", null, signal, 8000);
   if (!Array.isArray(response?.data)) throw Error("Expected an OpenAI-compatible model list");
-  const ids = new Set();
+  const ids = new Map();
+  const hasRuntime = response.data.some((row) => row && Object.hasOwn(row, "loaded"));
   const modelDetails = [];
   for (const item of response.data) {
+    let id;
     try {
-      const id = normalizeLocalModel(item?.id);
-      if (!id || id !== item.id || ids.has(id)) continue;
-      ids.add(id);
-      const levels = Array.isArray(item.reasoning_efforts) ? item.reasoning_efforts : [];
-      const efforts = [
-        ...new Set(
-          levels.map((level) => level?.value ?? level).filter((level) => localEffort.options.includes(level)),
-        ),
-      ];
-      const advertised = item.default_reasoning_effort;
-      const defaultEffort = localEffort.options.includes(advertised) ? advertised : null;
-      modelDetails.push({ id, efforts, defaultEffort });
+      id = normalizeLocalModel(item?.id);
     } catch {
       // One malformed ID must not hide other usable models.
+      continue;
     }
+    if (id !== item.id) continue;
+    // Only a catalog with no runtime information at all is a legacy list.
+    // Conflicting duplicates or partial flags cannot prove readiness.
+    if ((hasRuntime && typeof item.loaded !== "boolean") || (ids.has(id) && ids.get(id) !== item.loaded))
+      throw Error("Expected an OpenAI-compatible model list with consistent load state");
+    if (ids.has(id)) continue;
+    ids.set(id, item.loaded);
+    const levels = Array.isArray(item.reasoning_efforts) ? item.reasoning_efforts : [];
+    const efforts = [
+      ...new Set(
+        levels.map((level) => level?.value ?? level).filter((level) => localEffort.options.includes(level)),
+      ),
+    ];
+    const advertised = item.default_reasoning_effort;
+    const defaultEffort = localEffort.options.includes(advertised) ? advertised : null;
+    modelDetails.push({ id, efforts, defaultEffort, ...(hasRuntime ? { loaded: item.loaded } : {}) });
   }
-  return { models: [...ids], modelDetails };
+  return { models: [...ids.keys()], modelDetails };
 }
 
 export async function listLocalModels(baseUrl, signal) {
@@ -128,21 +156,42 @@ export function localProbeFailure(error) {
   if (error.message.startsWith("Local model server unavailable")) return "local-unreachable";
   if (/^Local model server HTTP \d{3}$/.test(error.message)) return "local-http-" + error.message.slice(-3);
   if (error.message === "Local model TLS verification failed") return "local-tls";
-  if (/^Invalid JSON|^Expected an OpenAI-compatible|^Local model response too large/.test(error.message))
+  if (/^Invalid (JSON|HTTP)|^Expected an OpenAI-compatible|^Local model response too large/.test(error.message))
     return "local-invalid";
   if (error.message === "Local model connection interrupted" || error.code === "ECONNRESET")
     return "local-interrupted";
   return "probe-error";
 }
 
-export async function probeLocal(account, signal) {
+export async function probeLocal(account, signal, selection) {
   try {
-    const models = await listLocalModels(account.baseUrl, signal);
-    return models.includes(account.model) ? "ready" : "model-missing";
+    const { modelDetails } = await localModelCatalog(account.baseUrl, signal);
+    const item = modelDetails.find((row) => row.id === account.model);
+    if (!item) return "model-missing";
+    if (item.loaded === false) return "model-unloaded";
+    if (selection) {
+      // A second catalog may no longer justify the automatic choice. Only
+      // compare IDs eligible on this endpoint, not every replica on disk.
+      const ids = selection.modelsByUrl.get(account.baseUrl);
+      if (selection.confirmed && item.loaded !== true) return "model-state-changed";
+      const competing = modelDetails.some((row) => {
+        if (row.id === item.id || !ids.has(row.id)) return false;
+        return item.loaded === true ? row.loaded === true : row.loaded !== false;
+      });
+      if (competing) return "model-state-changed";
+    }
+    return "ready";
   } catch (error) {
     signal?.throwIfAborted();
     return localProbeFailure(error);
   }
+}
+
+function validToolCall(call) {
+  return call?.type === "function" &&
+    typeof call.id === "string" && call.id.length > 0 &&
+    typeof call.function?.name === "string" && call.function.name.length > 0 &&
+    typeof call.function.arguments === "string";
 }
 
 // A caller running a tool loop supplies its own per-session messages. Nothing
@@ -172,7 +221,12 @@ export async function completeLocal(
     signal,
     timeoutMs,
   );
-  const choice = result?.choices?.[0];
+  const choice = Array.isArray(result?.choices) ? result.choices[0] : undefined;
+  if (result?.model != null && result.model !== model)
+    throw new LlmRouterError("Local server returned a different Model ID. Answer withheld. No retry.", {
+      code: "LOCAL_MODEL_MISMATCH",
+      retryable: false,
+    });
   const info = {
     model,
     usage: localTokenUsage(result?.usage),
@@ -202,7 +256,9 @@ export async function completeLocal(
       code: "CHAT_POLICY_MISMATCH",
       retryable: false,
     });
-  if (requireStop && choice?.finish_reason !== "stop")
+  const finish = choice?.finish_reason;
+  if ((requireStop && finish !== "stop") ||
+      (finish != null && finish !== "stop" && !(tools?.length && finish === "tool_calls")))
     throw new LlmRouterError("The local server did not confirm a complete answer.", {
       code: "CHAT_INCOMPLETE",
       retryable: false,
@@ -215,7 +271,15 @@ export async function completeLocal(
     )
   )
     throw Error("Missing assistant answer from local model");
-  const finish = choice.finish_reason;
+  if (tools?.length) {
+    const calls = message.tool_calls ?? [];
+    if (message.function_call != null || !Array.isArray(calls) ||
+        (finish === "tool_calls" && !calls.length) || !calls.every(validToolCall))
+      throw new LlmRouterError("Invalid local tool request. Nothing executed.", {
+        code: "CHAT_POLICY_MISMATCH",
+        retryable: false,
+      });
+  }
   return {
     ...info,
     message,

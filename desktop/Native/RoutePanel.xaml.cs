@@ -76,6 +76,8 @@ internal sealed partial class RoutePanel : UserControl, IDisposable
             (route.Dirty ? " · 저장 전" : "");
         Reset.IsEnabled = route.Manual != null;
         Discard.Visibility = route.Dirty ? Visibility.Visible : Visibility.Collapsed;
+        OrderHint.Text = (key.Provider == "local" ? HubLabels.LocalOrder :
+            "위에서부터 사용 가능한 계정을 찾습니다.") + " 손잡이를 드래그하거나 화살표로 옮기세요.";
         Billing.Text = route.Billing;
         Save.IsEnabled = !saving && route.CanSave;
         Save.Content = saving ? "저장 중…" : !route.Dirty ? "순서 저장" : excludeAll ? "모두 제외하고 저장" : "변경한 순서 저장";

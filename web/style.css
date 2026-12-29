@@ -475,6 +475,7 @@ dialog,
   background: #fff0e9;
 }
 .file-present,
+.model-unloaded,
 .skipped {
   color: #816020;
   background: #f9f0da;

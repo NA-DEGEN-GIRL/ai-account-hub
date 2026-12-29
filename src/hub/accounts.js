@@ -10,7 +10,8 @@ import { currentLocalAccount, PROVIDERS } from "../providers.js";
 import { current, withAccount, localAuthStatus } from "./context.js";
 import path from "node:path";
 import { NoAvailableAccount, privateDir, cliProviders, supports } from "./store.js";
-import { probeLocal } from "./local-chat.js";
+import { localModelCatalog, localProbeFailure, probeLocal } from "./local-chat.js";
+import { LlmRouterError } from "../runtime.js";
 
 export { NoAvailableAccount };
 
@@ -43,7 +44,7 @@ export function probe(hub, a, purpose = "chat", signal, expectedRegistration) {
     }),
   );
 }
-export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimits = false) {
+export async function probeUnderLock(hub, a, purpose = "chat", signal, { checkLimits = false, localSelection } = {}) {
   if (["analysis", "sound"].includes(purpose) && !supports(a, purpose)) return "login-required";
   if (a.provider === "local") {
     // This candidate may have been reconfigured while an earlier one was
@@ -53,7 +54,7 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimi
   let status;
   try {
     status = await withAccount(hub, a, async () => {
-      if (a.provider === "local") return probeLocal(a, signal);
+      if (a.provider === "local") return probeLocal(a, signal, localSelection);
       const exe = PROVIDERS[a.provider].executable;
       if (a.mode === "key" && purpose === "image") return "key-present";
       if (!findExecutable(exe)) return "cli-missing";
@@ -135,7 +136,7 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, checkLimi
   signal?.throwIfAborted();
   // A missing video tool only affects this analysis request. Account-wide
   // status represents login and quota health, including for ordinary chat.
-  hub.recordProbe(a.id, status === "plugin-missing" ? "ready" : status);
+  if (status !== "model-state-changed") hub.recordProbe(a.id, status === "plugin-missing" ? "ready" : status);
   return status;
 }
 export async function login(hub, a, device, signal = hub.stopping.signal) {
@@ -188,6 +189,85 @@ export class NotSubmitted extends Error {
   }
 }
 
+// A catalog is one snapshot per URL per request. Never cache a loaded state
+// across turns, or expose loopback addresses and the server's other models.
+export async function localAvailability(hub, accounts, signal) {
+  const byUrl = new Map();
+  for (const a of accounts) {
+    if (a.provider !== "local" || !a.enabled) continue;
+    if (!byUrl.has(a.baseUrl)) byUrl.set(a.baseUrl, []);
+    byUrl.get(a.baseUrl).push(a);
+  }
+  const result = new Map();
+  const groups = [...byUrl.values()];
+  async function inspect() {
+    while (groups.length) {
+      signal?.throwIfAborted();
+      const group = groups.shift().filter((a) => currentLocalAccount(hub, a).enabled);
+      if (!group.length) continue;
+      const first = group[0];
+      const { details, failure } = await withStableLogin(hub, first, async () => {
+        try {
+          const catalog = await localModelCatalog(first.baseUrl, signal);
+          return { details: new Map(catalog.modelDetails.map((row) => [row.id, row])) };
+        } catch (error) {
+          signal?.throwIfAborted();
+          return { failure: localProbeFailure(error) };
+        }
+      });
+      for (const a of group) {
+        if (!currentLocalAccount(hub, a).enabled) continue;
+        if (failure) {
+          result.set(a.id, { availability: failure });
+          continue;
+        }
+        const row = details.get(a.model);
+        const availability = !row ? "model-missing" : row.loaded === true ? "loaded"
+          : row.loaded === false ? "model-unloaded" : "listed";
+        result.set(a.id, { availability });
+      }
+    }
+  }
+  // Drain other readers before the request releases leases or the Hub shuts down.
+  const reads = await Promise.allSettled(Array.from({ length: Math.min(groups.length, 4) }, inspect));
+  for (const read of reads) if (read.status === "rejected") throw read.reason;
+  return result;
+}
+
+async function selectLoadedModel(hub, candidates, signal) {
+  const eligible = candidates.filter((a) => !hub.cooling(a.id));
+  const states = await localAvailability(hub, eligible, signal);
+  const matching = (state) => eligible.filter((a) => states.get(a.id)?.availability === state);
+  const loaded = matching("loaded");
+  const usable = loaded.length ? loaded : matching("listed");
+  const ids = new Set(usable.map((a) => a.model));
+  // An interrupted or malformed catalog cannot prove another model is
+  // unloaded. A different ID on that host makes automatic selection unsafe.
+  if (ids.size) {
+    for (const a of eligible) {
+      const status = states.get(a.id)?.availability;
+      if (status && !["loaded", "listed", "model-missing", "model-unloaded", "local-unreachable"].includes(status))
+        ids.add(a.model);
+    }
+  }
+  if (ids.size !== 1)
+    throw new LlmRouterError(
+      ids.size
+        ? "Cannot identify one local model. Specify a Model ID or modelAlias from hub_accounts."
+        : "No eligible local model is ready. Check hub_accounts with checkLocal=true and load the requested model.",
+      { code: ids.size ? "LOCAL_MODEL_AMBIGUOUS" : "LOCAL_MODEL_UNAVAILABLE", notSubmitted: true, retryable: false },
+    );
+  // Keep the user's order only within this model. The normal leased probe
+  // below rechecks the endpoint before any prompt can be sent.
+  const modelsByUrl = new Map();
+  for (const a of eligible) {
+    if (!states.has(a.id)) continue;
+    if (!modelsByUrl.has(a.baseUrl)) modelsByUrl.set(a.baseUrl, new Set());
+    modelsByUrl.get(a.baseUrl).add(a.model);
+  }
+  return { candidates: usable, confirmed: loaded.length > 0, modelsByUrl };
+}
+
 // Only pre-submission media contention enters this queue. Wait for whichever
 // slot frees up first, respecting the original order when several are free.
 async function waitForMedia(hub, waiting, deadline, signal) {
@@ -213,13 +293,17 @@ export async function route(
 ) {
   signal?.throwIfAborted();
   const reasons = [];
+  let localSelection;
   let candidates = hub.candidates(provider, purpose, account, {
     grokFallback,
   });
   if (provider === "local" && model !== undefined) {
     candidates = candidates.filter((a) => a.model === model);
     if (!candidates.length)
-      throw new NoAvailableAccount(provider, "No eligible local account matches the requested Model ID");
+      throw new NoAvailableAccount(provider, "No eligible local account matches the requested Model ID or modelAlias. Check hub_accounts.");
+  } else if (provider === "local" && !account && new Set(candidates.map((a) => a.model)).size > 1) {
+    localSelection = await selectLoadedModel(hub, candidates, signal);
+    candidates = localSelection.candidates;
   }
   let lastRejection;
   const pending = [...candidates],
@@ -252,7 +336,7 @@ export async function route(
           signal,
           () =>
             check === probe
-              ? probeUnderLock(hub, candidate, purpose, signal, !account && candidates.length > 1)
+              ? probeUnderLock(hub, candidate, purpose, signal, { checkLimits: !account && candidates.length > 1, localSelection })
               : check(hub, candidate, purpose, signal),
           retry ? Math.max(0, mediaDeadline - Date.now()) : 90000,
         );
@@ -261,6 +345,11 @@ export async function route(
         status = "busy";
       }
       const a = provider === "local" ? currentLocalAccount(hub, candidate) : hub.get(candidate.id);
+      if (status === "model-state-changed")
+        throw new LlmRouterError(
+          "Local model availability changed. Refresh hub_accounts with checkLocal=true or specify a model. No message submitted.",
+          { code: "LOCAL_MODEL_CHANGED", notSubmitted: true, retryable: false },
+        );
       if (!a.enabled || !usable(status)) {
         hub.event(a.id, purpose, "skipped");
         reasons.push(hub.callId(a.id) + "=" + (a.enabled ? status : "disabled"));
@@ -322,6 +411,11 @@ export async function route(
   }
   reasons.push(...waiting.map((a) => hub.callId(a.id) + "=busy"));
   signal?.throwIfAborted();
+  if (provider === "local" && reasons.some((reason) => reason.endsWith("=model-unloaded")))
+    throw new LlmRouterError(
+      "The requested local model is not loaded. Load it on the server before retrying. No model was switched.",
+      { code: "LOCAL_MODEL_UNLOADED", notSubmitted: true, retryable: false },
+    );
   throw new NoAvailableAccount(
     provider,
     "No available " + provider + " account (" + reasons.join(", ") + ")",

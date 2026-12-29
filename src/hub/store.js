@@ -1,5 +1,5 @@
 import { BusyError, leaseAlive, ownerAlive } from "./locks.js";
-import { localBaseUrl, localEffort, localModel } from "./local-config.js";
+import { aliasKey, localBaseUrl, localEffort, localModel, localModelAlias } from "./local-config.js";
 import { createJournal } from "./jobs.js";
 import { ensureHome } from "./private.js";
 import { isPrivateKeyRef } from "./private-keys.js";
@@ -45,6 +45,7 @@ export const accountInput = z
     mode: z.enum(["profile", "system", "key", "local"]).default("profile"),
     baseUrl: localBaseUrl.optional(),
     model: localModel.optional(),
+    modelAlias: localModelAlias.optional(),
     effort: localEffort.nullish(),
     priority: z.number().int().min(0).max(9999).default(100),
     enabled: z.boolean().default(true),
@@ -56,6 +57,8 @@ export const accountInput = z
   .strict()
   .superRefine((a, ctx) => {
     const local = a.provider === "local";
+    if (!local && a.modelAlias !== undefined)
+      ctx.addIssue({ code: "custom", path: ["modelAlias"], message: "Local models only" });
     if (!local && a.effort !== undefined)
       ctx.addIssue({
         code: "custom",
@@ -81,6 +84,7 @@ export const accountPatch = z.strictObject({
   priority: z.number().int().min(0).max(9999).optional(),
   baseUrl: localBaseUrl.optional(),
   model: localModel.optional(),
+  modelAlias: localModelAlias.optional(),
   effort: localEffort.nullish(),
 });
 export const routeInput = z
@@ -153,11 +157,17 @@ function defaultGroup(compatible) {
 }
 
 const selectAccounts =
-  "SELECT a.*, l.baseUrl, l.model, e.effort FROM account a LEFT JOIN local_endpoint l ON l.accountId=a.id " +
-  "LEFT JOIN local_effort e ON e.accountId=l.accountId";
-function readAccount({ baseUrl, model, effort, ...row }) {
+  "SELECT a.*, l.baseUrl, l.model, e.effort, n.modelAlias FROM account a LEFT JOIN local_endpoint l ON l.accountId=a.id " +
+  "LEFT JOIN local_effort e ON e.accountId=l.accountId LEFT JOIN local_model_alias n ON n.accountId=l.accountId";
+function readAccount({ baseUrl, model, effort, modelAlias, ...row }) {
   const account = { ...row, enabled: !!row.enabled };
-  return row.mode === "local" ? { ...account, baseUrl, model, effort } : account;
+  return row.mode === "local" ? { ...account, baseUrl, model, effort, modelAlias: modelAlias ?? "" } : account;
+}
+
+export class ModelAliasConflict extends Error {
+  constructor() {
+    super("다른 모델의 ID나 모델 호출명과 겹칩니다. 다른 호출명을 입력하세요.");
+  }
 }
 
 export class Hub {
@@ -214,8 +224,10 @@ export class Hub {
         this.db
           .prepare("INSERT INTO account(id,provider,mode,priority,enabled,keyRef) VALUES(?,?,?,?,?,?)")
           .run(a.id, a.provider, a.mode, a.priority, +a.enabled, a.keyRef ?? null);
-        if (a.mode === "local")
+        if (a.mode === "local") {
           this.db.prepare("INSERT INTO local_endpoint VALUES(?,?,?)").run(a.id, a.baseUrl, a.model);
+          this.#saveModelAlias(a.id, a.model, a.modelAlias);
+        }
         if (a.effort) this.db.prepare("INSERT INTO local_effort VALUES(?,?)").run(a.id, a.effort);
         if (a.alias) this.#saveAlias(a.id, a.alias);
         // A transfer initializes a brand-new directory exclusively, before the
@@ -254,16 +266,31 @@ export class Hub {
     if (expected === undefined) return; // CLI and older clients have no snapshot.
     if (registrationId.parse(expected) !== this.registration(id)) throw new RegistrationChangedError();
   }
+  #saveModelAlias(id, model, name) {
+    // One public shortcut may cover several hosts serving the same exact model.
+    // Reserve disabled registrations too, so enabling one cannot redirect a name.
+    for (const other of this.list()) {
+      if (other.provider !== "local" || other.id === id || other.model === model) continue;
+      if ((name && aliasKey(name) === aliasKey(other.model)) ||
+          (other.modelAlias && (aliasKey(other.modelAlias) === aliasKey(model) ||
+            (name && aliasKey(other.modelAlias) === aliasKey(name)))))
+        throw new ModelAliasConflict();
+    }
+    if (name) this.db.prepare("INSERT OR REPLACE INTO local_model_alias VALUES(?,?)").run(id, name);
+    else this.db.prepare("DELETE FROM local_model_alias WHERE accountId=?").run(id);
+  }
   update(id, patch, expectedRegistration) {
     const p = accountPatch.parse(patch);
     return this.transaction(() => {
       this.assertRegistration(id, expectedRegistration);
       const a = this.get(id);
-      if (p.baseUrl !== undefined || p.model !== undefined || p.effort !== undefined) {
+      if (p.baseUrl !== undefined || p.model !== undefined || p.effort !== undefined || p.modelAlias !== undefined) {
         if (a.mode !== "local") throw Error("Incompatible account for local model");
         const baseUrl = p.baseUrl ?? a.baseUrl;
         const model = p.model ?? a.model;
         const changedEndpoint = baseUrl !== a.baseUrl || model !== a.model;
+        const modelAlias = p.modelAlias ?? (model !== a.model ? "" : a.modelAlias);
+        if (model !== a.model || modelAlias !== a.modelAlias) this.#saveModelAlias(id, model, modelAlias);
         // A different server or model may not support the previous selection.
         const effort = p.effort === undefined ? (changedEndpoint ? null : a.effort) : p.effort;
         if (changedEndpoint || effort !== a.effort) {
@@ -527,6 +554,9 @@ CREATE TABLE IF NOT EXISTS local_endpoint(
 ) STRICT;
 CREATE TABLE IF NOT EXISTS local_effort(
   accountId TEXT PRIMARY KEY REFERENCES local_endpoint(accountId) ON DELETE CASCADE, effort TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS local_model_alias(
+  accountId TEXT PRIMARY KEY REFERENCES local_endpoint(accountId) ON DELETE CASCADE, modelAlias TEXT NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS account_registration(
   accountId TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE, registration TEXT NOT NULL
