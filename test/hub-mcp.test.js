@@ -75,6 +75,10 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   assert.match(analysis.inputSchema.properties.videoPath.description, /upload the original/);
   assert.doesNotMatch(JSON.stringify(analysis), /video_read|paid OpenAI|API key|Responses API/i);
   assert.ok(analysis.inputSchema.properties.mode.enum.includes("metadata"));
+  const audio = tools.find((t) => t.name === "audio_understand").inputSchema;
+  assert.deepEqual(audio.properties.timeline.enum, ["auto", "detailed", "off"]);
+  assert.equal(audio.properties.timeline.default, "auto");
+  assert.ok(!audio.required.includes("timeline"));
   const sound = tools.find((x) => x.name === "sound_generate");
   assert.deepEqual(sound.inputSchema.required, ["kind", "prompt", "seconds", "idempotencyKey"]);
   assert.match(sound.description, /sent to OpenAI/);

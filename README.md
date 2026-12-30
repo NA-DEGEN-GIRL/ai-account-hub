@@ -215,6 +215,8 @@ Open **모델 · CLI** at the top or beside an account group. These settings app
 
 Ask [`$hub-audio-understanding`](skills/hub-audio-understanding/SKILL.md) to compare takes, describe a sound effect, or explain how a piece of background music develops. No video is needed. For example, “Listen to the three lines without reading the script. Where does the actor start to sound uncertain?” For picture and sound together, use video understanding.
 
+By default, the answer includes approximate times for the most useful changes, such as a shift in delivery or the arrival of percussion. Ask for a detailed breakdown (`timeline: "detailed"`) or just an overall impression (`"off"`). Times follow each original recording even when you select an excerpt. The listening model estimates these cues in the same request.
+
 Hub MCP exposes `audio_understand` for up to 24 ordered recordings or intervals. It uses a Codex login with GPT-6.3 Astra by default. Request Gemini to use Neon via Antigravity. Each provider has its own **Audio analysis** order and effort. The selected audio goes to that provider. The login route works without an API key or a media plugin. Install FFmpeg for compressed formats and long previews. Check per-file observations and any missing ranges before ranking. [Inputs and recovery](docs/media.md#오디오-분석)
 
 ## Sound effects, ambience and music
@@ -512,6 +514,8 @@ node scripts/install-skills.js --target "$HOME/.agents/skills"
 ## 오디오 파일 듣기
 
 [`$hub-audio-understanding`](skills/hub-audio-understanding/SKILL.md)에 “대사 세 개를 대본 없이 들어 보고 어느 단어부터 망설이는 느낌인지 알려 줘”, “보스전 BGM이 고조되는 구간과 타격음이 묻힐 만한 부분을 찾아 줘”처럼 요청하세요. 영상 없이 녹음만으로 비교할 수 있습니다. 동작과 소리의 싱크는 영상 분석에 맡기세요.
+
+기본 답변에는 말투가 달라지거나 타악기가 들어오는 등 중요한 변화가 원본 파일의 대략적인 시각과 함께 나옵니다. “구간별로 자세히”(`timeline: "detailed"`) 또는 “전체 인상만”(`"off"`)이라고 요청해도 됩니다. 일부만 들어도 원본 시각을 쓰며, 청취 모델이 같은 요청 안에서 구간을 추정합니다.
 
 Hub MCP의 `audio_understand`는 파일 또는 구간을 한 번에 24개까지 받습니다. 기본은 Codex 로그인과 GPT-6.3 Astra이며, Gemini를 요청하면 Antigravity 로그인과 Neon을 사용합니다. 선택한 소리가 해당 공급자에게 전송됩니다. **호출 순서**와 **모델·CLI**에서 공급자별 **오디오 분석** 항목을 따로 설정할 수 있습니다. 압축 형식과 긴 미리 듣기에는 FFmpeg가 필요합니다. [입력 예시와 결과 확인](docs/media.md#오디오-분석)
 

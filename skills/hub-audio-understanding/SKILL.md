@@ -1,6 +1,6 @@
 ---
 name: hub-audio-understanding
-description: Listen to audio files or compare takes. Review speech delivery, voice acting, pronunciation, sound effects, ambience, background music, songs, loops and mixes with native listening or Account Hub MCP. Use for requests like “이 WAV 들어 봐”, “대사 톤 비교”, “효과음 타격감” or “BGM 분위기”. For picture sync use hub-video-understanding.
+description: Listen to recordings, compare takes and locate changes in speech, acting, pronunciation, effects, ambience, music, songs, loops or mixes. Use native listening or Account Hub MCP for requests like “이 WAV 들어 봐”, “대사 톤 비교”, “효과음 타격감” or “BGM 구간별 변화”. For picture sync use hub-video-understanding.
 ---
 
 # Hub Audio Understanding
@@ -20,6 +20,16 @@ Call `audio_understand` with ordered `audioFiles` on the MCP host. Use absolute 
 - Give each intended request an `idempotencyKey`. Set `question` in the user's language. Refer to recordings as A1, A2, etc. The worker receives numbered listening copies. Keep target labels and scripts out of a blind first listen. When the task needs a script check, compare with the transcript afterward and revisit only uncertain passages as needed.
 - Up to 24 files, 600 seconds total and 52 parts per call. For longer material use labeled intervals or batches, and report the gaps. Keep `normalize` off for levels. True matches sample peaks, not perceived loudness. For fine artifacts or loop seams use `transport: "pcm"` with short windows. Auto may use MP3 listening copies for the whole batch when it includes long recordings.
 - After interruption use `analysis_status` with the original key or nonce. Reuse existing observations. Never automatically resubmit or change accounts after possible submission. Use `retryFailed: true` only for an explicitly requested retry of a failed or interrupted job.
+
+## When sounds change
+
+Follow the same timing preference with native listening and Hub. On Hub, set `timeline` on the original call.
+
+- **auto** (default) — Answer first, then give approximate times for the changes that matter. In comparisons, highlight differences. A steady sound or silence needs no timeline.
+- **detailed** — For a step-by-step breakdown, describe each recording in time order. Include distinct repeats or overlapping layers when relevant. Prefer a short selection for close listening.
+- **off** — Use when the user wants an overall impression only or asks to skip timestamps.
+
+Read `clips[].segments` on each original file's clock, even for excerpts. Present times as estimates, for example “약 12~15초에 타악기가 들어옵니다.” Gaps say nothing about silence or delivery. An empty list means no useful timed cues were reported. If segments are missing, use the observations and check warnings. Never manufacture intervals or repeat a call just to fill gaps. Verify precise edit points and repeat counts against the source.
 
 ## What to listen for
 

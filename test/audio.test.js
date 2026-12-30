@@ -15,7 +15,7 @@ import { scopedInput } from "../src/hub/paths.js";
 import { audioReplay, understandAudio } from "../src/hub/audio.js";
 import { agyEvidence } from "../src/hub/audio-agy.js";
 import { audioInputs, stageAudio } from "../src/hub/audio-files.js";
-import { lookupJob, digest } from "../src/hub/jobs.js";
+import { lookupJob, digest, fingerprint } from "../src/hub/jobs.js";
 import { wavHeader, layout } from "../src/hub/sound-join.js";
 import { findExecutable } from "../src/process.js";
 import { NotSubmitted } from "../src/hub/accounts.js";
@@ -117,10 +117,13 @@ test("ordered blind listening preserves exact windows, silence, gain, evidence a
   assert.equal(result.clips[1].nearSilent, true);
   assert.deepEqual(lookupJob(hub, "analysis", { nonce: result.nonce }), result);
   assert.equal((await audioReplay(hub, { ...input, modelDefaults: { effort: "low" } })).reused, true);
+  assert.equal((await audioReplay(hub, { ...input, timeline: "auto" })).nonce, result.nonce);
   for (const change of [
     { provider: "gemini" },
     { normalize: false },
     { transport: "pcm" },
+    { timeline: "off" },
+    { timeline: "detailed" },
     { audioFiles: [second, first] },
   ])
     await assert.rejects(audioReplay(hub, { ...input, ...change }), /different inputs/);
@@ -129,6 +132,186 @@ test("ordered blind listening preserves exact windows, silence, gain, evidence a
   assert.ok((await fs.readFile(first)).equals(wave(6, 2000, 2, 48000)));
   await fs.writeFile(first, wave(6, 2001, 2, 48000));
   await assert.rejects(audioReplay(hub, input), /different inputs/);
+});
+
+test("a 0.22 receipt replays without timing fields or a new listening request", async (t) => {
+  const { hub, first, execute } = await setup(t);
+  const args = { audioFiles: [first], idempotencyKey: "legacy" };
+  const original = await execute(args, codexWorker(["A1"]));
+  const legacyHash = fingerprint({
+    tool: "audio_understand",
+    provider: "codex",
+    base: original.model,
+    files: [[{ path: first }, digest(await fs.readFile(first))]],
+    normalize: false,
+    transport: "auto",
+  });
+  const legacy = { mode: "audio", answer: original.answer, clips: original.clips };
+  hub.db
+    .prepare("UPDATE job SET fingerprint=?, result=? WHERE nonce=?")
+    .run(legacyHash, JSON.stringify(legacy), original.nonce);
+  for (const input of [args, { ...args, timeline: "auto" }]) {
+    const replay = await execute(input, assert.fail);
+    assert.equal(replay.nonce, original.nonce);
+    assert.equal(replay.timeline, undefined);
+    assert.equal(replay.clips[0].segments, undefined);
+    assert.equal(replay.answer, original.answer);
+    assert.equal(replay.reused, true);
+  }
+});
+
+const segment = (startSeconds, endSeconds, description = "event") => ({
+  startSeconds,
+  endSeconds,
+  description,
+});
+function timedReport(segments, access = "audio") {
+  const result = JSON.parse(report(["A1"], access));
+  result.clips[0].segments = segments;
+  return JSON.stringify(result);
+}
+
+test("timed estimates follow the source clock across parts and never displace the overall assessment", async (t) => {
+  const { hub, first, second, execute } = await setup(t);
+  const args = {
+    audioFiles: [{ path: first, startSeconds: 1.23, endSeconds: 5.08 }, second],
+    idempotencyKey: "timed",
+  };
+  const data = JSON.parse(report(["A2", "A1"]));
+  data.clips[0].segments = [];
+  data.clips[1].segments = [
+    segment(0, 2, "wrong clock"),
+    { ...segment(4, 5.1, " tail "), source: "measurement", extra: true },
+    segment(1.2, 3.8, "bed"),
+    segment(2, 3.4, "hit"),
+    segment(2, 3.4, "hit"),
+    segment(2, 3.4, "other layer"),
+  ];
+  let calls = 0;
+  const worker = codexWorker([], { output: JSON.stringify(data) });
+  const result = await execute(args, (...params) => {
+    calls++;
+    return worker(...params);
+  });
+  assert.equal(result.status, "completed");
+  assert.equal(result.timeline, "auto");
+  assert.equal(result.answer, "Comparison");
+  const [a, b] = result.clips;
+  assert.equal(a.delivered.length, 2);
+  assert.equal(a.observations, "A1 observation");
+  assert.deepEqual(
+    a.segments,
+    [
+      segment(1.23, 3.8, "bed"),
+      segment(2, 3.4, "hit"),
+      segment(2, 3.4, "other layer"),
+      segment(4, 5.08, "tail"),
+    ].map((entry) => ({ ...entry, source: "model_estimate" })),
+  );
+  assert.ok(result.warnings.some((w) => w.includes("A1") && w.includes("segments")));
+  assert.equal(b.peakDbfs, null);
+  assert.deepEqual(b.segments, []);
+  assert.ok(!result.warnings.some((w) => w.includes("A2")));
+  assert.deepEqual(lookupJob(hub, "analysis", { idempotencyKey: "timed" }).clips, result.clips);
+  assert.deepEqual((await execute({ ...args, timeline: "auto" }, assert.fail)).clips, result.clips);
+  assert.equal(calls, 1);
+});
+
+test("rounded endpoints tolerate decimal ties and millisecond precision only at the selection boundary", async (t) => {
+  const { first, execute } = await setup(t);
+  for (const [endSeconds, rounded] of [
+    [2.296875, 2.297],
+    [1.45, 1.5],
+    [1.005, 1.01],
+  ]) {
+    const result = await execute(
+      { audioFiles: [{ path: first, endSeconds }] },
+      codexWorker([], { output: timedReport([segment(0, rounded, "tail")]) }),
+    );
+    assert.deepEqual(result.clips[0].segments, [
+      { ...segment(0, endSeconds, "tail"), source: "model_estimate" },
+    ]);
+  }
+});
+
+test("missing or malformed timing data cannot break an otherwise verified report", async (t) => {
+  const { first, second, execute } = await setup(t);
+  const invalid = [
+    null,
+    "event",
+    segment("1", 2),
+    segment(1, 2, " "),
+    segment(1, 2, "x".repeat(401)),
+    segment(-1, 1),
+    segment(0, 1),
+    segment(0, 2),
+    segment(1, 5.01),
+    { startSeconds: 1, endSeconds: 2, summary: "missing description" },
+    segment(2, 2),
+    segment(3, 2),
+    segment(5, 6),
+    segment(2, 6),
+  ];
+  for (const segments of [undefined, null, {}, invalid]) {
+    const result = await execute(
+      { audioFiles: [{ path: first, startSeconds: 1, endSeconds: 5 }] },
+      codexWorker([], { output: timedReport(segments) }),
+    );
+    assert.equal(result.status, "completed");
+    assert.equal(result.answer, "Comparison");
+    assert.equal(result.clips[0].observations, "A1 observation");
+    assert.equal(result.clips[0].segments, undefined);
+    assert.ok(result.warnings.some((w) => w.includes("A1") && w.includes("segments")));
+  }
+  const silence = await execute(
+    { audioFiles: [second] },
+    codexWorker([], { output: timedReport([segment(0, 1)]) }),
+  );
+  assert.equal(silence.clips[0].segments, undefined);
+  assert.equal(silence.clips[0].audioObserved, true);
+});
+
+test("timeline detail is bounded, off ignores unsolicited estimates and no mode changes effort or reads", async (t) => {
+  const { first, execute } = await setup(t);
+  const output = timedReport(Array.from({ length: 15 }, (_, i) => segment(i / 4, (i + 1) / 4)));
+  for (const [timeline, count] of [
+    ["auto", 4],
+    ["detailed", 12],
+    ["off", undefined],
+  ]) {
+    const result = await execute({ audioFiles: [first], timeline }, codexWorker([], { output }));
+    assert.equal(result.timeline, timeline);
+    assert.equal(result.effort, "medium");
+    assert.equal(result.clips[0].segments?.length, count);
+    assert.equal(
+      result.warnings.some((w) => w.includes("A1")),
+      timeline !== "off",
+    );
+    assert.deepEqual(result.clips[0].delivered, [
+      [0, 3],
+      [3, 6],
+    ]);
+  }
+  await assert.rejects(execute({ audioFiles: [first], timeline: "everything" }, assert.fail), /timeline/);
+});
+
+test("missing audio or a transcript cannot support even plausible model timestamps", async (t) => {
+  const { first, execute } = await setup(t);
+  for (const access of ["audio", "transcript", "unavailable"]) {
+    const result = await execute(
+      { audioFiles: [first], timeline: "detailed" },
+      codexWorker([], {
+        output: timedReport([segment(0, 1)], access),
+        mutate: (item, i) => {
+          if (access === "audio" && i === 1) item.status = "failed";
+        },
+      }),
+    );
+    assert.equal(result.status, "failed");
+    assert.equal(result.clips[0].audioObserved, false);
+    assert.equal(result.clips[0].segments, undefined);
+    assert.equal(result.answer, undefined);
+  }
 });
 
 test("text truncation, wrong bytes or part, missing pages and transcript-only reports never certify a comparison", async (t) => {

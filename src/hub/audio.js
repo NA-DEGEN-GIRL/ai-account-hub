@@ -47,6 +47,12 @@ export const audioSchema = {
     .describe(
       "What to listen for or compare. Omit for a general listening report. For blind review omit the expected answer and filenames.",
     ),
+  timeline: z
+    .enum(["auto", "detailed", "off"])
+    .default("auto")
+    .describe(
+      "Auto highlights meaningful changes. Detailed asks for finer events. Off requests an overall assessment only. Clip segments use approximate seconds on each original file's clock, including for excerpts.",
+    ),
   effort: z
     .enum(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
     .optional()
@@ -93,6 +99,8 @@ async function prepare(hub, input) {
     question: options.question,
     normalize: options.normalize,
     transport: options.transport,
+    // Keep pre-timeline keys replayable, even when a client sends the default explicitly.
+    ...(options.timeline !== "auto" ? { timeline: options.timeline } : {}),
   });
   return { options, provider, model, effort, inputs, hash };
 }
@@ -102,8 +110,26 @@ export async function audioReplay(hub, input) {
   return replayJob(hub, "analysis", input.idempotencyKey, hash, input);
 }
 
+const segmentLimits = { auto: 4, detailed: 12 };
+
+function timelineInstructions(mode) {
+  if (mode === "off") return "Give an overall assessment only. Omit segments and timestamps.";
+  const focus =
+    mode === "detailed"
+      ? "Trace finer changes in sequence, including distinct repeats and overlapping layers when useful."
+      : "Highlight only the most useful audible changes for the question. Group similar repeats in comparisons.";
+  return [
+    focus,
+    'Each item in segments must have keys "startSeconds" (number), "endSeconds" (later, exclusive number) and "description" (short text describing the change). Use approximate original file seconds within that ID\'s listed bounds. Each part plays from zero. Add its listed startSeconds to local playback times. Keep events spanning a join together.',
+    "Prefer whole seconds or tenths as appropriate. Skip uncertain timings. Use [] for silence, steady sound, transcript-only access or no useful timed cues. Never fill a quota, split at fixed intervals or infer silence from gaps.",
+    `At most ${segmentLimits[mode]} entries per recording. Keep observations self-contained and concise. Put timings only in segments.`,
+  ].join(" ");
+}
+
 function instructions({ options, provider }, parts) {
   const codex = provider === "codex";
+  const example = { id: "A1", access: "audio", observations: "..." };
+  if (options.timeline !== "off") example.segments = [];
   return [
     "Listen to the assigned recordings. Use no other files or tools, shell, web, subagents, skills, generation or delegation.",
     codex
@@ -115,7 +141,8 @@ function instructions({ options, provider }, parts) {
     options.normalize
       ? "Listening copies are peak matched. Do not infer original levels."
       : "No gain matching was requested.",
-    'Reply only as JSON {"clips":[{"id":"A1","access":"audio","observations":"..."}],"answer":"..."}. Exactly one entry per recording, not per part. access must be audio, transcript or unavailable. Use the language of the question. Use plain text inside JSON strings. No links, paths or code fences.',
+    `Reply only as JSON ${JSON.stringify({ clips: [example], answer: "..." })}. Exactly one entry per recording, not per part. access must be audio, transcript or unavailable. Use the language of the question. Use plain text inside JSON strings. No links, paths or code fences.`,
+    timelineInstructions(options.timeline),
     JSON.stringify({
       parts: parts.map(({ id, part, file, startSeconds, endSeconds }) => ({
         id,
@@ -183,6 +210,8 @@ const reportSchema = z.object({
         id: z.string(),
         access: z.enum(["audio", "transcript", "unavailable"]),
         observations: z.string().trim().min(1).max(24000),
+        // Bad timing metadata must not invalidate an otherwise complete listening report.
+        segments: z.unknown().optional(),
       }),
     )
     .max(24),
@@ -199,6 +228,64 @@ function parseReport(text, clips) {
   } catch {
     /* Invalid or partial model prose cannot establish a comparison. */
   }
+}
+
+const segmentSchema = z.object({
+  startSeconds: z.number().nonnegative(),
+  endSeconds: z.number().positive(),
+  description: z.string().trim().min(1).max(400),
+});
+
+// Accept an outward-rounded endpoint only if it matches the actual file
+// boundary rounded to the reported precision (e.g. 5.1 for a 5.079 s clip).
+function roundedBoundary(value, boundary) {
+  const distance = Math.abs(value - boundary);
+  // The manifest uses seven decimals. Compare the distance to half a unit
+  // at the worker's precision so decimal ties (1.45 -> 1.5) work either way.
+  for (let n = 0; n < 7; n++) {
+    if (value === +value.toFixed(n)) return distance <= 0.5 / 10 ** n + 1e-7;
+  }
+  return distance < 1e-7;
+}
+
+// Model estimates can overlap or cross a transport join. The only clock here is
+// the original recording. Never infer a missing offset from a relative time.
+function addSegments(clip, raw, mode, warnings) {
+  if (mode === "off") return;
+  if (!Array.isArray(raw)) {
+    warnings.push(`${clip.id}: Missing or invalid segments. Use the overall observations.`);
+    return;
+  }
+  const segments = [];
+  // Limit validation work even if a worker returns a very long malformed array.
+  for (const entry of raw.slice(0, 64)) {
+    if (segments.length === segmentLimits[mode] || clip.peakDbfs === null) break;
+    const parsed = segmentSchema.safeParse(entry);
+    if (!parsed.success) continue;
+    const { startSeconds: start, endSeconds: end, description } = parsed.data;
+    const startSeconds = Math.max(clip.startSeconds, start);
+    const endSeconds = Math.min(clip.endSeconds, end);
+    if (
+      startSeconds >= endSeconds ||
+      (start < startSeconds && !roundedBoundary(start, startSeconds)) ||
+      (end > endSeconds && !roundedBoundary(end, endSeconds))
+    )
+      continue;
+    if (
+      segments.some(
+        (s) =>
+          s.startSeconds === startSeconds && s.endSeconds === endSeconds && s.description === description,
+      )
+    )
+      continue;
+    segments.push({ startSeconds, endSeconds, description, source: "model_estimate" });
+  }
+  if (segments.length < raw.length)
+    warnings.push(
+      `${clip.id}: Omitted ${raw.length - segments.length} unsupported, duplicate or excess segments.`,
+    );
+  if (segments.length || !raw.length)
+    clip.segments = segments.sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds);
 }
 
 async function listen(input, prepared, nonce, run) {
@@ -234,7 +321,10 @@ async function listen(input, prepared, nonce, run) {
       const row = report?.clips.find((c) => c.id === clip.id);
       clip.access = row?.access ?? "unconfirmed";
       clip.audioObserved = !clip.missing.length && clip.access === "audio";
-      if (clip.audioObserved) clip.observations = row.observations;
+      if (clip.audioObserved) {
+        clip.observations = row.observations;
+        addSegments(clip, row.segments, options.timeline, warnings);
+      }
     }
     if (clips.some((clip) => clip.encoding === "mp3-192k"))
       warnings.push(
@@ -246,6 +336,7 @@ async function listen(input, prepared, nonce, run) {
       model,
       effort,
       source: provider === "codex" ? "codex.mcp.audio" : "agy.read_file",
+      timeline: options.timeline,
       normalized: options.normalize,
       clips,
       warnings,
