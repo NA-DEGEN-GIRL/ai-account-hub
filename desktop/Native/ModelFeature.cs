@@ -41,6 +41,7 @@ internal sealed class ModelFeature : INotifyPropertyChanged
             "image" => agy ? "Nano Banana" : "이미지 · 로그인",
             "imageApi" => "이미지 · API 키",
             "analysis" => "영상 분석",
+            "audio" => "오디오 분석",
             "video" => "영상 생성",
             "search" => "X 검색",
             _ => Purpose
@@ -49,17 +50,17 @@ internal sealed class ModelFeature : INotifyPropertyChanged
         levels = Strings(feature["efforts"]);
         string[] ids = Purpose switch
         {
-            "analysis" => [inherited.Str("model")],
+            "analysis" or "audio" => [inherited.Str("model")],
             "imageApi" => Strings(catalog["imageModels"]),
             "image" when agy => Strings(catalog["imageModels"]),
             _ => catalog.Rows("models").Select(m => m.Str("id")).ToArray()
         };
         var models = new List<Option> { new("", "기본값 · " + inherited.Str("model", "CLI 설정")) };
         models.AddRange(ids.Where(id => id.Length > 0).Distinct().Select(id => new Option(id, id)));
-        if (Purpose != "analysis") models.Add(new(Custom, "직접 입력…"));
+        if (Purpose is not ("analysis" or "audio")) models.Add(new(Custom, "직접 입력…"));
         Models = models;
         var model = choice.Str("model");
-        selected = Purpose != "analysis" && choice?["model"] != null && !ids.Contains(model) ? Custom : model;
+        selected = Purpose is not ("analysis" or "audio") && choice?["model"] != null && !ids.Contains(model) ? Custom : model;
         manual = IsManual ? model : "";
         effort = choice.Str("effort");
         SyncEffort(false);

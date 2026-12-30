@@ -26,11 +26,11 @@ async function clientFor(t, hub, http = false) {
   return client;
 }
 
-test("only managed MCP exposes the four Hub skills and their Markdown references", async (t) => {
+test("only managed MCP exposes the five Hub skills and their Markdown references", async (t) => {
   const legacy = await clientFor(t);
   assert.equal(legacy.getServerCapabilities()?.resources, undefined);
   const base = "account-hub://skills/";
-  const names = ["hub-imagegen", "hub-videogen", "hub-video-understanding", "hub-soundgen"];
+  const names = ["hub-audio-understanding", "hub-imagegen", "hub-videogen", "hub-video-understanding", "hub-soundgen"];
   assert.deepEqual(hubSkills.map((s) => s.name).sort(), names.sort());
   const expected = [];
   for (const name of names) {

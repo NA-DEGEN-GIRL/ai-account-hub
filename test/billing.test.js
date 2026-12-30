@@ -89,12 +89,14 @@ test("add reports each default billing group without reading out the API secret"
     chat: "login",
     image: "login",
     analysis: "login",
+    audio: "login",
     sound: "login",
   });
   assert.deepEqual(add("paid", "HUB_KEY_PAID", "10"), {
     chat: "api",
     image: "api",
     analysis: "login",
+    audio: "login",
     sound: "login",
   });
 });

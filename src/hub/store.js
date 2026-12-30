@@ -11,7 +11,7 @@ import { z } from "zod";
 
 export const cliProviders = ["codex", "claude", "antigravity", "grok", "muse"];
 export const providers = [...cliProviders, "local"];
-export const purposes = ["chat", "image", "analysis", "sound", "video", "search"];
+export const purposes = ["chat", "image", "analysis", "audio", "sound", "video", "search"];
 export const accountId = z
   .string()
   .regex(/^[a-z][a-z0-9_-]{0,47}$/)
@@ -115,6 +115,8 @@ export function privateDir(dir) {
 
 export function supports(a, purpose) {
   switch (purpose) {
+    case "audio":
+      return ["codex", "antigravity"].includes(a.provider) && ["profile", "system"].includes(a.mode);
     case "sound":
     case "analysis":
       return a.provider === "codex" && ["profile", "system"].includes(a.mode);
@@ -446,6 +448,8 @@ export class Hub {
     const compatible = selected.filter((a) => a.provider === provider && supports(a, purpose));
     if (purpose === "analysis" && !compatible.length)
       throw new NoAvailableAccount(provider, "Video analysis requires a Codex login");
+    if (purpose === "audio" && !compatible.length)
+      throw new NoAvailableAccount(provider, "Audio understanding requires a login for the selected provider");
     if (purpose === "sound" && !compatible.length)
       throw new NoAvailableAccount(provider, "Sound requires a Codex login with the official Sound plugin");
     let ready = compatible.filter((a) => a.enabled);

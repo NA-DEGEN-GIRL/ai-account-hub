@@ -42,6 +42,7 @@ test("all 17 router tools exposed on managed MCP, custom command and stateDir bl
   const names = tools.map((x) => x.name);
   const requested = tools.filter((tool) => tool.description?.includes("solely for cost or quota"));
   assert.deepEqual(requested.map((t) => t.name).sort(), [
+    "audio_understand",
     "image_edit",
     "image_generate",
     "llm_grok_video",
@@ -422,7 +423,7 @@ test("MCP rejects a pinned key even for metadata without resolving credentials o
   assert.equal(h.get("api").status, "unchecked");
 });
 
-test("managed stdio binary exposes all 29 tools and serves account routing in a new process", async (t) => {
+test("managed stdio binary exposes all 30 tools and serves account routing in a new process", async (t) => {
   const h = await setup(t);
   h.add({ id: "local-test", provider: "codex" });
   h.setRoute({ provider: "codex", purpose: "analysis", order: ["local-test"] });
@@ -437,7 +438,7 @@ test("managed stdio binary exposes all 29 tools and serves account routing in a 
   try {
     await client.connect(transport);
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    assert.equal(names.length, 29);
+    assert.equal(names.length, 30);
     assert.ok(names.includes("llm_chat"));
     for (const name of [
       "video_generate",
@@ -447,6 +448,7 @@ test("managed stdio binary exposes all 29 tools and serves account routing in a 
       "image_status",
       "image_generate",
       "video_understand",
+      "audio_understand",
       "analysis_status",
       "sound_generate",
       "sound_extend",

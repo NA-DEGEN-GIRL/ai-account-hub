@@ -23,6 +23,7 @@ export const mediaTools = [
   "image_generate",
   "image_edit",
   "image_status",
+  "audio_understand",
   "video_understand",
   "analysis_status",
   "video_generate",

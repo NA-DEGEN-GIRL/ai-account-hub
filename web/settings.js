@@ -2,6 +2,7 @@ const $ = (id) => document.getElementById(id);
 const labels = {
   chat: "대화",
   analysis: "영상 분석",
+  audio: "오디오 분석",
   image: "이미지 · 로그인",
   imageApi: "이미지 · API 키",
   video: "영상 생성",
@@ -178,11 +179,11 @@ export function createSettings({ providers, api, notice, node, providerIcon }) {
     const ids =
       purpose === "imageApi" || agyImage
         ? catalog.imageModels
-        : purpose === "analysis"
-          ? ["gpt-6.3-astra"]
+        : ["analysis", "audio"].includes(purpose)
+          ? [inherited.model]
           : catalog.models.map((m) => m.id);
     const items = [["", "기본값 · " + (inherited.model || "CLI 설정")], ...ids.map((id) => [id])];
-    if (purpose !== "analysis") items.push([custom, "직접 입력…"]);
+    if (!["analysis", "audio"].includes(purpose)) items.push([custom, "직접 입력…"]);
     const isManual = choice.model !== undefined && !ids.includes(choice.model);
     options(model, items, isManual ? custom : choice.model || "");
     manual.hidden = !isManual;

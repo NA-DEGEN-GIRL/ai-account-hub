@@ -93,7 +93,7 @@ test("settings are feature- and provider-specific, durable across handles and re
   assert.equal(initial.revision, 0);
   assert.deepEqual(initial.defaults, {});
   assert.equal(initial.catalog.source, "cached");
-  assert.deepEqual(initial.features.map((x) => x.purpose).sort(), ["analysis", "chat", "image", "imageApi"]);
+  assert.deepEqual(initial.features.map((x) => x.purpose).sort(), ["analysis", "audio", "chat", "image", "imageApi"]);
   assert.deepEqual(initial.features.find((x) => x.purpose === "imageApi").efforts, []);
   assert.ok(initial.features.find((x) => x.purpose === "analysis").efforts.includes("persistent"));
   const defaults = {
@@ -124,7 +124,7 @@ test("each provider can persist independent supported features and effort-only c
   const { call, peer } = await fixture(t);
   for (const [id, defaults] of Object.entries({
     claude: { chat: { model: "claude-opus-5-6", effort: "max" } },
-    antigravity: { chat: { model: "gemini-4-carbon-high", effort: "high" }, image: { effort: "xhigh" } },
+    antigravity: { chat: { model: "gemini-4-carbon-high", effort: "high" }, image: { effort: "xhigh" }, audio: { effort: "medium" } },
     grok: {
       chat: { model: "grok-4.7" },
       search: { effort: "high" },

@@ -20,7 +20,7 @@ internal static class RouteChecks
             {"id":"deep","registration":"reg6","provider":"local","mode":"local","model":"test-local","modelAlias":"연구용","enabled":true}
           ],
           "routeRevisions":{"codex":"rev1","local":"rev-local","antigravity":"rev-agy"},
-          "defaultBilling":{"codex":{"chat":"login","analysis":"login","sound":"login","image":"login"},"antigravity":{"chat":"login","image":"login"}},
+          "defaultBilling":{"codex":{"chat":"login","analysis":"login","audio":"login","sound":"login","image":"login"},"antigravity":{"chat":"login","image":"login","audio":"login"}},
           "routes":[],
           "recent":[
             {"accountId":"login1","purpose":"analysis","status":"ok","elapsed":23563,"at":1799700000000},
@@ -97,7 +97,7 @@ internal static class RouteChecks
         Check(Order() == "login1,login2", "move up");
         Click(Part(panel.Excluded, 0, "Toggle"));
         Check(Order() == "login1,login2,key" && panel.Billing.Text.Contains("별도 요금"), "include API with billing note");
-        foreach (var purpose in new[] { "analysis", "sound" })
+        foreach (var purpose in new[] { "analysis", "audio", "sound" })
         {
             panel.Purpose.SelectedValue = purpose;
             Check(Order() == "login1,login2" && panel.Excluded.Items.Count == 1, purpose + " login only");
@@ -113,6 +113,8 @@ internal static class RouteChecks
         Check(!panel.OrderHint.Text.Contains("같은 모델"), "reset local routing help on provider change");
         panel.Purpose.SelectedValue = "image";
         Check(Order() == "gemini", "agy image");
+        panel.Purpose.SelectedValue = "audio";
+        Check(Order() == "gemini", "agy audio");
         panel.SelectProvider("codex");
         Check(Order() == "login1,login2,key", "unsaved draft survives provider changes");
         server.Conflict = true;

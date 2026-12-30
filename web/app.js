@@ -12,14 +12,15 @@ const purposes = {
   chat: "대화",
   image: "이미지 생성·편집",
   analysis: "영상 분석",
+  audio: "오디오 분석",
   sound: "사운드 생성",
   video: "영상 생성",
   search: "X 검색",
 };
 const per = {
-  codex: ["chat", "analysis", "image", "sound"],
+  codex: ["chat", "analysis", "audio", "image", "sound"],
   claude: ["chat"],
-  antigravity: ["chat", "image"],
+  antigravity: ["chat", "image", "audio"],
   grok: ["chat", "search", "video"],
   muse: ["chat", "video"],
   local: ["chat"],
@@ -1366,7 +1367,7 @@ function loadOrder() {
   const list = (view?.accounts || []).filter(
     (a) =>
       a.provider === p &&
-      ((!agyImage && !["analysis", "sound"].includes(t)) || ["profile", "system"].includes(a.mode)),
+      ((!agyImage && !["analysis", "audio", "sound"].includes(t)) || ["profile", "system"].includes(a.mode)),
   );
   const group = view?.defaultBilling?.[p]?.[t];
   const manual = selectedRoute();
@@ -1405,6 +1406,7 @@ function loadOrder() {
   else if (t === "sound")
     billing.textContent =
       "공식 Sound 플러그인이 연결된 Codex 로그인만 사용합니다. 생성 요청을 보낸 뒤에는 다른 계정으로 다시 생성하지 않습니다.";
+  else if (t === "audio") billing.textContent = "오디오 분석은 선택한 서비스의 로그인 계정만 사용합니다.";
   else if (t === "analysis") billing.textContent = "영상 분석은 Codex 로그인 계정만 사용합니다.";
   else if (agyImage)
     billing.textContent =

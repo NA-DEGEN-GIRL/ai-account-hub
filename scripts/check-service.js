@@ -58,7 +58,7 @@ try {
   assert.equal(client.getServerVersion()?.version, version, "Restart the service to load this release");
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
-  assert.equal(names.length, 29);
+  assert.equal(names.length, 30);
   assert.ok(names.includes("llm_chat"));
   const restricted = tools.find((t) => t.name === "llm_chat").inputSchema.properties;
   const listed = await client.callTool({ name: "llm_list_providers", arguments: {} });
@@ -112,6 +112,7 @@ try {
   for (const required of [
     "video_generate",
     "video_status",
+    "audio_understand",
     "video_understand",
     "llm_muse_video",
     "image_edit",

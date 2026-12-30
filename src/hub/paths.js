@@ -143,7 +143,9 @@ export function scopedInput(hub, args, http) {
       ...a.previous_video,
       path: allowedPath(hub, a.previous_video.path, http),
     };
-  for (const k of ["referenceImages", "keyframes", "images"]) {
+  if (a.audioFiles?.some((item) => !path.isAbsolute(typeof item === "string" ? item : item.path)))
+    throw Error("Provide absolute audio paths on the MCP host. " + pathHelp);
+  for (const k of ["referenceImages", "keyframes", "images", "audioFiles"]) {
     if (a[k])
       a[k] = a[k].map((x) =>
         typeof x === "string" ? allowedPath(hub, x, http) : { ...x, path: allowedPath(hub, x.path, http) },

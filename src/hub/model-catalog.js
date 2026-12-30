@@ -23,6 +23,7 @@ const lowToHigh = ["low", "medium", "high"];
 const toXHigh = [...lowToHigh, "xhigh"];
 const toMax = [...toXHigh, "max"];
 export const analysisModel = "gpt-6.3-astra";
+export const audioModels = Object.freeze({ codex: analysisModel, antigravity: "gemini-4-neon" });
 // agy selects Nano Banana internally. This is the Gemini model conducting the turn.
 export const agyImageModel = "gemini-4-neon";
 export const agyImageModelPattern = /^gemini-(?!.*\bimage\b)(?=.{1,70}$)[a-z0-9]+(?:[.-][a-z0-9]+)*$/;

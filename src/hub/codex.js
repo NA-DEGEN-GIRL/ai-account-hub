@@ -17,6 +17,7 @@ export async function codexNative({
   nonce,
   instructions,
   images = [],
+  audioServer,
   timeoutMs,
   signal,
   observe,
@@ -50,7 +51,15 @@ export async function codexNative({
     output,
     ...(kind === "analysis"
       ? ["--disable", "image_generation"]
-      : ["--ignore-user-config", "--enable", "image_generation"]),
+      : kind === "audio"
+        ? [
+            "--ignore-user-config", "--disable", "image_generation",
+            "-c", "features.unified_exec=false",
+            "-c", "mcp_servers.hub_listener.command=" + JSON.stringify(process.execPath.replaceAll("\\", "/")),
+            "-c", "mcp_servers.hub_listener.args=" + JSON.stringify(audioServer.map((p) => p.replaceAll("\\", "/"))),
+            "-c", "mcp_servers.hub_listener.required=true",
+          ]
+        : ["--ignore-user-config", "--enable", "image_generation"]),
     ...images.flatMap((file) => ["--image", file]),
     // End the variadic --image list before the stdin prompt marker.
     ...(images.length ? ["--"] : []),
@@ -86,11 +95,12 @@ export async function codexNative({
           : "Codex native tool run failed. Check the account, model and CLI capabilities.",
       );
     }
-    if (kind !== "analysis") return;
+    if (kind !== "analysis" && kind !== "audio") return;
     const st = await fs.lstat(output);
     if (!st.isFile() || st.size > 512000 || st.nlink !== 1)
       throw new MediaError("Missing or invalid Codex answer");
     const answer = (await fs.readFile(output, "utf8")).trim();
+    if (kind === "audio") return answer;
     if (!answer || answer === "VIDEO_TOOL_UNAVAILABLE")
       throw new MediaError("Codex could not inspect the video");
     return answer;

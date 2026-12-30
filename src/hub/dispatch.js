@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { prepareImage, imageProvider, imageReplay, imageStatus, readChatImages } from "./images.js";
 import { pinExtension } from "./sound-extension.js";
 import { soundReplay } from "./sound.js";
+import { hasJobKey } from "./jobs.js";
+import { audioProvider, audioReplay } from "./audio.js";
 import { analysisReplay } from "./analysis.js";
 import { accountId } from "./store.js";
 import { readDefaults } from "./model-defaults.js";
@@ -44,6 +46,7 @@ const media = {
 const purposeSound = (name) => name.startsWith("sound_");
 function destination(name, input) {
   if ((name === "llm_headless_ask" || name === "llm_chat") && input.provider === "local") return ["local", "chat"];
+  if (name === "audio_understand") return [audioProvider(input.provider), "audio"];
   if (name === "image_generate" || name === "image_edit") return [imageProvider(input.provider), "image"];
   return media[name] || [normalizeProvider(input.provider), "chat"];
 }
@@ -76,7 +79,7 @@ function launchOptions(hub, provider, input, saved) {
 function applyDefaults(hub, name, provider, purpose, args) {
   const defaults = readDefaults(hub, provider);
   const saved = defaults[purpose];
-  if (purpose === "image" || purpose === "analysis") {
+  if (purpose === "image" || purpose === "analysis" || purpose === "audio") {
     // Keep implicit choices separate from caller input for replay and for
     // mixed Images API / login routes. An explicit image model is API-only.
     args.modelDefaults = saved;
@@ -183,7 +186,7 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
     result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result,
   );
   // Let cancelled analysis jobs and local requests finish recording status before closing SQLite.
-  if (!http && !paid && name !== "video_understand" && !purposeSound(name) && !localChat && !localCheck && name !== "llm_chat") return request;
+  if (!http && !paid && name !== "video_understand" && name !== "audio_understand" && !purposeSound(name) && !localChat && !localCheck && name !== "llm_chat") return request;
   hub.activeRequests.add(request);
   try {
     return await request;
@@ -272,6 +275,10 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
         ...(await imageStatus(hub, { nonce: prior.nonce })),
         reused: true,
       };
+  }
+  if (purpose === "audio" && hasJobKey(hub, "analysis", args.idempotencyKey)) {
+    const prior = await audioReplay(hub, args);
+    if (prior) return prior;
   }
   if (purpose === "analysis" && args.idempotencyKey) {
     const prior = await analysisReplay(hub, args);

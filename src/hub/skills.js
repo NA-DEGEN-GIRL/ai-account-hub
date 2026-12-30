@@ -24,6 +24,11 @@ export const hubSkills = [
     ],
   },
   {
+    name: "hub-audio-understanding",
+    description: "Listen to and compare speech, sound effects, ambience and music with native audio or Account Hub MCP.",
+    files: standard,
+  },
+  {
     name: "hub-video-understanding",
     description: "Inspect footage, timestamps and audio with matching native tools or Account Hub MCP.",
     files: standard,

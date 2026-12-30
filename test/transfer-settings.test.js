@@ -35,7 +35,7 @@ test("empty automatic order never becomes an explicit exclusion on the destinati
   source.add({ provider, id: "disabled", enabled: false });
   target.add({ provider, id: "enabled" });
   const report = applyTransferSettings(target, snapshot(source), new Map([["disabled", "enabled"]]), both);
-  assert.equal(report.skipped, 4);
+  assert.equal(report.skipped, 5);
   assert.deepEqual(target.routes(), []);
 });
 
@@ -64,7 +64,7 @@ test("manual order, explicit exclusions and resets use immutable mapped IDs for 
     ["second", "two"],
   ]);
   assert.deepEqual(applyTransferSettings(target, data, ids, both), {
-    routes: 4,
+    routes: 5,
     defaults: 0,
     skipped: 0,
   });
@@ -94,8 +94,8 @@ test("automatic login order stays intact across different priorities and extra a
     ["second", "second"],
   ]);
   assert.equal(target.defaultBilling(provider).image, "login");
-  assert.equal(applyTransferSettings(target, snapshot(source), ids, both).routes, 4);
-  for (const purpose of ["chat", "analysis", "image", "sound"])
+  assert.equal(applyTransferSettings(target, snapshot(source), ids, both).routes, 5);
+  for (const purpose of ["chat", "analysis", "audio", "image", "sound"])
     assert.deepEqual(
       target.candidates(provider, purpose).map((a) => a.id),
       ["second", "first"],
@@ -116,7 +116,7 @@ test("existing paid, mixed and automatic API routes are preserved on the destina
     target.setRoute({ provider, purpose: "chat", order });
     const before = target.routes();
     assert.deepEqual(applyTransferSettings(target, snapshot(source), ids, both), {
-      routes: 2,
+      routes: 3,
       defaults: 0,
       skipped: 2,
     });
@@ -148,7 +148,7 @@ test("paid and mixed routes are skipped as a unit and key metadata never enters 
     ["paid", "login"],
   ]);
   assert.deepEqual(applyTransferSettings(target, data, ids, both), {
-    routes: 2,
+    routes: 3,
     defaults: 0,
     skipped: 2,
   });
@@ -173,7 +173,7 @@ test("missing or ambiguous mappings cannot silently shorten a route or target an
     assert.deepEqual(applyTransferSettings(target, snapshot(source), ids, both), {
       routes: 0,
       defaults: 0,
-      skipped: 4,
+      skipped: 5,
     });
     assert.deepEqual(target.routes(), before);
   }
@@ -186,7 +186,7 @@ test("missing or ambiguous mappings cannot silently shorten a route or target an
   assert.deepEqual(applyTransferSettings(target, snapshot(source), invalid, both), {
     routes: 0,
     defaults: 0,
-    skipped: 5,
+    skipped: 6,
   });
   assert.deepEqual(target.routes(), before);
   assert.equal(readSettings(target, provider).revision, 0);
@@ -232,7 +232,7 @@ test("settings are opt-in, preserve destination-only choices and never import in
     imageApi,
   });
   assert.deepEqual(target.routes(), []);
-  assert.equal(applyTransferSettings(target, data, ids, { routes: true }).routes, 4);
+  assert.equal(applyTransferSettings(target, data, ids, { routes: true }).routes, 5);
   assert.deepEqual(target.routes(), [{ provider, purpose: "image", order: [] }]);
 });
 

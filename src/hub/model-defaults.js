@@ -5,6 +5,7 @@ import {
   agyImageModel,
   agyImageModelPattern,
   analysisModel,
+  audioModels,
   imageModelPattern,
   imageModels,
   modelEfforts,
@@ -52,6 +53,8 @@ function validate(hub, provider, defaults) {
       if (effort || !imageModelPattern.test(model || ""))
         throw new SettingsError("Images API에서는 버전이 지정된 GPT Image 모델만 선택하세요.");
     } else {
+      if (purpose === "audio" && model && model !== audioModels[provider])
+        throw new SettingsError("오디오 분석은 해당 공급자의 검증된 모델을 선택하세요.");
       if (purpose === "analysis" && model && model !== analysisModel)
         throw new SettingsError("영상 분석에서 확인된 모델은 GPT-6.3 Astra입니다.");
       if (model) {
@@ -85,7 +88,7 @@ function validate(hub, provider, defaults) {
         const supported = modelEfforts(provider, selected, hub);
         if (
           (supported && !supported.includes(effectiveEffort)) ||
-          (purpose === "analysis" && effectiveEffort === "minimal")
+          (["analysis", "audio"].includes(purpose) && effectiveEffort === "minimal")
         )
           throw new SettingsError("선택한 모델에서 지원하는 추론 강도를 선택하세요.");
       }
@@ -110,6 +113,7 @@ function inherited(provider, purpose) {
   if (purpose === "imageApi") return { model: imageModels[0] };
   if (provider === "antigravity" && purpose === "image") return { model: agyImageModel };
   if (purpose === "analysis") return { model: analysisModel };
+  if (purpose === "audio") return { model: audioModels[provider], effort: "medium" };
   if (purpose === "image") return { model: codexModel() };
   try {
     const model = resolveModel(provider);
@@ -134,7 +138,9 @@ export function readSettings(hub, provider) {
       efforts:
         purpose === "imageApi"
           ? []
-          : EFFORT_LEVELS[provider].filter((e) => purpose !== "analysis" || e !== "minimal"),
+          : purpose === "audio"
+            ? modelEfforts(provider, audioModels[provider])
+            : EFFORT_LEVELS[provider].filter((e) => purpose !== "analysis" || e !== "minimal"),
     })),
   };
 }

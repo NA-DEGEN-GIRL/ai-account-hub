@@ -146,7 +146,7 @@ test("matched agy logins transfer a distinct Nano Banana order and Gemini defaul
   saveDefaults(pc, { provider, defaults: { image }, expectedRevision: 0 });
   const wire = exportSettings(pc, source, selection);
   const counts = importSettings(server, target, selection, wire, summarizeSettings(pc));
-  assert.deepEqual(counts, { results: [], routes: 2, defaults: 1, skipped: 0 });
+  assert.deepEqual(counts, { results: [], routes: 3, defaults: 1, skipped: 0 });
   assert.deepEqual(readDefaults(server, provider), { image });
   const order = (purpose) => server.candidates(provider, purpose).map((a) => a.id);
   assert.deepEqual(order("chat"), ["linux0", "linux1"]);
@@ -173,14 +173,15 @@ test("matched settings remap login and key IDs, upgraded analysis routes, exclus
       provider,
       accounts: 3,
       matched: true,
-      local: { routes: 4, defaults: 3, paid: true },
-      remote: { routes: 4, defaults: 0, paid: false },
+      local: { routes: 5, defaults: 3, paid: true },
+      remote: { routes: 5, defaults: 0, paid: false },
     },
   ]);
   const report = await run(settings(p.stamp));
-  assert.deepEqual(report, { results: [], routes: 4, defaults: 3, skipped: 0 });
+  assert.deepEqual(report, { results: [], routes: 5, defaults: 3, skipped: 0 });
   assert.deepEqual(server.routes(), [
     { provider, purpose: "analysis", order: ["aa", "bb"] },
+    { provider, purpose: "audio", order: ["bb", "aa"] },
     { provider, purpose: "chat", order: ["bb", "remote-key", "aa"] },
     { provider, purpose: "image", order: [] },
     { provider, purpose: "sound", order: ["bb", "aa"] },
@@ -279,12 +280,12 @@ test("a long automatic order never hides paid routes and only skips oversized ma
   const inv = { accounts };
   const choice = { providers: [provider], routes: true, defaults: false };
   const [summary] = summarizeSettings(pc);
-  assert.equal(summary.routes, 4);
+  assert.equal(summary.routes, 5);
   assert.equal(summary.paid, true);
   const data = exportSettings(pc, inv, choice);
   data[0].routes.find((r) => r.purpose === "image").order.reverse();
   const result = importSettings(pc, inv, choice, data);
-  assert.equal(result.routes, 3);
+  assert.equal(result.routes, 4);
   assert.equal(result.skipped, 1);
   assert.deepEqual(pc.routes(), [{ provider, purpose: "chat", order: ["api"] }]);
 });
@@ -302,7 +303,7 @@ test("empty automatic analysis order removes an existing paid route without enab
     upgradeAnalysisRoute(dest, ["api"]);
     assert.deepEqual(dest.routes(), [{ provider, purpose: "analysis", order: [] }]);
     const p = await run({ action: "preview" });
-    assert.equal((await run(settings(p.stamp, { direction }))).routes, 4);
+    assert.equal((await run(settings(p.stamp, { direction }))).routes, 5);
     assert.deepEqual(dest.routes(), []);
     assert.throws(() => dest.candidates(provider, "analysis"), /requires a Codex login/);
   }
@@ -385,7 +386,7 @@ test("pull selects routes and defaults independently, merges saved purposes, and
     chat: choices.chat,
     analysis: choices.analysis,
   });
-  assert.equal((await pull({ defaults: false })).routes, 4);
+  assert.equal((await pull({ defaults: false })).routes, 5);
   assert.deepEqual(pc.routes().find((r) => r.purpose === "image").order, ["local-key", "a"]);
   assert.deepEqual(server.routes(), before);
   assert.equal(server.get("remote-key").enabled, false);

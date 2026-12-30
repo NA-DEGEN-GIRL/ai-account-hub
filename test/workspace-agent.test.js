@@ -272,6 +272,9 @@ test("nested agent tools exclude llm delegation and refuse path escapes and secr
   const file = path.join(cwd, ".private", "asset.mp4");
   await fs.mkdir(path.dirname(file));
   await fs.writeFile(file, "private file body");
+  const audio = await call("audio_understand", { audioFiles: [{ path: file, startSeconds: 1 }] });
+  assert.equal(audio.isError, true);
+  assert.match(audio.error, /working folder or the Hub exchange/);
   const denied = await call("video_understand", { videoPath: file, idempotencyKey: "private-path-test" });
   assert.equal(denied.isError, true);
   assert.match(denied.error, /working folder or the Hub exchange/);

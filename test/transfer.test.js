@@ -175,7 +175,7 @@ test("two-party transfer keeps duplicate logins, skips missing keys and disambig
     r.results.map((x) => x.status),
     ["copied", "copied"],
   );
-  assert.equal(r.routes, 5);
+  assert.equal(r.routes, 6);
   assert.equal(to.get("two").enabled, true);
   assert.equal(to.get("display-3").status, "ready");
   assert.deepEqual(
@@ -229,7 +229,7 @@ test("a mixed transfer keeps login settings without activating a copied key or i
   assert.equal(from.get("metered").enabled, true);
   assert.deepEqual(readSettings(to, provider).defaults, defaults);
   assert.deepEqual(to.routes(), [{ provider, purpose: "analysis", order: ["login"] }]);
-  for (const purpose of ["chat", "image", "analysis", "sound"])
+  for (const purpose of ["chat", "image", "analysis", "audio", "sound"])
     assert.deepEqual(
       to.candidates(provider, purpose).map((a) => a.id),
       ["login"],

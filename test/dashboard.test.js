@@ -211,6 +211,9 @@ if (executablePath) {
     await page.selectOption("#purpose", "analysis");
     assert.equal(await page.locator(".orderRow").count(), 0);
     assert.match(await page.textContent("#billing"), /Codex 로그인 계정만/);
+    await page.selectOption("#purpose", "audio");
+    assert.equal(await page.locator(".orderRow").count(), 0);
+    assert.match(await page.textContent("#billing"), /오디오 분석.*로그인 계정만/);
     assert.equal(await page.locator("#billing.paid").count(), 0);
     assert.equal(await page.isDisabled("#save"), true);
     assert.deepEqual(errors, []);

@@ -45,7 +45,7 @@ export function probe(hub, a, purpose = "chat", signal, expectedRegistration) {
   );
 }
 export async function probeUnderLock(hub, a, purpose = "chat", signal, { checkLimits = false, localSelection } = {}) {
-  if (["analysis", "sound"].includes(purpose) && !supports(a, purpose)) return "login-required";
+  if (["analysis", "audio", "sound"].includes(purpose) && !supports(a, purpose)) return "login-required";
   if (a.provider === "local") {
     // This candidate may have been reconfigured while an earlier one was
     // being probed. Check it again under the use lease before any HTTP call.
@@ -117,7 +117,7 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, { checkLi
         if (/api[ _-]?key/i.test(auth)) return "api-login";
         // A profile can have been signed in again outside the Hub. Require a
         // positive ChatGPT status before starting any login-only plugin operation.
-        if (["analysis", "sound"].includes(purpose) && !/^\s*Logged in (?:using|with) ChatGPT\b/im.test(auth))
+        if (["analysis", "audio", "sound"].includes(purpose) && !/^\s*Logged in (?:using|with) ChatGPT\b/im.test(auth))
           return "probe-error";
         if (checkLimits) await probeRoutingLimits(hub, a, signal);
         if (exhausted(hub.limits(a.id))) return "quota-exhausted";

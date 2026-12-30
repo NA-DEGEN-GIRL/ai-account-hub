@@ -1,6 +1,7 @@
 import { imageSchema, editSchema, chatImages, generateImage, imageStatus, inlineImage } from "./hub/images.js";
 import { extendSound, extensionSchema } from "./hub/sound-extension.js";
 import { soundSchema, generateSound, soundStatus, soundReply } from "./hub/sound.js";
+import { audioSchema, understandAudio } from "./hub/audio.js";
 import { analysisSchema, analyze } from "./hub/analysis.js";
 import { jobQuery, lookupJob } from "./hub/jobs.js";
 import { chat, chatFields } from "./hub/chat.js";
@@ -192,6 +193,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       "llm_grok_video",
       "image_generate",
       "image_edit",
+      "audio_understand",
       "video_understand",
       "video_generate",
       "sound_generate",
@@ -774,6 +776,16 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       (args, extra) => soundStatus(hub, args, extra.signal),
     );
     register(
+      "audio_understand",
+      {
+        title: "Listen to audio and compare recordings",
+        description:
+          "Review speech and acting, sound effects, ambience, music or mixes without video. Sends the selected audio to a Codex login (Astra) or explicitly requested Gemini via agy. One provider per call. Inspect clips and warnings before drawing conclusions. Use video_understand for picture sync. Recover by analysis_status.",
+        inputSchema: audioSchema,
+      },
+      (args, extra) => understandAudio({ ...args, signal: extra.signal }),
+    );
+    register(
       "video_understand",
       {
         title: "Analyze a local video with GPT-6.3 Astra",
@@ -787,7 +799,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       "analysis_status",
       {
         title: "Look up analysis",
-        description: "Read a saved analysis by nonce or idempotencyKey without submitting media again.",
+        description: "Read a saved audio or video analysis by nonce or idempotencyKey without submitting media again.",
         inputSchema: jobQuery,
       },
       (args) => lookupJob(hub, "analysis", args),
@@ -857,6 +869,7 @@ function tool(handler, hub, name, waitForSound) {
         "llm_grok_video",
         "image_generate",
         "image_edit",
+        "audio_understand",
         "video_understand",
         "video_generate",
         "sound_generate",

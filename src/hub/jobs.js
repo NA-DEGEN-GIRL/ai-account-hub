@@ -69,6 +69,9 @@ export function lookupJob(hub, kind, query) {
   if (!row) throw Error("No " + kind + " job found");
   return describe(row);
 }
+export function hasJobKey(hub, kind, key) {
+  return !!key && !!byClaim(hub, kind, key);
+}
 export function replayJob(hub, kind, key, hash, options = {}) {
   if (!key) return null;
   const row = byClaim(hub, kind, key);

@@ -5,6 +5,8 @@ description: Inspect attached, linked or local footage with the current provider
 
 # Hub Video Understanding
 
+For standalone speech, effects, ambience or music files use `hub-audio-understanding`. Keep video analysis for footage, including any question about how sound relates to the picture.
+
 ## Choose before calling a tool
 
 - A direct request to create, edit, extend or analyze authorizes the requested work on the selected route. Proceed without another cost or quota confirmation, including use of configured accounts and permitted pre-submission fallback. Honor explicit budget, login-only, privacy and output limits. Never enable a disabled account, expand the order, or add unrequested takes. A question about capabilities or price is not a request to run.

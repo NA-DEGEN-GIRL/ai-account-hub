@@ -84,6 +84,8 @@ test(
     const { page, hub, refreshes } = await dashboard(t);
     assert.deepEqual(refreshes, []);
     assert.equal(await page.locator("#model-analysis option").count(), 2);
+    assert.match(await page.textContent("#model-audio option:checked"), /gpt-6.3-astra/);
+    await page.selectOption("#effort-audio", "high");
     assert.match(await page.textContent("#modelPanel"), /영상 분석은 Codex 로그인 계정으로만/);
     assert.equal(await page.locator("#effort-analysis option[value=minimal],#effort-imageApi").count(), 0);
     await page.selectOption("#model-chat", "gpt-6.3-astra");
@@ -104,6 +106,9 @@ test(
     await page.selectOption("#model-chat", "gemini-4-carbon-high");
     assert.match(await page.textContent("#modelPanel"), /이미지 모델 버전은 agy가 선택/);
     assert.match(await page.textContent("#model-image option:checked"), /gemini-4-neon/);
+    assert.match(await page.textContent("#model-audio option:checked"), /gemini-4-neon/);
+    assert.equal(await page.locator("#effort-audio option[value=max]").count(), 0);
+    await page.selectOption("#effort-audio", "xhigh");
     assert.equal(await page.locator("#model-image option[value^=claude-], #model-imageApi").count(), 0);
     assert.ok(await page.locator("#model-chat option[value^=claude-]").count());
     assert.equal(await page.locator("#effort-image option[value=max]").count(), 0);
@@ -130,6 +135,7 @@ test(
       model: "gemini-4-carbon-low",
       effort: "low",
     });
+    assert.equal(readSettings(hub, "antigravity").defaults.audio.effort, "xhigh");
     assert.deepEqual(readSettings(hub, "antigravity").defaults.image, {
       model: "gemini-4-neon-xhigh",
       effort: "xhigh",
@@ -141,12 +147,14 @@ test(
     assert.deepEqual(readSettings(hub, "codex").defaults, {
       chat: { model: "gpt-5.5", effort: "high" },
       analysis: { model: "gpt-6.3-astra", effort: "xhigh" },
+      audio: { effort: "high" },
       imageApi: { model: "gpt-image-3.0-test" },
     });
     await page.reload();
     await page.click("[data-tab=settings]");
     await page.waitForSelector("#model-chat");
     assert.equal(await page.inputValue("#effort-analysis"), "xhigh");
+    assert.equal(await page.inputValue("#effort-audio"), "high");
     assert.equal(await page.getByLabel("이미지 · API 키 모델 ID").inputValue(), "gpt-image-3.0-test");
     for (const width of [320, 390, 720, 889, 1280]) {
       await page.setViewportSize({ width, height: 850 });

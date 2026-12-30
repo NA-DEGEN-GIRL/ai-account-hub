@@ -2,7 +2,7 @@
 
 이 문서는 **Hub MCP에서 실행하는 작업**의 입력과 복구 방법을 설명합니다. [Hub 스킬 사용 설명서](skills.md)에서 현재 대화의 자체 도구를 우선하는 조건과 허브를 직접 지정하는 방법을 확인하세요. 네이티브 작업에는 해당 도구의 입력 형식과 작업 기록을 사용합니다.
 
-관리 서버는 기존 라우터 도구 17개와 대화·계정·미디어 도구 12개를 합쳐 총 29개를 제공합니다. MCP의 `tools/list`가 실제 설치본의 입력 스키마입니다. 파일 경로는 서버가 실행 중인 컴퓨터 기준입니다. 프롬프트와 입력 자료가 해당 공급자에게 전송되므로 외부 전송을 허용한 자료만 사용하세요.
+관리 서버는 기존 라우터 도구 17개와 대화·계정·미디어 도구 13개를 합쳐 총 30개를 제공합니다. MCP의 `tools/list`가 실제 설치본의 입력 스키마입니다. 파일 경로는 서버가 실행 중인 컴퓨터 기준입니다. 프롬프트와 입력 자료가 해당 공급자에게 전송되므로 외부 전송을 허용한 자료만 사용하세요.
 
 ## MCP 연결
 
@@ -156,6 +156,29 @@ Muse에는 시작 이미지, 일반 참고 자료, 시간순 중간 이미지, �
 
 - `llm_muse_video`는 기본 4초입니다. `referenceImages`의 역할과 `@Image1`부터 시작하는 번호로 처음·중간·끝을 지정합니다. `previous_video`로 이어 만들 수 있습니다.
 - `llm_grok_video`는 기본 6초입니다. `firstFramePath`, `keyframes`, `lastFramePath`를 지원합니다. 참고 이미지는 `<IMAGE_0>`부터, 시작 이미지가 있다면 `<IMAGE_1>`부터 셉니다. `previous_video`는 지원하지 않습니다.
+
+## 오디오 분석
+
+`audio_understand`는 음성, 효과음, 환경음, 음악과 믹스를 직접 듣습니다. 대사 파일명에 감정 지시가 있어도 내부 모델에는 A1, A2 순으로 전달합니다. 질문에 정답이나 파일 이름을 적으면 모델도 보게 됩니다. 화면과의 관계가 중요할 때는 `video_understand`에 `audio:true`를 사용하세요.
+
+```json
+{
+  "audioFiles": [
+    "/work/project/attack-a.wav",
+    { "path": "/work/project/attack-b.ogg", "startSeconds": 0.25, "endSeconds": 2.8 }
+  ],
+  "question": "첫 타격의 무게감과 잔향이 어떻게 달라? 반복 재생하면 거슬릴 부분도 알려 줘.",
+  "idempotencyKey": "attack-comparison-01"
+}
+```
+
+- `audioFiles`는 허용된 작업 폴더, Hub 교환 폴더 또는 Hub 미디어 결과의 절대 경로입니다. 모노 또는 스테레오 WAV, MP3, OGG, Opus, FLAC, AAC, M4A를 지원합니다. 파일 크기는 각 128 MiB, 합계 256 MiB까지입니다. 1~24개를 순서대로 보내고 구간은 파일별 초 단위로 지정합니다. 끝 시각은 포함하지 않습니다. 한 요청의 합계는 600초까지입니다.
+- 기본은 Codex의 GPT-6.3 Astra입니다. `provider: "gemini"`는 Antigravity의 Gemini Neon입니다. 둘 다 로그인 계정만 사용합니다. 두 모델을 요청하면 같은 파일을 같은 순서로 두 번 비교하고 키는 다르게 지정합니다. 다른 공급자로 자동 전환하지 않습니다. **호출 순서 → 공급자 → 오디오 분석**, **모델·CLI → 공급자 → 오디오 분석**에서 계정 순서와 추론 강도를 따로 정합니다. 기본 강도는 `medium`이고 요청의 `effort`가 우선합니다.
+- 선택한 소리와 질문이 해당 공급자에게 전송됩니다. 원본 파일 이름과 메타데이터는 청취용 복사본에 넣지 않습니다. Codex는 작업별 읽기 전용 MCP에서 소리 조각만 받아 확인합니다. Gemini는 별도 폴더에서 지정된 WAV를 `read_file`로 열고 실제 미디어의 바이트를 대조합니다. Hub는 임시 파일을 정리하고 새 Antigravity 대화의 삭제를 시도합니다. 정리가 확인되지 않으면 경고합니다. 분석문, 파일명, 구간과 측정치는 Hub의 로컬 작업 기록에 남습니다.
+- 짧은 PCM16 WAV는 바로 읽습니다. 그 외 디코딩이나 긴 미리 듣기는 Hub 컴퓨터의 FFmpeg를 사용합니다. `transport: "auto"`는 Codex에서 긴 녹음이 있거나 조각이 너무 많으면 묶음 전체에 192 kb/s MP3를 사용합니다. 잡음이나 루프 경계처럼 작은 차이를 확인할 때는 짧은 구간에 `transport: "pcm"`을 지정하세요. 한 요청은 최대 52조각입니다. `normalize`는 기본적으로 꺼져 있습니다. 켜면 듣기용 파일의 피크만 약 −1 dBFS로 맞춥니다. 체감 음량은 다를 수 있습니다.
+- 각 `clips`의 `file`, `id`, `observations`를 대조합니다. `delivered`와 `missing`은 원본 파일의 구간입니다. `audioObserved`는 해당 구간 전부의 오디오 전달과 모델의 청취 보고를 함께 확인한 것입니다. 모든 순간을 정확히 인식했다는 보장은 없습니다. `access: "transcript"`는 전사만 확인한 경우입니다. 파일이 빠지면 전체 비교를 성공으로 처리하지 않습니다. 디지털 무음은 파일이 전달되지 않은 경우와 구분해 표시합니다.
+- `peakDbfs`, `rmsDbfs`, `nearSilent`와 `quietTailSeconds`는 음량 조정 전 디코딩한 샘플의 로컬 측정치입니다. 디지털 무음의 dB 값은 `null`입니다. 감정과 공간감은 청취자의 해석이고 시각은 근삿값입니다. 파일의 정확한 루프 연결이나 게임 내에서의 재생은 별도로 확인하세요.
+- 중단되면 같은 허브에 `analysis_status`를 호출해 원래 `nonce` 또는 `idempotencyKey`로 조회합니다. 영상 분석과 키 공간을 공유합니다. 실패한 작업의 명시적 재시도만 `retryFailed: true`를 사용하세요.
 
 ## Codex Video Understanding
 
@@ -312,4 +335,4 @@ Google은 [나노바나나의 투명 배경과 피사체 분리](https://antigra
 
 ## 하네스에서 스킬 사용
 
-[사운드 생성](../skills/hub-soundgen/SKILL.md), [영상 생성](../skills/hub-videogen/SKILL.md), [영상 분석](../skills/hub-video-understanding/SKILL.md), [이미지 생성·편집](../skills/hub-imagegen/SKILL.md) 지침을 관리형 MCP 리소스로 제공합니다. 로컬 스킬 자동 선택이 필요한 클라이언트는 [스킬 설치와 업데이트](skills.md#클라이언트에-설치하거나-업데이트하기)를 참고하세요. 기본 `imagegen`과 공식 Sound는 그대로 유지합니다. 스킬 설치에는 키가 필요하지 않습니다.
+[오디오 분석](../skills/hub-audio-understanding/SKILL.md), [사운드 생성](../skills/hub-soundgen/SKILL.md), [영상 생성](../skills/hub-videogen/SKILL.md), [영상 분석](../skills/hub-video-understanding/SKILL.md), [이미지 생성·편집](../skills/hub-imagegen/SKILL.md) 지침을 관리형 MCP 리소스로 제공합니다. 로컬 스킬 자동 선택이 필요한 클라이언트는 [스킬 설치와 업데이트](skills.md#클라이언트에-설치하거나-업데이트하기)를 참고하세요. 기본 `imagegen`과 공식 Sound는 그대로 유지합니다. 스킬 설치에는 키가 필요하지 않습니다.

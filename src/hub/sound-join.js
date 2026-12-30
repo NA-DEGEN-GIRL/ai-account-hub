@@ -5,7 +5,7 @@ function check(ok) {
 }
 
 // Validate RIFF boundaries, including metadata after the one audio chunk.
-function layout(b) {
+export function layout(b) {
   check(
     b.toString("latin1", 0, 4) === "RIFF" &&
       b.readUInt32LE(4) + 8 === b.length &&
@@ -136,9 +136,15 @@ export function joinWav(parts, fd, existingSize) {
     clipSeconds = +(clip.data.length / (2 * channels * rate)).toFixed(4);
   }
   check(stats && (!existingSize || total === existingSize));
+  transfer(wavHeader(rate, channels, total - 44), 0);
+  check(fs.fstatSync(fd).size === total);
+  return { ...stats.finish(), clipSeconds, joined: true };
+}
+
+export function wavHeader(rate, channels, length) {
   const header = Buffer.alloc(44);
   header.write("RIFF", 0);
-  header.writeUInt32LE(total - 8, 4);
+  header.writeUInt32LE(length + 36, 4);
   header.write("WAVEfmt ", 8);
   header.writeUInt32LE(16, 16);
   header.writeUInt16LE(1, 20);
@@ -148,8 +154,6 @@ export function joinWav(parts, fd, existingSize) {
   header.writeUInt16LE(channels * 2, 32);
   header.writeUInt16LE(16, 34);
   header.write("data", 36);
-  header.writeUInt32LE(total - 44, 40);
-  transfer(header, 0);
-  check(fs.fstatSync(fd).size === total);
-  return { ...stats.finish(), clipSeconds, joined: true };
+  header.writeUInt32LE(length, 40);
+  return header;
 }

@@ -44,6 +44,7 @@ if (muse || grok || args.includes("--mcp-config")) {
     "hub_accounts",
     "sound_generate",
     "video_understand",
+    "audio_understand",
     "image_generate",
     "video_generate",
     "workspace_run",

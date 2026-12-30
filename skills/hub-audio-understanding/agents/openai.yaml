@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hub Audio Understanding"
+  short_description: "Listen to speech, effects, ambience, music and mixes"
+  default_prompt: "Use $hub-audio-understanding to listen to these files and compare how they sound."

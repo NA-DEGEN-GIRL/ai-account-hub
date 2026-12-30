@@ -7,8 +7,8 @@ internal readonly record struct RouteKey(string Provider, string Purpose)
 {
     public static string[] Purposes(string provider) => provider switch
     {
-        "codex" => ["chat", "analysis", "image", "sound"],
-        "antigravity" => ["chat", "image"],
+        "codex" => ["chat", "analysis", "audio", "image", "sound"],
+        "antigravity" => ["chat", "image", "audio"],
         "grok" => ["chat", "search", "video"],
         "muse" => ["chat", "video"],
         _ => ["chat"]
@@ -18,6 +18,7 @@ internal readonly record struct RouteKey(string Provider, string Purpose)
     {
         "chat" => "대화",
         "analysis" => "영상 분석",
+        "audio" => "오디오 분석",
         "image" when Provider == "antigravity" => "Nano Banana · 이미지 생성·편집",
         "image" => "이미지 생성·편집",
         "sound" => "사운드 생성",
@@ -27,7 +28,7 @@ internal readonly record struct RouteKey(string Provider, string Purpose)
     };
 
     public bool Supports(JsonObject a) => a.Str("provider") == Provider &&
-        (!(Purpose is "analysis" or "sound" || (Provider == "antigravity" && Purpose == "image")) ||
+        (!(Purpose is "analysis" or "audio" or "sound" || (Provider == "antigravity" && Purpose == "image")) ||
             a.Str("mode") is "profile" or "system");
 }
 
@@ -97,6 +98,7 @@ internal sealed class RouteOrder
     {
         if (Manual is { Length: > 128 }) return "직접 지정할 수 있는 계정은 최대 128개입니다.";
         if (Key.Provider == "local") return HubLabels.LocalSelection;
+        if (Key.Purpose == "audio") return "오디오 분석은 선택한 서비스의 로그인 계정만 사용합니다.";
         if (Key.Purpose == "analysis") return "영상 분석은 Codex 로그인 계정만 사용합니다.";
         if (Key.Purpose == "sound") return "Sound 플러그인이 연결된 Codex 로그인만 사용합니다. 생성 요청을 보낸 뒤에는 다른 계정으로 다시 생성하지 않습니다.";
         if (Key is { Provider: "antigravity", Purpose: "image" })
