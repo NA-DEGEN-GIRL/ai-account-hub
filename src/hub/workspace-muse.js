@@ -63,7 +63,9 @@ async function checkLoginConfig(config, chatRun) {
       // Muse uses the exact Git root, with a namespaced path on Windows.
       // An already trusted root would enable MCP and agent delegation even
       // when --trust-workspace is absent. Never change the user's trust list.
-      const target = path.toNamespacedPath(await realpath(chatRun));
+      // A Windows launcher may have an 8.3 ancestor. Reject trust for
+      // either spelling without probing arbitrary paths from trust.json.
+      const targets = [chatRun, await realpath(chatRun)].map((p) => path.toNamespacedPath(p));
       const projects = settings.projects;
       if (
         settings.schema_version !== 1 ||
@@ -73,7 +75,10 @@ async function checkLoginConfig(config, chatRun) {
       )
         throw unsafe();
       for (const [root, record] of Object.entries(projects)) {
-        if (record?.decision === "trusted" && path.relative(path.toNamespacedPath(root), target) === "")
+        if (
+          record?.decision === "trusted" &&
+          targets.some((target) => path.relative(path.toNamespacedPath(root), target) === "")
+        )
           throw unsafe();
       }
       continue;

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { current } from "./context.js";
 import { privateDir, supports } from "./store.js";
+import { nativeHubPath } from "./paths.js";
 import { NotSubmitted } from "./accounts.js";
 import { codexNative } from "./codex.js";
 import { agyListen } from "./audio-agy.js";
@@ -72,7 +73,7 @@ export const audioSchema = {
   timeoutMs: z.number().int().min(1000).max(3600000).default(600000),
 };
 
-async function prepare(input) {
+async function prepare(hub, input) {
   const options = z.object(audioSchema).parse(input);
   const provider = audioProvider(options.provider);
   const base = audioModels[provider];
@@ -80,7 +81,7 @@ async function prepare(input) {
   if (!modelEfforts(provider, base)?.includes(effort))
     throw Error("Unsupported audio effort for this provider");
   const model = provider === "codex" ? base : base + "-" + effort;
-  const inputs = await audioInputs(options.audioFiles, input.signal);
+  const inputs = await audioInputs(options.audioFiles, input.signal, hub);
   // Like video, keep an omitted effort implicit: changing the Manager's default
   // after a disconnect must not break recovery of the original request.
   const hash = fingerprint({
@@ -97,7 +98,7 @@ async function prepare(input) {
 }
 
 export async function audioReplay(hub, input) {
-  const { hash } = await prepare(input);
+  const { hash } = await prepare(hub, input);
   return replayJob(hub, "analysis", input.idempotencyKey, hash, input);
 }
 
@@ -203,7 +204,8 @@ function parseReport(text, clips) {
 async function listen(input, prepared, nonce, run) {
   const { options, provider, model, effort } = prepared;
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(options.timeoutMs)].filter(Boolean));
-  const dir = path.join(privateDir(path.join(current().hub.state, "native")), nonce);
+  const { hub } = current();
+  const dir = path.join(privateDir(path.join(nativeHubPath(hub, hub.state), "native")), nonce);
   await fs.mkdir(dir, { mode: 0o700 });
   const warnings = [
     "Delivered ranges verify audio transfer, not continuous attention or precise event times. Levels describe decoded samples before optional gain.",
@@ -276,7 +278,7 @@ export async function understandAudio(input, run) {
   const account = current()?.account;
   if (!account || !supports(account, "audio") || account.provider !== audioProvider(input.provider))
     throw new NotSubmitted("Audio understanding requires a matching login");
-  const prepared = await prepare(input);
+  const prepared = await prepare(current().hub, input);
   const { idempotencyKey, timeoutMs } = prepared.options;
   return performJob(
     "analysis",

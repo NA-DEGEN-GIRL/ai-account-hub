@@ -32,13 +32,16 @@ async function setup(t) {
     hub.close();
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
-  const first = path.join(hub.exchange, "기대하는 감정.wav");
-  const second = path.join(hub.exchange, "quiet.wav");
+  // Low-level readers and hooks receive native paths. The MCP input
+  // adapter below also exercises the Hub's configured storage spelling.
+  const exchange = await fs.realpath(hub.exchange);
+  const first = path.join(exchange, "기대하는 감정.wav");
+  const second = path.join(exchange, "quiet.wav");
   await fs.writeFile(first, wave(6, 2000, 2, 48000));
   await fs.writeFile(second, wave(1));
   const account = hub.add({ provider: "codex", id: "listener" });
   const execute = (args, run, a = account) => withAccount(hub, a, () => understandAudio(args, run));
-  return { dir, hub, first, second, account, execute };
+  return { dir: await fs.realpath(dir), hub, first, second, account, execute };
 }
 const report = (ids, access = "audio") =>
   JSON.stringify({
@@ -94,7 +97,7 @@ test("ordered blind listening preserves exact windows, silence, gain, evidence a
     normalize: true,
     modelDefaults: { effort: "high" },
   };
-  const result = await execute(input, codexWorker(["A2", "A1"]));
+  const result = await execute(scopedInput(hub, input, true), codexWorker(["A2", "A1"]));
   assert.equal(result.status, "completed");
   assert.equal(result.effort, "high");
   assert.deepEqual(
@@ -170,6 +173,20 @@ test("text truncation, wrong bytes or part, missing pages and transcript-only re
     assert.equal(result.answer, undefined);
     assert.ok(result.clips.every((c) => !c.audioObserved));
   }
+});
+
+test("expand a configured storage alias for audio but never a redirected child", async (t) => {
+  const { hub, first, dir } = await setup(t);
+  const home = path.join(dir, "STORAG~1");
+  const alias = { home, canonicalHome: hub.canonicalHome, exchange: path.join(home, "exchange") };
+  const [source] = await audioInputs([path.join(alias.exchange, path.basename(first))], undefined, alias);
+  assert.equal(source.spec.path, first);
+  const link = path.join(hub.exchange, "redirect");
+  await fs.symlink(hub.exchange, link, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(
+    audioInputs([path.join(alias.exchange, "redirect", path.basename(first))], undefined, alias),
+    /without links/,
+  );
 });
 
 test("source change, path boundaries, malformed ranges, decode failure and key login fail safely", async (t) => {

@@ -34,6 +34,12 @@ function within(root, file) {
   const rel = path.relative(root, file);
   return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
 }
+// Expand only the known spelling of the Hub home. In particular, never
+// resolve a junction or alias below it as a new trusted directory.
+export function nativeHubPath(hub, file) {
+  if (!hub?.canonicalHome || !path.isAbsolute(file) || !within(hub.home, file)) return file;
+  return path.join(hub.canonicalHome, path.relative(hub.home, file));
+}
 // allowedPath preserves the configured spelling of Hub storage. Windows
 // TEMP may contain an 8.3 alias. Expand only the trusted home prefix before
 // comparing a project with native file paths, never a redirected child.

@@ -55,7 +55,7 @@ test("Muse chat is ephemeral and untrusted, even under a trusted parent", async 
     });
     await fs.writeFile(trust, content);
     const { args, command, cleanup, env } = await launch();
-    assert.equal(command, process.platform === "win32" ? active : "muse");
+    assert.equal(command, process.platform === "win32" ? await fs.realpath(active) : "muse");
     const value = (flag) => args[args.indexOf(flag) + 1];
     assert.equal(value("--preset"), "empty");
     assert.equal(value("--approval-mode"), "untrusted");

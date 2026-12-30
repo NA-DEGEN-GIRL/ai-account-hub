@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { runCommand } from "../process.js";
 import { digest, MediaError } from "./jobs.js";
 import { layout, measure, wavHeader } from "./sound-join.js";
-import { pathHelp } from "./paths.js";
+import { nativeHubPath, pathHelp } from "./paths.js";
 
 const formats = new Map([
   [".wav", "wav"],
@@ -35,13 +35,14 @@ const same = (a, b) =>
 
 // Read a bounded snapshot, never let a subprocess open a caller-supplied path.
 // On a canonical host path, a newly redirected parent is also a change.
-export async function audioInputs(files, signal) {
+export async function audioInputs(files, signal, hub) {
   const inputs = [];
   let remaining = 2 * maxSource;
   for (const item of files) {
     signal?.throwIfAborted();
-    const spec = typeof item === "string" ? { path: item } : item;
-    const file = spec.path;
+    const source = typeof item === "string" ? { path: item } : item;
+    const file = nativeHubPath(hub, source.path);
+    const spec = { ...source, path: file };
     const format = formats.get(path.extname(file).toLowerCase());
     if (!format || !path.isAbsolute(file))
       throw Error("Use an absolute WAV, MP3, OGG, Opus, FLAC, M4A or AAC path. " + pathHelp);

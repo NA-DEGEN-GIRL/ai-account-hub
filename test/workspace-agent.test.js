@@ -206,7 +206,7 @@ test("Grok and Muse resume after a denied receipt with fresh stdio and no stale 
         const turn = await workspaceTurn({
           home: hub.home,
           provider,
-          cwd,
+          cwd: checkProject(hub, cwd),
           conversation,
           timeoutMs: 90000,
           prompt: denied ? "DENIED_TOOL" : "Try again with the permitted file",

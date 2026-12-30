@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { runCommand } from "../process.js";
 import { effortArgs } from "../providers.js";
 import { current } from "./context.js";
+import { nativeHubPath } from "./paths.js";
 import { NotSubmitted } from "./accounts.js";
 import { digest, MediaError } from "./jobs.js";
 
@@ -43,11 +44,14 @@ async function installGuard(cwd, parts) {
 }
 
 const agyHome = (env) =>
-  env.ANTIGRAVITY_APP_DATA_DIR ||
-  path.join(
-    (process.platform === "win32" && env.USERPROFILE) || env.HOME || env.USERPROFILE,
-    ".gemini",
-    "antigravity-cli",
+  nativeHubPath(
+    current()?.hub,
+    env.ANTIGRAVITY_APP_DATA_DIR ||
+      path.join(
+        (process.platform === "win32" && env.USERPROFILE) || env.HOME || env.USERPROFILE,
+        ".gemini",
+        "antigravity-cli",
+      ),
   );
 
 // Never remove an earlier user conversation. A fresh, job-specific first
