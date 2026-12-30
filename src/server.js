@@ -780,7 +780,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       {
         title: "Listen to audio and compare recordings",
         description:
-          "Review speech and acting, sound effects, ambience, music or mixes without video. By default clips[].segments highlights meaningful changes with approximate original-file times. Sends the selected audio to a Codex login (Astra) or explicitly requested Gemini via agy. One provider per call. Inspect clips and warnings before drawing conclusions. Use video_understand for picture sync. Recover by analysis_status.",
+          "Review speech, acting, effects, ambience, music or mixes. If given a goal, include the relevant part in question to check fit against audible cues. Withhold it for blind listening. By default clips[].segments highlights changes at approximate original-file times. Sends the selected audio and question to a Codex login (Astra) or explicitly requested Gemini via agy. One provider per call. Inspect clips and warnings before drawing conclusions. Use video_understand for picture sync. Recover by analysis_status.",
         inputSchema: audioSchema,
       },
       (args, extra) => understandAudio({ ...args, signal: extra.signal }),

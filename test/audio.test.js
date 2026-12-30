@@ -134,6 +134,77 @@ test("ordered blind listening preserves exact windows, silence, gain, evidence a
   await assert.rejects(audioReplay(hub, input), /different inputs/);
 });
 
+test("a brief stays in the requested listen, never in a later blind test or a mismatched replay", async (t) => {
+  const { first, second, execute } = await setup(t);
+  const question =
+    'A1은 "억누른 분노"를 의도했어.\nA2는 문이 닫히는 효과음이야. 어때?';
+  const args = {
+    audioFiles: [first, second],
+    question,
+    idempotencyKey: "brief",
+  };
+  const prompts = [];
+  const worker = codexWorker(["A1", "A2"]);
+  const listen = (...params) => {
+    prompts.push(params[2].input);
+    return worker(...params);
+  };
+  const result = await execute(args, listen);
+  assert.equal(result.status, "completed");
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /hypothesis to test/);
+  assert.match(prompts[0], /fit judgments only in answer/);
+  const data = JSON.parse(prompts[0].split("\n").at(-1));
+  assert.equal(data.question, question);
+  assert.deepEqual(
+    [...new Set(data.parts.map((part) => part.id))],
+    ["A1", "A2"],
+  );
+  assert.doesNotMatch(JSON.stringify(data.parts), /억누른 분노|문이 닫히는/);
+  assert.equal((await execute(args, assert.fail)).nonce, result.nonce);
+  const blind = { ...args, question: "어떤 소리로 들려?" };
+  await assert.rejects(execute(blind, assert.fail), /different inputs/);
+  const fresh = await execute({ ...blind, idempotencyKey: "blind" }, listen);
+  assert.equal(fresh.status, "completed");
+  assert.notEqual(fresh.nonce, result.nonce);
+  assert.equal(prompts.length, 2);
+  assert.doesNotMatch(prompts[1], /억누른 분노|문이 닫히는/);
+  const open = { audioFiles: args.audioFiles, idempotencyKey: "open" };
+  assert.equal((await execute(open, listen)).status, "completed");
+  assert.equal(prompts.length, 3);
+  assert.doesNotMatch(prompts[2], /억누른 분노|문이 닫히는|어떤 소리로 들려/);
+  assert.equal((await execute(open, assert.fail)).reused, true);
+});
+
+test("Gemini receives numbered copies and only the brief selected for each request", async (t) => {
+  const { hub, first, execute } = await setup(t);
+  const agy = hub.add({ provider: "antigravity", id: "other" });
+  const prompts = [];
+  const capture = async (command, args, { input }) => {
+    prompts.push(JSON.parse(input).message.content);
+    return { code: 1 };
+  };
+  for (const [key, question] of [
+    ["brief", "A1은 북소리야. 어울려?"],
+    ["blind", "어떻게 들려?"],
+  ]) {
+    const args = {
+      audioFiles: [first],
+      provider: "gemini",
+      question,
+      idempotencyKey: key,
+    };
+    const failed = await execute(args, capture, agy);
+    assert.equal(failed.status, "failed");
+    const prompt = prompts.at(-1);
+    assert.doesNotMatch(prompt, /기대하는 감정/);
+    assert.match(prompt, /fit judgments only in answer/);
+    assert.equal(JSON.parse(prompt.split("\n").at(-1)).question, question);
+  }
+  assert.equal(prompts.length, 2);
+  assert.doesNotMatch(prompts[1], /북소리/);
+});
+
 test("a 0.22 receipt replays without timing fields or a new listening request", async (t) => {
   const { hub, first, execute } = await setup(t);
   const args = { audioFiles: [first], idempotencyKey: "legacy" };
