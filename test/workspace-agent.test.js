@@ -242,7 +242,14 @@ test("nested agent tools exclude llm delegation and refuse path escapes and secr
       offset = result.nextOffset;
     } while (offset);
     assert.equal(text, readSkillFile(name, "SKILL.md").toString());
-    assert.match(text, /Only an internal worker/);
+    if (name === "hub-x-search") {
+      assert.ok(!names.includes("llm_x_search"));
+      assert.equal((await call("llm_x_search", { query: "from:NASA" })).isError, true);
+      assert.match(text, /workspace agent cannot call `llm_\*`/);
+      assert.match(text, /parent client perform the lookup/);
+    } else {
+      assert.match(text, /Only an internal worker/);
+    }
     assert.match(text, /working folder or Hub exchange folder/);
   }
   assert.equal((await call("workspace_skill", { name: "hub-imagegen", file: "../SKILL.md" })).isError, true);

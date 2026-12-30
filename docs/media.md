@@ -369,4 +369,4 @@ Google은 [나노바나나의 투명 배경과 피사체 분리](https://antigra
 
 ## 하네스에서 스킬 사용
 
-[오디오 분석](../skills/hub-audio-understanding/SKILL.md), [사운드 생성](../skills/hub-soundgen/SKILL.md), [영상 생성](../skills/hub-videogen/SKILL.md), [영상 분석](../skills/hub-video-understanding/SKILL.md), [이미지 생성·편집](../skills/hub-imagegen/SKILL.md) 지침을 관리형 MCP 리소스로 제공합니다. 로컬 스킬 자동 선택이 필요한 클라이언트는 [스킬 설치와 업데이트](skills.md#클라이언트에-설치하거나-업데이트하기)를 참고하세요. 기본 `imagegen`과 공식 Sound는 그대로 유지합니다. 스킬 설치에는 키가 필요하지 않습니다.
+[오디오 분석](../skills/hub-audio-understanding/SKILL.md), [사운드 생성](../skills/hub-soundgen/SKILL.md), [영상 생성](../skills/hub-videogen/SKILL.md), [영상 분석](../skills/hub-video-understanding/SKILL.md), [이미지 생성·편집](../skills/hub-imagegen/SKILL.md), [X 검색](../skills/hub-x-search/SKILL.md) 지침을 관리형 MCP 리소스로 제공합니다. 로컬 스킬 자동 선택이 필요한 클라이언트는 [스킬 설치와 업데이트](skills.md#클라이언트에-설치하거나-업데이트하기)를 참고하세요. 기본 `imagegen`과 공식 Sound는 그대로 유지합니다. 스킬 설치에는 키가 필요하지 않습니다.

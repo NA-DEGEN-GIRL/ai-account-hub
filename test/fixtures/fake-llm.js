@@ -63,9 +63,42 @@ if (args.includes("--input-format") && args[args.indexOf("--input-format") + 1] 
   }));
   console.error("Error: max turns reached");
   process.exitCode = 1;
-} else if (args.includes("--json-schema")) {
-  // grok's structured X search answer.
+} else if (args.includes("--rules") && args[args.indexOf("--rules") + 1].includes("hosted X search")) {
   const prompt = readHeadlessPrompt(args);
+  const query = JSON.parse(/exactly as the search query (.*)/.exec(prompt)[1]);
+  if (args.includes("--json-schema") || args.includes("--disable-web-search") ||
+      !args.includes("dontAsk") || !args.includes("--no-subagents") || !args.includes("--no-memory") ||
+      !args.includes("streaming-messages-json") || args.includes("--tools") ||
+      !args[args.indexOf("--disallowed-tools") + 1]?.includes("run_terminal_cmd") || prompt.includes("@"))
+    throw Error("Unexpected X search policy");
+  const emit = (e) => console.log(JSON.stringify({ session_id: "search-id", ...e }));
+  emit({ type: "system", subtype: "init", model: "grok-test", permissionMode: "dontAsk", tools: [], mcp_servers: [] });
+  if (query === "FAKE_LOGIN") {
+    console.error("Error: Not signed in. private diagnostic");
+    process.exit(1);
+  }
+  if (query !== "FAKE_NO_SEARCH") {
+    const unified = ["FAKE_CITED_EMPTY", "FAKE_RECOVERED", "FAKE_UNCITED"].includes(query);
+    if (query === "FAKE_RECOVERED") {
+      emit({ type: "assistant", message: { content: [
+        { type: "tool_use", name: "x_search", id: "miss", input: { query } }
+      ] } });
+      emit({ type: "user", message: { content: [
+        { type: "tool_result", tool_use_id: "miss", is_error: true, content: "search error" }
+      ] } });
+    }
+    emit({ type: "assistant", message: { content: [
+      unified ? { type: "tool_use", name: "x_search", id: "call-1", input: { query } } :
+      { type: "tool_use", name: query === "FAKE_WEB" ? "web_search" : "X search:", id: "call-1",
+        input: { variant: query === "FAKE_WEB" ? "WebSearch" : "XSearch", backend: true } }
+    ] } });
+    emit({ type: "user", message: { content: [
+      { type: "tool_result", tool_use_id: "call-1", is_error: query === "FAKE_DENIED",
+        content: JSON.stringify(unified ? { type: "WebSearch", query, content: "post",
+          citations: ["https://x.com/i/status/" + (query === "FAKE_UNCITED" ? "2" : "1")] } :
+          { name: "x_keyword_search", id: "call-1", input: JSON.stringify({ query, mode: "Latest" }) }) }
+    ] } });
+  }
   const mediaUrl = process.env.FAKE_X_MEDIA_URL || "https://pbs.twimg.com/media/fake.jpg";
   const result = {
     summary: "Fake posts about the query.",
@@ -74,27 +107,21 @@ if (args.includes("--input-format") && args[args.indexOf("--input-format") + 1] 
         url: "https://x.com/fake/status/1",
         author: "Fake (@fake)",
         createdAt: "2026-10-18T00:00:00Z",
-        text: `about ${/Query: (.*)/.exec(prompt)?.[1] || ""}`,
+        text: `about ${query}`,
         likes: 3,
         media: [
           { type: "photo", url: mediaUrl, altText: "a fake photo" },
-          { type: "photo", url: "https://example.com/not-x-media.jpg" },
+          ...(process.env.FAKE_X_MEDIA_URL ? [{ type: "photo", url: "https://example.com/not-x-media.jpg" }] : []),
           { type: "video", url: mediaUrl.replace(/\.jpg$/, ".mp4"), durationMs: 2000 }
         ]
       }
     ]
   };
-  const textual = prompt.includes("FAKE_TEXT_JSON");
-  process.stdout.write(
-    JSON.stringify({
-      // Like grok when the model writes a placeholder before the real object.
-      text: textual
-        ? `Here you go: {"summary":"","posts":[]}${JSON.stringify(result)}`
-        : JSON.stringify(result),
-      structuredOutput: textual ? null : result,
-      total_cost_usd: 0.01
-    })
-  );
+  if (["FAKE_EMPTY", "FAKE_CITED_EMPTY"].includes(query)) result.posts = [];
+  const text = query === "FAKE_BAD" ? "invalid JSON" : query === "FAKE_REPORTED_FAILURE" ? "X_SEARCH_FAILED" :
+    (query === "FAKE_TEXT_JSON" ? 'Here you go: {"summary":"","posts":[]}' : "") + JSON.stringify(result);
+  emit({ type: "assistant", message: { content: [{ type: "text", text }] } });
+  emit({ type: "result", subtype: "success", stop_reason: "end_turn", is_error: false, result: text, total_cost_usd: 0.01 });
 } else if (isHeadless(args)) {
   const prompt = readHeadlessPrompt(args);
   if (args[0] === "exec" && args.includes("--prompt-file") && prompt.includes("FAKE_MUSE_VIDEO")) {

@@ -160,7 +160,7 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit }) {
     "workspace_skill",
     {
       description:
-        "Read this Hub's current media skill instructions or one of its Markdown references. Use the default file first.",
+        "Read a Hub skill or one of its Markdown references. Reading a skill does not grant access to llm_* tools. Use the default file first.",
       inputSchema: z.strictObject({
         name: z.enum(hubSkills.map((s) => s.name)),
         file: z.string().max(100).optional(),

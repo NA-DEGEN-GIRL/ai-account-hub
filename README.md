@@ -12,7 +12,7 @@ Codex sends the relevant changes to each reviewer through Hub and compares their
 
 ## Included skills
 
-A skill tells your assistant how to use your references and check the result. These five skills prefer a matching tool in your current chat when it can handle the whole request. Say **“via Hub MCP”** to use your Hub accounts.
+A skill tells your assistant how to use your references and check the result. These six skills prefer a matching tool in your current chat when it can handle the whole request. Say **“via Hub MCP”** to use your Hub accounts.
 
 | Skill | What it does | Try asking |
 | --- | --- | --- |
@@ -21,6 +21,7 @@ A skill tells your assistant how to use your references and check the result. Th
 | [`$hub-audio-understanding`](skills/hub-audio-understanding/SKILL.md) | Listen to voice acting, effects, ambience, music and mixes. Compare multiple recordings without video. | “Which hit has more weight? Does the tail cover the next cue?” |
 | [`$hub-video-understanding`](skills/hub-video-understanding/SKILL.md) | Inspect footage and audio, find timestamps or compare clips. Hub uses Codex Video Understanding. | “Find the first moment the sound falls out of sync in this gameplay recording.” |
 | [`$hub-soundgen`](skills/hub-soundgen/SKILL.md) | Make sound effects, ambience and instrumental music with OpenAI Sound. | “Make a short sound effect of a gold coin bouncing on stone.” |
+| [`$hub-x-search`](skills/hub-x-search/SKILL.md) | Find public X (Twitter) posts with Grok. Compare reactions and follow links to the original posts. | “Find NASA’s latest Artemis posts on X and give me the dates and links.” |
 
 Even a local model that can’t watch video can use a tool-enabled client to ask Codex to inspect the recording, then use the timestamps to investigate the bug. [How skills choose tools](#how-skills-choose-tools) · [Install the skills](#install-the-skills)
 
@@ -87,7 +88,7 @@ Run this from the project root **on the machine running your chat client**. Use 
 node scripts/install-skills.js --target "$HOME/.agents/skills"
 ```
 
-Restart the client or refresh its skills. Run the same command after an update. The installer manages only the five Hub skills and leaves built-in skills such as `imagegen` alone. Clients that support MCP resources can also read the instructions directly from Hub. [Installation and resource paths](docs/skills.md)
+Restart the client or refresh its skills. Run the same command after an update. The installer manages only the six Hub skills and leaves built-in skills such as `imagegen` alone. Clients that support MCP resources can also read the instructions directly from Hub. [Installation and resource paths](docs/skills.md)
 
 ## How skills choose tools
 
@@ -129,7 +130,7 @@ Ask Claude, Codex, Gemini, Grok or Muse Code to **watch a gameplay clip, create 
 }
 ```
 
-The agent can read and write project files, run sandboxed commands, consult all five Hub skills, check accounts and use media and status tools. It cannot call another `llm_*` tool. Requested media uses your configured routes and can incur charges.
+The agent can read and write project files, run sandboxed commands, consult the Hub skills, check accounts and use media and status tools. Workspace agents cannot call `llm_*` tools. Run [X search](docs/router.md#x-search) from the parent client. Requested media uses your configured routes and can incur charges.
 
 For a continuing session, repeat the same `permissions` and `cwd` on `llm_tmux_start`, `llm_tmux_send` and `llm_tmux_ask`. The default `scoped` follows each CLI's own access rules. For a review without shell access, choose a provider that supports `llm_chat`. [See command requirements and how to recover a blocked turn](docs/chat.md#project-agents).
 
@@ -305,7 +306,7 @@ Codex가 검토할 내용을 골라 Hub를 통해 두 모델에 각각 보내고
 
 ## 기본 제공 스킬
 
-스킬은 AI가 참고 자료를 활용하고 결과를 확인할 때 읽는 작업 안내서입니다. 아래 다섯 스킬은 현재 대화에서 요청을 모두 처리할 수 있는 같은 공급자의 도구를 우선합니다. 허브에 등록한 계정을 쓰려면 **“Hub MCP로”**라고 덧붙이세요.
+스킬은 AI가 참고 자료를 활용하고 결과를 확인할 때 읽는 작업 안내서입니다. 아래 여섯 스킬은 현재 대화에서 요청을 모두 처리할 수 있는 같은 공급자의 도구를 우선합니다. 허브에 등록한 계정을 쓰려면 **“Hub MCP로”**라고 덧붙이세요.
 
 | 스킬 | 할 수 있는 일 | 이렇게 부탁해 보세요 |
 | --- | --- | --- |
@@ -314,6 +315,7 @@ Codex가 검토할 내용을 골라 Hub를 통해 두 모델에 각각 보내고
 | [`$hub-audio-understanding`](skills/hub-audio-understanding/SKILL.md) | 대사 연기, 효과음, 환경음, 배경음악과 믹스를 듣고 여러 파일 비교 | “두 타격음 중 어느 쪽이 더 묵직해? 잔향이 다음 동작을 가릴까?” |
 | [`$hub-video-understanding`](skills/hub-video-understanding/SKILL.md) | 영상과 소리 분석, 시점 찾기, 두 영상 비교. Hub에서는 Codex로 분석 | “이 게임 녹화에서 화면과 소리가 처음 어긋나는 시점을 찾아 줘.” |
 | [`$hub-soundgen`](skills/hub-soundgen/SKILL.md) | OpenAI Sound로 효과음·환경음·연주곡 생성 | “금화가 돌바닥에 튀는 짧은 효과음을 만들어 줘.” |
+| [`$hub-x-search`](skills/hub-x-search/SKILL.md) | Grok으로 X(트위터) 공개 게시물 검색, 반응 비교, 원문과 첨부 자료 확인 | “NASA가 X에 올린 최근 아르테미스 소식을 날짜와 원문 링크까지 정리해 줘.” |
 
 영상을 직접 볼 수 없는 로컬 AI도 도구 호출을 지원하는 앱에서 Codex에 분석을 맡기고, 그 시점을 단서로 버그의 원인을 조사할 수 있습니다. [스킬이 도구를 고르는 방식](#hub-스킬-사용하기) · [스킬 설치](#스킬-설치)
 
@@ -394,7 +396,7 @@ Claude, Codex, Gemini, Grok, Muse Code에 **게임 영상을 보고 충돌 시�
 }
 ```
 
-다섯 모델 모두 프로젝트 파일을 읽고 쓰고 격리된 환경에서 명령을 실행할 수 있습니다. Hub 스킬 5개와 계정 조회, 미디어 생성·분석, 상태 조회를 직접 사용합니다. 다른 모델을 다시 부르는 `llm_*` 도구는 제공하지 않습니다. 미디어 작업에는 설정된 계정이 쓰이며 비용이 발생할 수 있습니다.
+다섯 모델 모두 프로젝트 파일을 읽고 쓰고 격리된 환경에서 명령을 실행할 수 있습니다. Hub 스킬을 읽고 계정 조회, 미디어 생성·분석, 상태 조회를 직접 사용합니다. 작업공간 에이전트에는 `llm_*` 도구가 없으므로 [X 검색](docs/router.md#x-search)은 상위 클라이언트에서 실행하세요. 미디어 작업에는 설정된 계정이 쓰이며 비용이 발생할 수 있습니다.
 
 대화를 이어갈 때는 `llm_tmux_start`, `llm_tmux_send`, `llm_tmux_ask`에 같은 `permissions`와 `cwd`를 계속 넣습니다. 기본값 `scoped`에서는 각 CLI의 접근 규칙이 적용됩니다. 셸을 금지한 검토에는 `llm_chat`을 지원하는 프로바이더를 선택하세요. [명령 실행 조건과 거부된 작업 확인 방법](docs/chat.md#project-agents)을 참고하세요.
 
@@ -501,7 +503,7 @@ tool_timeout_sec = 1800
 node scripts/install-skills.js --target "$HOME/.agents/skills"
 ```
 
-앱을 다시 열거나 스킬 목록을 새로 고치세요. 업데이트할 때도 같은 명령을 씁니다. 설치 도구는 Hub 스킬 다섯 개만 관리하며 기본 `imagegen` 등은 그대로 둡니다. MCP 리소스를 지원하는 앱은 허브에서 지침을 직접 읽을 수도 있습니다. [설치 방법과 리소스 경로](docs/skills.md)
+앱을 다시 열거나 스킬 목록을 새로 고치세요. 업데이트할 때도 같은 명령을 씁니다. 설치 도구는 Hub 스킬 여섯 개만 관리하며 기본 `imagegen` 등은 그대로 둡니다. MCP 리소스를 지원하는 앱은 허브에서 지침을 직접 읽을 수도 있습니다. [설치 방법과 리소스 경로](docs/skills.md)
 
 ## Hub 스킬 사용하기
 

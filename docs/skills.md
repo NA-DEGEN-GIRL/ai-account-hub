@@ -9,6 +9,7 @@
 | [hub-audio-understanding](../skills/hub-audio-understanding/SKILL.md) | 현재 모델이 녹음의 실제 소리를 들을 수 있는 오디오 입력 | 기본 Codex Astra. Gemini를 지정하면 Antigravity Neon. [예시](media.md#오디오-분석) |
 | [hub-video-understanding](../skills/hub-video-understanding/SKILL.md) | 현재 모델과 같은 공급자의 영상 분석 도구. 소리를 물으면 실제 오디오도 읽어야 함 | ChatGPT로 로그인한 Codex의 Video Understanding 전용 |
 | [hub-soundgen](../skills/hub-soundgen/SKILL.md) | GPT에서 사용 가능한 공식 OpenAI Sound | Codex 로그인으로 효과음·환경음·오리지널 연주곡 생성과 이어 만들기 |
+| [hub-x-search](../skills/hub-x-search/SKILL.md) | Grok 세션에서 쓸 수 있는 실제 X 검색 도구 | [`llm_x_search`](router.md#x-search)로 X 공개 글과 첨부 자료 검색 |
 
 ## 요청하면 언제 바로 실행하나요?
 
@@ -22,6 +23,8 @@
 
 | 이렇게 요청하면 | 이렇게 동작합니다 |
 | --- | --- |
+| `$hub-x-search` NASA가 어제 X에 올린 아르테미스 소식 찾아 줘. | 내 시간대의 어제를 UTC 검색 범위에 맞추고 게시 시각을 다시 확인합니다. 날짜와 원문 링크를 함께 보여 줍니다. |
+| `$hub-x-search` **Hub MCP로** 이 트윗에 첨부된 사진을 저장해 줘. | 해당 게시물 주소만 조회합니다. 사진을 저장한 경우 Hub를 실행한 컴퓨터의 파일 경로를 알려 줍니다. |
 | `$hub-imagegen` 찻잔을 그려 줘. | 자체 도구가 있는 GPT 환경이면 ImageGen, Antigravity의 Gemini라면 Nano Banana를 사용합니다. |
 | `$hub-imagegen` **GPT를 써서** 그려 줘. | OpenAI를 지정합니다. Gemini에서 요청하면 Hub의 OpenAI 경로를 사용합니다. |
 | `$hub-imagegen` **Hub MCP로** 그려 줘. | Gemini에서 요청해도 허브의 기본 OpenAI 계정 순서를 따릅니다. 허브의 Nano Banana를 원하면 “Hub MCP로 Gemini를 써 줘”라고 지정하세요. |
@@ -89,16 +92,16 @@ node scripts/install-skills.js --target "$HOME/.agents/skills"
 
 Windows 클라이언트에서 Ubuntu의 MCP를 SSH 터널로 사용하면 Windows에 스킬을 설치합니다. Ubuntu에서 직접 실행하는 클라이언트에는 Ubuntu 쪽에 설치합니다. Hub로 실행할 때는 MCP 서버가 입력 영상과 참고 이미지에 접근할 수 있어야 합니다.
 
-- 대상 폴더 안에 위 표의 네 디렉터리만 관리합니다. 같은 명령으로 이전 버전의 `hub-soundgen`을 업데이트하면 이어 만들기 지침을 설치하고 사용하지 않는 이전 지침을 정리합니다. 기본 `imagegen`과 공식 Sound 등 다른 스킬, MCP 연결 설정, 로그인 정보는 그대로 둡니다. `--target`을 생략하면 설치하지 않습니다.
+- 대상 폴더 안에 위 표의 스킬만 관리합니다. 같은 명령으로 이전 버전의 `hub-soundgen`을 업데이트하면 이어 만들기 지침을 설치하고 사용하지 않는 이전 지침을 정리합니다. 기본 `imagegen`과 공식 Sound 등 다른 스킬, MCP 연결 설정, 로그인 정보는 그대로 둡니다. `--target`을 생략하면 설치하지 않습니다.
 - 서버를 업데이트한 후 같은 버전의 프로젝트에서 명령을 다시 실행하세요. 설치된 파일과 각 디렉터리의 `.account-hub.json`에 기록된 체크섬을 대조합니다. 변경이 없으면 파일을 다시 쓰지 않습니다.
 - 같은 이름의 기존 디렉터리, 별도 편집, 추가 파일, 링크 등으로 안전한 교체를 확인할 수 없으면 설치를 중단합니다. 보존할 버전은 스킬 검색 경로 밖에 따로 보관한 뒤 다시 실행하세요.
 - 클라이언트에서 스킬 목록을 새로 고치거나 새 세션을 여세요. 이름을 명시하려면 `$hub-videogen`처럼 클라이언트가 지원하는 호출 문법을 사용합니다. 스킬 이름을 생략했을 때 어떤 스킬을 불러오는지는 클라이언트에 따라 다릅니다.
 
 ## MCP에서 직접 읽기
 
-관리형 Account Hub의 stdio와 HTTP 연결 모두 `resources/list`와 `resources/read`를 지원합니다. 예를 들어 영상 생성 지침은 `account-hub://skills/hub-videogen/SKILL.md`에서 읽습니다. 같은 방식으로 `hub-imagegen`, `hub-video-understanding`, `hub-audio-understanding`, `hub-soundgen`의 `SKILL.md`를 가져올 수 있습니다. 이미지 스킬 본문의 상대 경로는 본문 URI 기준으로 해석합니다. 예를 들어 `references/prompting.md`는 `account-hub://skills/hub-imagegen/references/prompting.md`입니다.
+관리형 Account Hub의 stdio와 HTTP 연결 모두 `resources/list`와 `resources/read`를 지원합니다. 예를 들어 영상 생성 지침은 `account-hub://skills/hub-videogen/SKILL.md`에서 읽습니다. 같은 방식으로 위 표의 스킬 이름을 넣어 각 `SKILL.md`를 가져올 수 있습니다. 이미지 스킬 본문의 상대 경로는 본문 URI 기준으로 해석합니다. 예를 들어 `references/prompting.md`는 `account-hub://skills/hub-imagegen/references/prompting.md`입니다.
 
-리소스 목록은 배포된 다섯 스킬과 Markdown 참고 자료만 포함합니다. 리소스를 읽으면 지침이 반환되며 생성이나 분석은 실행되지 않습니다. 기존 독립 실행형 `llm-router-mcp`에는 이 리소스가 없습니다.
+리소스 목록에는 배포된 여섯 스킬과 Markdown 참고 자료가 있습니다. 예를 들어 `account-hub://skills/hub-x-search/SKILL.md`를 읽으면 검색 지침만 반환됩니다. 기존 독립 실행형 `llm-router-mcp`에는 이 리소스가 없습니다.
 
 로컬 모델을 연결한 클라이언트는 `account-hub://skills/hub-soundgen/SKILL.md`를 모델에 제공하고 실제 MCP 호출을 실행할 수 있어야 합니다. 일반 `llm_headless_ask` 한 번으로는 도구가 실행되지 않습니다. 사운드 생성 시 프롬프트가 OpenAI로 전송되고 해당 로그인 계정의 사용량이 차감될 수 있습니다.
 

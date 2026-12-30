@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { literalGrokPrompt } from "../src/grok-prompt.js";
 import { withAccount } from "../src/hub/context.js";
-import { grokChatEvent, grokChatLaunch, grokLaunch } from "../src/hub/workspace-grok.js";
+import { grokChatEvent, grokChatLaunch, grokLaunch, grokSearchLaunch } from "../src/hub/workspace-grok.js";
 
 const session = "12345678-1234-4321-b321-123456789abc";
 const init = {
@@ -46,6 +46,31 @@ async function fixture(t, fn) {
   await mkdir(run);
   return withAccount({ profiles: root }, { provider: "grok", mode: "profile", id: "A" }, () => fn(root, run));
 }
+
+test("X search permits only the native XSearch hook and keeps local tools disabled", async (t) => {
+  await fixture(t, async (root, run) => {
+    const { args, env } = await grokSearchLaunch({ run, prompt: "Search X" });
+    assert.equal(env.GROK_AUTH_PATH, path.join(root, "A", ".grok", "auth.json"));
+    assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk");
+    for (const arg of ["--tools", "--json-schema", "--disable-web-search", "--resume", "bypassPermissions"])
+      assert.ok(!args.includes(arg));
+    const disallowed = args[args.indexOf("--disallowed-tools") + 1].split(",");
+    for (const name of ["run_terminal_cmd", "read_file", "write", "use_tool", "search_tool", "web_search", "web_fetch"])
+      assert.ok(disallowed.includes(name));
+    const config = await readFile(path.join(env.GROK_HOME, "config.toml"), "utf8");
+    assert.match(config, /failClosed = true/);
+    assert.doesNotMatch(config, /mcp_servers/);
+    const hook = JSON.parse(/^args = (.+)$/m.exec(config)[1]);
+    const check = (toolName, extra = {}) => spawnSync(process.execPath, hook, {
+      windowsHide: true,
+      input: JSON.stringify({ toolName, toolInput: { query: "from:NASA", ...extra } }),
+    }).status;
+    assert.equal(check("XSearch", { allowed_x_handles: ["NASA"] }), 0);
+    for (const name of ["WebSearch", "Bash", "Read", "GetDynamicTools", "CallDynamicTool"])
+      assert.equal(check(name), 2);
+    assert.equal(check("XSearch", { tool_name: "account_hub__llm_x_search" }), 2);
+  });
+});
 
 test("Grok chat removes all tools, never resumes, and installs a deny-all hook without a server", async (t) => {
   await fixture(t, async (root, run) => {

@@ -9,6 +9,11 @@ const standard = ["SKILL.md", "agents/openai.yaml"];
 // Never turn a resource URI or an unreviewed file in the checkout into a path.
 export const hubSkills = [
   {
+    name: "hub-x-search",
+    description: "Find public X (Twitter) posts, reactions and media with native Grok search or Account Hub MCP.",
+    files: standard,
+  },
+  {
     name: "hub-videogen",
     description: "Generate Muse or Grok video with matching native tools or Account Hub MCP.",
     files: standard,

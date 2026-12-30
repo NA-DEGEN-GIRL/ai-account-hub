@@ -156,11 +156,20 @@ async function runProvider(provider) {
       // X search with photos downloaded (videos are large).
       const x = await call("llm_x_search", {
         query: "from:NASA filter:images",
+        from: "NASA",
         limit: 3,
         media: "download",
         timeoutMs
       });
       const photos = x.posts.flatMap((post) => post.media).filter((item) => item.path);
+      check(results, "native X search and dated original links", Boolean(
+        x.searchEvidence?.toolCalls?.length &&
+        new Set(x.posts.map((p) => p.id)).size === x.posts.length &&
+        x.posts.every((p, i) =>
+          /^https:\/\/x\.com\/(NASA|i)\/status\/\d+$/i.test(p.url) &&
+          Number.isFinite(Date.parse(p.createdAt)) && (!i || p.createdAt <= x.posts[i - 1].createdAt)
+        )
+      ), { evidence: x.searchEvidence?.source, posts: x.posts.length });
       check(results, "x search with photos", x.posts.length > 0 && photos.length > 0, {
         posts: x.posts.length,
         photos: photos.length,

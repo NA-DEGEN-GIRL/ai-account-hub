@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hub X Search"
+  short_description: "Find X posts and reactions with dated links"
+  default_prompt: "Use $hub-x-search to find NASA’s latest Artemis posts and summarize them with dates and original links."

@@ -60,6 +60,8 @@ try {
   const names = tools.map((t) => t.name);
   assert.equal(names.length, 30);
   assert.ok(names.includes("llm_chat"));
+  assert.match(tools.find((t) => t.name === "llm_x_search")?.description, /searchEvidence/,
+    "Restart the service to enable native X search receipts");
   const restricted = tools.find((t) => t.name === "llm_chat").inputSchema.properties;
   const listed = await client.callTool({ name: "llm_list_providers", arguments: {} });
   assert.ok(!listed.isError);

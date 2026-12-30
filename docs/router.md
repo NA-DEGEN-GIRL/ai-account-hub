@@ -424,25 +424,26 @@ does not retry video requests automatically.
 
 ## X search
 
-`llm_x_search` runs a one-shot `grok` with its X search tools (other
-providers' CLIs cannot search X) and returns structured posts: `url`,
-`author`, `createdAt`, `text`, like/repost/reply counts, and `media` (type,
-URL, preview URL, duration, alt text), plus a short `summary`. A Markdown copy
-goes to `responses/grok/<nonce>.x-search.md`.
+Use [`$hub-x-search`](../skills/hub-x-search/SKILL.md) to find public posts, compare reactions or look up a single X status link. In a Grok session the skill can use native X tools. Say “via Hub MCP” to use the Hub's Grok account order. Direct `llm_x_search` calls always run on the Hub host.
+
+The tool runs Grok with local file, shell, MCP and ordinary web search tools disabled. The account and model need access to hosted X search. A working chat login alone does not guarantee that capability. Read `searchEvidence.toolCalls` to see which searches ran. The unified CLI supplies X citations and Hub checks the returned post IDs against them. Older CLI responses can provide only tool receipts. A receipt confirms that a search ran. It cannot verify the text or counts of each post.
+
+Each post has `id`, `url`, `author`, `createdAt`, `text` and `media`. Counts, preview URLs, duration and alt text depend on what Grok returns. Check the original links before quoting a post. Engagement is a snapshot, and a sample of posts cannot establish general sentiment. Markdown results go to `responses/grok/<nonce>.x-search.md`.
 
 ```text
 llm_x_search(query="claude code", limit=10)
-llm_x_search(query="from:NASA filter:images", media="download")
-llm_x_search(query="artemis", mode="top", since="2026-10-01", media="describe")
+llm_x_search(query="from:NASA filter:images", from="NASA", limit=2, media="download")
+llm_x_search(query="artemis", from="NASA", mode="top", since="2026-10-01", until="2026-11-01", media="describe")
 ```
 
-Options: `mode` (`latest` or `top`), `limit` (up to 50), `from`, `since`,
-`until` (YYYY-MM-DD), `lang`, `model`, and `media`:
+Use the separate `from`, `since` and `until` fields to enforce author and UTC dates locally. The first day is included, the last is excluded. X operators in `query`, `lang` and `top` ranking are handled by Grok. Pass a single status URL as the entire query to keep only that post. Hub deduplicates by ID and sorts `latest` by publication time before applying `limit` (default 10, up to 50). For modern X IDs it reads the timestamp from the ID.
+
+An empty `completed` search and a failed call have different meanings. A failure without a completed native search supplies no evidence of absence. For `partial` results check `searchNotes`, `skipped` and `mediaNotes`. A missing or filtered post does not prove deletion. Hub omits the generated summary if it may describe excluded posts.
 
 | `media` | What you get | Stored on disk |
 | --- | --- | --- |
 | `urls` (default) | Media URLs and details only. | Nothing. |
-| `describe` | Grok looks at each photo, and at still frames of each video, and writes a `description`. Slower (minutes). | Nothing (Grok deletes what it fetched). |
+| `describe` | Requests visual descriptions when hosted X search can inspect the media. Check for omissions. Alt text is separate. | No local media files. |
 | `download` | Photos saved as files (`path`); with `includeVideo: true` also videos and GIFs, plus up to five still frames per video (`frames`) when `ffmpeg` is installed. | `media/<nonce>/`, at most 10 files and 50 MB per search, and only from X's media hosts. |
 
 The timeout covers the search, media fetches and frame extraction. Progress
