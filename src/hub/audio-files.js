@@ -84,9 +84,13 @@ export async function audioInputs(files, signal) {
 }
 
 export async function unchangedAudio(inputs) {
-  for (const { spec, before } of inputs) {
+  for (const { spec, before, digest: expected } of inputs) {
     const st = await fs.lstat(spec.path).catch(() => null);
-    if (!st || !same(st, before)) return false;
+    if (st && same(st, before)) continue;
+    // A copied file may finish updating its timestamps while the provider
+    // listens. Revalidate only that file and compare the original bytes.
+    const fresh = await audioInputs([spec]).catch(() => null);
+    if (fresh?.[0].digest !== expected) return false;
   }
   return true;
 }

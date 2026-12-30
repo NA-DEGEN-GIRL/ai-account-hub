@@ -194,6 +194,11 @@ test("source change, path boundaries, malformed ranges, decode failure and key l
     (await execute({ audioFiles: [{ path: first, endSeconds: 10 }] }, assert.fail)).status,
     "failed",
   );
+  const touched = await execute(
+    { audioFiles: [second] },
+    codexWorker(["A1"], { after: () => fs.utimes(second, 1, 1) }),
+  );
+  assert.equal(touched.status, "completed");
   const b = await execute(input, codexWorker(["A1"], { after: () => fs.writeFile(second, wave(1, 1)) }));
   assert.equal(b.status, "failed");
   assert.match(b.error, /changed/);
