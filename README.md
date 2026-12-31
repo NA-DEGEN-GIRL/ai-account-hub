@@ -23,7 +23,7 @@ A skill tells your assistant how to use your references and check the result. Th
 | [`$hub-soundgen`](skills/hub-soundgen/SKILL.md) | Make sound effects, ambience and instrumental music with OpenAI Sound. | “Make a short sound effect of a gold coin bouncing on stone.” |
 | [`$hub-x-search`](skills/hub-x-search/SKILL.md) | Find public X (Twitter) posts with Grok. Compare reactions and follow links to the original posts. | “Find NASA’s latest Artemis posts on X and give me the dates and links.” |
 
-Even a local model that can’t watch video can use a tool-enabled client to ask Codex to inspect the recording, then use the timestamps to investigate the bug. [How skills choose tools](#how-skills-choose-tools) · [Install the skills](#install-the-skills)
+A local vision model can inspect frames from the recording on your machine. A local model with tool calling can also ask Codex to inspect the recording through Hub, then use the timestamps to investigate the bug. [Local models](#local-models) · [How skills choose tools](#how-skills-choose-tools) · [Install the skills](#install-the-skills)
 
 **Choose a different account order for each task.** With two Codex accounts, you might use `1 → 2` for chat and `2 → 1` for video analysis. If Hub confirms that account 2 is out of quota before analysis starts, it can try account 1.
 
@@ -171,7 +171,19 @@ Hub sends the original files in order to the local Chat Completions server as `i
 
 Hub omits `max_tokens` by default. Server and model limits still apply. A response with `finish_reason=length` raises `LOCAL_RESPONSE_TRUNCATED`. Check the error’s `details` or `llm_requests` for `maxTokens` (`null` if omitted), requested effort and any reported effort or token counts. Hub discards the partial response, skips tool execution and does not retry automatically.
 
-This call cannot run tmux, pass CLI options or execute tools on its own. To use Hub skills with a local model, the client must supply the [skill instructions](docs/skills.md) and handle tool calls. Delegating media work can send files to another service and incur charges.
+**To inspect video locally**, attach one MP4 or WebM with `videoPath` instead of `images`. Hub uses FFmpeg and FFprobe to extract 8 visual samples by default. Set `frameCount` from 1 to 16 and optionally narrow the interval with `startSeconds` and `endSeconds`. Check `videoInput.sampleSeconds` for the actual timestamps. Audio and events between samples can be missed. Hub never automatically forwards a clip to another provider.
+
+```json
+{"provider":"local","videoPath":"D:/work/game/intro.mp4","startSeconds":2,"endSeconds":6,"markdown":"When does the door open? Give the closest visible times."}
+```
+
+**To give the model a project**, use `llm_chat` or `llm_headless_ask` with `permissions: "workspace"` and an absolute `cwd`. A model that supports function calls can read and write files, run sandboxed commands, read [Hub skills](docs/skills.md) and check available accounts. Ordinary local chat has no tools. For a requested Hub media task, also set `hubMedia: true`. This allows the model to send files to configured providers and use their quota. To ask for full video and audio analysis without local sampling, put the absolute path in the task itself.
+
+```json
+{"provider":"local","permissions":"workspace","cwd":"D:/work/game","hubMedia":true,"markdown":"Use Hub video_understand on D:/work/game/intro.mp4 to compare the door sound to the animation. Write your findings to timing.md."}
+```
+
+Repeat the access settings on each follow-up. Check `toolCalls` for actual work, including any completed before a failure. Local sessions use `llm_chat` and have no tmux or provider CLI options. [Local video and agent limits](docs/chat.md#local-video-and-workspace-tools)
 
 ## Accounts and routing
 
@@ -317,7 +329,7 @@ Codex가 검토할 내용을 골라 Hub를 통해 두 모델에 각각 보내고
 | [`$hub-soundgen`](skills/hub-soundgen/SKILL.md) | OpenAI Sound로 효과음·환경음·연주곡 생성 | “금화가 돌바닥에 튀는 짧은 효과음을 만들어 줘.” |
 | [`$hub-x-search`](skills/hub-x-search/SKILL.md) | Grok으로 X(트위터) 공개 게시물 검색, 반응 비교, 원문과 첨부 자료 확인 | “NASA가 X에 올린 최근 아르테미스 소식을 날짜와 원문 링크까지 정리해 줘.” |
 
-영상을 직접 볼 수 없는 로컬 AI도 도구 호출을 지원하는 앱에서 Codex에 분석을 맡기고, 그 시점을 단서로 버그의 원인을 조사할 수 있습니다. [스킬이 도구를 고르는 방식](#hub-스킬-사용하기) · [스킬 설치](#스킬-설치)
+이미지를 볼 수 있는 로컬 AI는 녹화 영상에서 뽑은 화면을 직접 살펴볼 수 있습니다. 도구 호출을 지원하면 Hub를 통해 Codex에 영상과 소리 분석을 맡기고, 그 시점을 단서로 버그의 원인도 조사할 수 있습니다. [로컬 모델](#로컬-모델) · [스킬이 도구를 고르는 방식](#hub-스킬-사용하기) · [스킬 설치](#스킬-설치)
 
 **어떤 계정을 먼저 쓸지도 매번 설명할 필요가 없습니다.** Codex 계정이 두 개라면 대화는 `1번 → 2번`, 영상 분석은 `2번 → 1번` 순으로 정해 둘 수 있습니다. 영상 분석을 시작하기 전에 2번의 사용 한도가 소진된 것으로 확인되면, 사용 가능한 1번 계정으로 넘어갑니다.
 
@@ -437,7 +449,19 @@ Hub는 원본 파일을 지정한 순서대로 로컬 Chat Completions 서버에
 
 로컬 대화에서 Hub는 기본적으로 `max_tokens`를 보내지 않습니다. 서버와 모델의 한도는 적용됩니다. `finish_reason=length`로 응답이 잘리면 `LOCAL_RESPONSE_TRUNCATED` 오류가 발생합니다. 오류의 `details`와 `llm_requests`에서 지정한 한도(`maxTokens`, 미지정 시 `null`), 요청한 추론 강도와 서버가 보고한 적용 강도 및 토큰 수를 확인할 수 있습니다. 서버가 알려주지 않은 수치는 생략합니다. 잘린 응답을 저장하거나 도구를 실행하거나 자동으로 다시 요청하지 않습니다.
 
-이 호출은 tmux, CLI 옵션, 도구 자동 실행을 지원하지 않습니다. 로컬 모델로 Hub 스킬을 사용하려면 도구 호출을 지원하는 클라이언트가 [스킬 문서와 도구](docs/skills.md)를 연결해야 합니다. Hub로 생성하거나 분석하면 허브에 설정한 별도 서비스로 자료가 전송되고 비용이 발생할 수 있습니다.
+**로컬에서 영상의 화면을 확인하려면** `images` 대신 `videoPath`에 MP4 또는 WebM 한 개를 지정하세요. Hub가 FFmpeg와 FFprobe로 기본 8개 시점을 뽑습니다. `frameCount`로 1~16개를 선택하고 `startSeconds`와 `endSeconds`로 구간을 좁힐 수 있습니다. 실제 프레임 시각은 `videoInput.sampleSeconds`에 나옵니다. 소리는 전달되지 않고, 표본 사이의 움직임은 놓칠 수 있습니다. 다른 서비스로 영상을 자동 전송하지 않습니다.
+
+```json
+{"provider":"local","videoPath":"D:/work/game/intro.mp4","startSeconds":2,"endSeconds":6,"markdown":"문이 언제 열리는지 화면에서 확인한 시각을 알려 줘."}
+```
+
+**로컬 모델에 프로젝트 작업을 맡기려면** `llm_chat`이나 `llm_headless_ask`에 `permissions: "workspace"`와 절대 경로 `cwd`를 넣으세요. 도구 호출을 지원하는 모델은 파일 읽기·쓰기, 격리된 명령 실행, [Hub 스킬](docs/skills.md) 읽기와 계정 조회를 직접 할 수 있습니다. 일반 대화에서는 도구가 꺼져 있습니다. 사용자가 Hub 미디어 작업을 요청했다면 `hubMedia: true`도 지정하세요. 설정한 서비스로 파일이 전송되고 비용이 발생할 수 있습니다. 로컬에서 화면을 추출할 필요 없이 영상과 소리를 Hub로 분석하려면 아래처럼 작업 지시에 절대 경로를 적으세요.
+
+```json
+{"provider":"local","permissions":"workspace","cwd":"D:/work/game","hubMedia":true,"markdown":"Hub video_understand로 D:/work/game/intro.mp4의 문소리와 애니메이션이 맞는지 확인하고 timing.md에 적어 줘."}
+```
+
+후속 질문에도 같은 권한과 경로를 전달합니다. 실제로 실행한 작업과 실패 전에 끝난 작업은 `toolCalls`에서 확인하세요. 로컬 대화는 `llm_chat`으로 이어가며 tmux와 공급자 CLI 옵션은 지원하지 않습니다. [영상 입력과 작업 권한의 범위](docs/chat.md#local-video-and-workspace-tools)
 
 ## 계정과 호출 순서
 

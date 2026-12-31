@@ -15,6 +15,10 @@ import { museEvent, museLaunch } from "./workspace-muse.js";
 import { createAgentDirectory, removeAgentDirectory } from "./workspace-lifecycle.js";
 
 const bridge = fileURLToPath(new URL("../../bin/workspace-mcp.js", import.meta.url));
+
+export function workspaceServer(home, cwd, audit, userHome = homedir()) {
+  return { command: process.execPath, args: [bridge, home, cwd, userHome, audit] };
+}
 const allowed = workspaceTools.map((t) => "mcp__account_hub__" + t);
 const deny = ["command", "unsandboxed", "read_file", "write_file", "read_url", "execute_url", "download_url"];
 
@@ -278,7 +282,7 @@ async function runTurn(
   let launch;
   try {
     await ensurePrivateDir(run);
-    const server = { command: process.execPath, args: [bridge, home, cwd, userHome, audit] };
+    const server = workspaceServer(home, cwd, audit, userHome);
     const text = [
       "You are a project agent in Account Hub workspace mode. You may directly use Account Hub MCP tools. You are not the isolated media worker.",
       "The assigned project is " +

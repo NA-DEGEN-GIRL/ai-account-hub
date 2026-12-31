@@ -22,6 +22,7 @@ import { acquire, pin, pinned, serialized, unpin, withCliUse } from "./locks.js"
 import { bindChat } from "./chat.js";
 import { scopedInput, checkProject, pathHelp } from "./paths.js";
 import { localEffort, resolveLocalModel } from "./local-config.js";
+import { sampleVideo } from "./local-video.js";
 
 const direct = new Set([
   "llm_list_providers",
@@ -209,13 +210,40 @@ async function confirmedGone(args) {
 }
 
 async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
-  if (["llm_headless_ask", "llm_chat"].includes(name) && input.images !== undefined && input.provider !== "local")
-    throw Error(name + " images require provider=local");
+  const chatInput = name === "llm_headless_ask" || name === "llm_chat";
+  const local = chatInput && input.provider === "local";
+  if (chatInput && !local) {
+    if (input.images !== undefined) throw Error(name + " images require provider=local");
+    if (
+      ["videoPath", "frameCount", "startSeconds", "endSeconds", "hubMedia"].some(
+        (k) => input[k] !== undefined,
+      ) ||
+      (name === "llm_chat" && (input.cwd !== undefined || input.permissions !== undefined))
+    )
+      throw Error("Video attachments and chat workspace options require provider=local.");
+  }
+  if (local) {
+    if (input.videoPath !== undefined && (!path.isAbsolute(input.videoPath) || input.images))
+      throw Error("Use an absolute videoPath and do not combine it with images. " + pathHelp);
+    if (!input.videoPath && ["startSeconds", "endSeconds", "frameCount"].some((k) => input[k] !== undefined))
+      throw Error("Video sampling options require videoPath.");
+    if (input.inputMode !== undefined) throw Error("inputMode is not supported for local chat");
+    if (input.permissions !== "workspace" && (input.cwd !== undefined || input.hubMedia !== undefined))
+      throw Error("cwd and hubMedia require permissions=workspace for local chat.");
+    if (
+      input.permissions === "workspace" &&
+      (input.files || input.editPath || (input.mode && input.mode !== "chat"))
+    )
+      throw Error(
+        "Local workspace requires chat mode without files or editPath. Use workspace_read and workspace_write.",
+      );
+  }
   const args = scopedInput(hub, input, http);
   if (input.permissions !== undefined) {
     if (
-      !workspaceProviders.includes(normalizeProvider(input.provider)) ||
-      !["llm_headless_ask", "llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"].includes(name)
+      !local &&
+      (!workspaceProviders.includes(normalizeProvider(input.provider)) ||
+        !["llm_headless_ask", "llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"].includes(name))
     )
       throw Error("permissions is only available for managed CLI agents");
     if (input.permissions === "workspace") {
@@ -259,9 +287,8 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
   const [provider, purpose] = destination(name, args);
   if (provider === "local") {
     if (args.effort != null) args.effort = localEffort.parse(args.effort);
-    for (const key of ["cwd", "inputMode"]) {
-      if (args[key] !== undefined) throw Error(key + " is not supported for local chat");
-    }
+    if (args.hubMedia && (args.videoPath || args.images))
+      args.mediaPaths = args.videoPath ? [args.videoPath] : args.images;
     if (args.images) args.images = await readChatImages(args.images, extra.signal);
   } else if (purpose === "sound") {
     const prior = soundReplay(hub, args);
@@ -319,6 +346,12 @@ async function dispatchRequest(hub, name, input, extra, handler, http, paid) {
         );
       if (session) pin(hub, provider, session, a.id);
       try {
+        // Wait for a usable local route before copying or decoding a video.
+        // FFmpeg runs with Hub's filtered host environment, never a login profile.
+        if (provider === "local" && args.videoPath) {
+          Object.assign(args, await withHub(hub, () => sampleVideo(hub, args, extra.signal, http)));
+          delete args.videoPath;
+        }
         const body = await call();
         return { ...body, accountId: body.accountId ?? a.id };
       } catch (e) {

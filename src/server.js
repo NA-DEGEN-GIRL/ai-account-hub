@@ -1,4 +1,5 @@
 import { imageSchema, editSchema, chatImages, generateImage, imageStatus, inlineImage } from "./hub/images.js";
+import { localInputs } from "./hub/local-video.js";
 import { extendSound, extensionSchema } from "./hub/sound-extension.js";
 import { soundSchema, generateSound, soundStatus, soundReply } from "./hub/sound.js";
 import { audioSchema, understandAudio } from "./hub/audio.js";
@@ -205,7 +206,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
     // A silently stripped mask, reference or interval could change a paid request.
     if (hub && ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask", "llm_headless_ask"].includes(name)) {
       managed.inputSchema.permissions = z.enum(["scoped", "workspace"]).optional().describe(
-        "Managed Codex, Claude, Antigravity, Grok or Muse agents only. Default scoped. For project commands or Hub media, use workspace with a specific allowed cwd on every call. Commands run via the local Codex sandbox. No direct shell or automatic folder trust. Use llm_chat for no-shell work on supported providers.",
+        "Default scoped. Use workspace with a specific absolute cwd on every call for managed CLI agents or local headless agents. Local agents need hubMedia=true for provider media. Commands run in the local Codex sandbox. No direct shell or automatic folder trust.",
       );
       managed.description =
         "Prefer llm_chat for conversation, review and no-shell edits on all providers. CLI agent tools may run commands even if the prompt forbids it. " +
@@ -330,17 +331,20 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
   if (hub) register(
     "llm_chat",
     {
-      title: "Converse, review or edit without shell commands",
+      title: "Converse, review or edit. Optional local workspace agent",
       description:
         "Preferred tool for questions, code reviews, no-shell edits and follow-ups on all providers. No tmux or workspace trust. Grok and Muse resend prior conversation text on follow-ups. " +
         "Pass markdown or inputPath. Supply files for review or editPath for one authorized edit. Reuse sessionId with the same provider to continue. " +
-        "Never retry via a more permissive agent when shell use is forbidden. For interactive agent work use llm_tmux_ask.",
+        "Never retry via a more permissive agent when shell use is forbidden. For a local agent use permissions=workspace and absolute cwd on every turn, adding hubMedia=true for requested Hub media. For local visual samples attach videoPath. For CLI agent work use llm_tmux_ask.",
       inputSchema: {
         ...chatFields,
         provider: headlessProvider.describe(
           "Use codex (gpt/openai), claude, antigravity (agy/gemini/google), grok (xai), muse (meta/muse-code/musecode) or local.",
         ),
         images: chatImages,
+        ...localInputs,
+        permissions: z.enum(["scoped", "workspace"]).optional().describe("Local only. Default scoped, no tools. Workspace enables project tools and sandboxed commands in chat mode. Repeat permissions, cwd and hubMedia each turn."),
+        cwd: z.string().min(1).optional().describe("Absolute permitted project directory for a local workspace agent only."),
         markdown: promptInput.markdown, inputPath: promptInput.inputPath,
         model: managedModel, effort, nonce: nonceSchema, timeoutMs: optionalCommon.timeoutMs,
       },
@@ -469,12 +473,12 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       description:
         "Run a one-shot provider call for questions that do not need persistent context. Choose markdown or inputPath. For large agy requests, check status, inputMode and inputEndConfirmed." +
         (hub
-          ? " For local chat use provider=local and optionally pin an account from hub_accounts. For visual tasks attach files in images, even when mentioned in the prompt. The local server and model must support vision. Check imageCount in the result. An explicit Model ID must match exactly. Omit effort for the selected account's default, then the server default. No CLI, tools, cwd, inputMode or cloud fallback."
+          ? " With provider=local use images or videoPath for a vision model. Check imageCount and videoInput. Match the exact Model ID or alias. Omit effort for the account or server default. Default no tools. For a local agent set permissions=workspace and an absolute cwd, adding hubMedia=true when the user requests Hub media. No tmux or automatic cloud fallback."
           : ""),
       inputSchema: {
         provider: headlessProvider,
         ...promptInput,
-        ...(hub ? { images: chatImages } : {}),
+        ...(hub ? { images: chatImages, ...localInputs } : {}),
         effort: hub
           ? effort.describe(
               "Optional reasoning effort. For local models, overrides the account via reasoning_effort. Available levels depend on the model server.",

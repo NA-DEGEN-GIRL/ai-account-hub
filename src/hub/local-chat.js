@@ -80,6 +80,11 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
           code: "LOCAL_IMAGE_REQUEST_REJECTED",
           retryable: false,
         });
+      if (data?.tools?.length && [400, 413, 415, 422].includes(res.statusCode))
+        throw new LlmRouterError(status + ". Check Chat Completions function calling and server input limits. No retry.", {
+          code: "LOCAL_TOOLS_REJECTED",
+          retryable: false,
+        });
       throw Error(status);
     }
     const chunks = [];
@@ -287,7 +292,7 @@ export async function completeLocal(
   };
 }
 
-export async function askLocal(account, input, signal) {
+export function localUserMessage(account, input) {
   if (input.model !== undefined && input.model !== account.model)
     throw Error("The requested model does not match this local account");
   if (typeof input.prompt !== "string" || !input.prompt.trim()) throw Error("Empty local prompt");
@@ -300,10 +305,14 @@ export async function askLocal(account, input, signal) {
         })),
       ]
     : input.prompt;
+  return { role: "user", content };
+}
+
+export async function askLocal(account, input, signal) {
   const { message, ...info } = await completeLocal(
     account,
     {
-      messages: [...(input.history ?? []), { role: "user", content }],
+      messages: [...(input.history ?? []), localUserMessage(account, input)],
       requireStop: input.requireStop,
       effort: input.effort,
       timeoutMs: input.timeoutMs,

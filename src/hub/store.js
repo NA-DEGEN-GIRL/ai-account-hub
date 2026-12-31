@@ -376,6 +376,9 @@ export class Hub {
       if (!result.changes) throw Error("Account name already registered");
     });
   }
+  loginRevision(id) {
+    return this.db.prepare("SELECT revision FROM login_revision WHERE accountId=?").get(id)?.revision ?? 0;
+  }
   markLoginChange(id) {
     this.db
       .prepare(

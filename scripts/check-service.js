@@ -79,8 +79,11 @@ try {
     "sound_status",
   ]);
   assert.ok(!names.some((name) => name.startsWith("workspace_")), "Private agent tools exposed to clients");
-  assert.ok(!("permissions" in restricted), "Restricted chat must remain separate from workspace");
-  for (const name of ["llm_headless_ask", "llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"]) {
+  assert.match(restricted.permissions?.description, /Local only/);
+  const local = providers.find((p) => p.id === "local");
+  assert.equal(local.workspaceMediaRequiresHubMedia, true);
+  assert.equal(local.videoInput?.audioIncluded, false);
+  for (const name of ["llm_chat", "llm_headless_ask", "llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"]) {
     const schema = tools.find((t) => t.name === name)?.inputSchema;
     assert.deepEqual(
       schema?.properties?.permissions?.enum,
@@ -88,6 +91,11 @@ try {
       "Missing policy on " + name,
     );
     assert.ok(!schema.required?.includes("permissions"), "Agent permissions must remain opt-in");
+    if (local.workspaceEntryPoints.includes(name)) {
+      assert.equal(schema.properties.videoPath?.type, "string");
+      assert.equal(schema.properties.hubMedia?.type, "boolean");
+      assert.ok(!schema.required?.includes("hubMedia"));
+    }
   }
   const chat = tools.find((t) => t.name === "llm_headless_ask").inputSchema.properties;
   assert.equal(chat.images?.type, "array", "Restart the service to enable local image input");

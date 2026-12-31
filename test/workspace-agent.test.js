@@ -86,7 +86,9 @@ test("only designated agents can explicitly select workspace, with their own abs
       "scoped",
       "workspace",
     ]);
-  assert.equal(tools.find((t) => t.name === "llm_chat").inputSchema.properties.permissions, undefined);
+  const chat = tools.find((t) => t.name === "llm_chat").inputSchema.properties;
+  assert.deepEqual(chat.permissions.enum, ["scoped", "workspace"]);
+  assert.match(chat.permissions.description, /Local only/);
   for (const provider of ["codex", "claude", "antigravity", "grok", "muse"])
     withHub(hub, () => {
       assert.equal(resolvePermissions(provider), "scoped");
@@ -105,7 +107,7 @@ test("only designated agents can explicitly select workspace, with their own abs
     { permissions: "full" },
     { provider: "grok", cwd: "" },
     { provider: "muse", cwd: "." },
-    { provider: "local" },
+    { provider: "local", cwd: "." },
     { inputMode: "file" },
     { outputMode: "pane" },
   ]) {
@@ -150,7 +152,12 @@ test("managed Grok and Muse advertise both workspace and restricted chat", async
     });
     assert.ok(info.aliases.includes(alias));
   }
-  assert.equal(providers.find((entry) => entry.id === "local").agentPermissions, undefined);
+  const local = providers.find((entry) => entry.id === "local");
+  assert.deepEqual(local.agentPermissions, ["scoped", "workspace"]);
+  assert.deepEqual(local.workspaceEntryPoints, ["llm_chat", "llm_headless_ask"]);
+  assert.equal(local.workspaceMediaRequiresHubMedia, true);
+  assert.equal(local.videoInput.audioIncluded, false);
+  assert.equal(local.tmuxAvailable, false);
   assert.throws(() => workspaceEvents("unknown"));
 });
 

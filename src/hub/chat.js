@@ -30,7 +30,7 @@ export const chatFields = {
     .enum(["chat", "review", "edit"])
     .optional()
     .describe(
-      "chat uses the prompt and optional local images. review reads supplied text files. edit applies exact replacements to editPath only. Fixed per conversation.",
+      "chat uses the prompt and optional local images or video samples. Local workspace requires chat mode. review reads supplied text files. edit applies exact replacements to editPath only. Fixed per conversation.",
     ),
   files: z
     .array(z.string().min(1))
@@ -57,16 +57,12 @@ export const chatFields = {
     .describe("Close requires sessionId and provider only. Idle chats expire after 15 minutes."),
 };
 
-function revision(hub, id) {
-  return hub.db.prepare("SELECT revision FROM login_revision WHERE accountId=?").get(id)?.revision ?? 0;
-}
-
 function verify(hub, session, submitted = false) {
   const { id, registration, login } = session;
   if (
     session.closed ||
     hub.registration(id) !== registration ||
-    revision(hub, id) !== login ||
+    hub.loginRevision(id) !== login ||
     !hub.get(id).enabled
   ) {
     session.stream.close();
@@ -105,12 +101,24 @@ export function bindChat(hub, args) {
     throw new LlmRouterError("The previous turn is still active. Do not resend.", { code: "CHAT_BUSY" });
   if (args.action === "close") {
     if (
-      ["files", "images", "markdown", "inputPath", "editPath", "nonce"].some((key) => args[key] !== undefined)
+      ["files", "images", "videoPath", "markdown", "inputPath", "editPath", "nonce"].some(
+        (key) => args[key] !== undefined,
+      )
     )
       throw Error("Close does not accept a message or files");
     session.stream.close();
     return { closed: true, provider: args.provider };
   }
+  if (
+    policy.provider === "local" &&
+    ((args.permissions ?? "scoped") !== policy.permissions ||
+      args.cwd !== policy.cwd ||
+      Boolean(args.hubMedia) !== policy.hubMedia)
+  )
+    throw new LlmRouterError(
+      "Repeat the same local permissions, absolute cwd and hubMedia on each turn. Start a new chat to change access.",
+      { code: "CHAT_MISMATCH" },
+    );
   verify(hub, session);
   Object.assign(args, { account: id, ...policy });
 }
@@ -119,7 +127,13 @@ function start(hub, id, policy, token) {
   const key = keyOf(token);
   if (hub.chats.size >= 16 || [...hub.chats.values()].filter((item) => item.id === id).length >= 6)
     throw new LlmRouterError("Close an idle chat before starting another.", { code: "CHAT_CAPACITY" });
-  const session = { id, registration: hub.registration(id), login: revision(hub, id), policy, busy: true };
+  const session = {
+    id,
+    registration: hub.registration(id),
+    login: hub.loginRevision(id),
+    policy,
+    busy: true,
+  };
   const isLocal = policy.provider === "local";
   const open = isLocal ? openLocalChat : usesReplayChat(policy.provider) ? openReplayChat : openChatStream;
   session.stream = open(hub, policy, () => {
@@ -135,6 +149,10 @@ export async function chat(hub, args, { signal }, http, oneShot) {
   const { account } = current();
   const { provider, mode, sessionId, nonce = makeNonce() } = args;
   const local = provider === "local";
+  const agent = local && args.permissions === "workspace";
+  const localPolicy = local
+    ? { permissions: args.permissions ?? "scoped", cwd: args.cwd, hubMedia: Boolean(args.hubMedia) }
+    : {};
   const model = local ? account.model : resolveModel(provider, args.model);
   const effort = local
     ? (args.effort ?? account.effort ?? null)
@@ -154,7 +172,7 @@ export async function chat(hub, args, { signal }, http, oneShot) {
   const token = sessionId ?? randomBytes(24).toString("hex");
   const metadata = {
     mode: "chat",
-    permissions: mode,
+    permissions: agent ? "workspace" : mode,
     inputMode: local
       ? "http"
       : provider === "codex"
@@ -163,6 +181,7 @@ export async function chat(hub, args, { signal }, http, oneShot) {
           ? "replay"
           : "stream-json",
     ...(local ? { imageCount: args.images?.length ?? 0 } : {}),
+    ...(args.videoInput ? { videoInput: args.videoInput } : {}),
     provider,
     model,
     effort,
@@ -173,7 +192,7 @@ export async function chat(hub, args, { signal }, http, oneShot) {
     throwIfAborted(active);
     const session = sessionId
       ? hub.chats.get(keyOf(token))
-      : start(hub, account.id, { provider, mode, model, effort }, token);
+      : start(hub, account.id, { provider, mode, model, effort, ...localPolicy }, token);
     if (!session || session.id !== account.id) throw unavailable();
     if (sessionId) {
       verify(hub, session);
@@ -192,6 +211,8 @@ export async function chat(hub, args, { signal }, http, oneShot) {
     try {
       result = await session.stream.ask(input.prompt, active, {
         images: args.images,
+        videoInput: args.videoInput,
+        mediaPaths: args.mediaPaths,
         replay: input.replay,
         timeoutMs,
         beforeSubmit: () => verify(hub, session),
@@ -205,6 +226,9 @@ export async function chat(hub, args, { signal }, http, oneShot) {
       if (!recover) session.stream.close();
       const state = recover ? settle() : { closed: true };
       throw new LlmRouterError(error.message, {
+        ...(agent && result?.toolCalls
+          ? { toolCalls: result.toolCalls, deniedTools: result.deniedTools }
+          : {}),
         ...error.details,
         ...interrupted(),
         ...state,
@@ -238,7 +262,7 @@ export async function chat(hub, args, { signal }, http, oneShot) {
       ...result,
       ...reply,
       responsePath: saved.responsePath,
-      shell: "denied",
+      shell: agent ? "sandboxed" : "denied",
       ...settle(),
     };
   });

@@ -4,6 +4,8 @@ import { current } from "./hub/context.js";
 import { literalGrokPrompt } from "./grok-prompt.js";
 import { requestOwners } from "./hub/call-id-view.js";
 import { askLocal } from "./hub/local-chat.js";
+import { localWorkspace } from "./hub/local-agent.js";
+import { describeVideo } from "./hub/local-video.js";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -1258,7 +1260,7 @@ export async function tmuxAsk(options = {}) {
   }
 }
 
-// Send the original prompt and prepared attachments without CLI markers or file paths.
+// Attachments stay local unless the caller explicitly enables provider media.
 async function localHeadlessAsk(options) {
   const { account, hub } = current();
   if (account?.provider !== "local" || account.mode !== "local")
@@ -1269,29 +1271,43 @@ async function localHeadlessAsk(options) {
   throwIfAborted(options.signal);
   const timeoutMs = normalizeTimeout(options.timeoutMs, DEFAULT_HEADLESS_TIMEOUT_MS);
   const { inputPath, markdown } = await readInput(options, provider, hub.state);
+  const agent = options.permissions === "workspace";
   const metadata = {
     provider, nonce, mode: "headless", inputPath, inputMode: "http", imageCount: options.images?.length ?? 0,
+    ...(agent ? { permissions: "workspace" } : {}),
+    ...(options.videoInput ? { videoInput: options.videoInput } : {}),
     promptBytes: Buffer.byteLength(markdown), model: account.model, requestedModel: options.model ?? null,
     requestedEffort: options.effort ?? account.effort ?? undefined
   };
   return trackRequest(requestDirFor(provider, hub.state), metadata, async () => {
     const started = Date.now();
+    let result;
     try {
-      const result = await withHeadlessProgress({ displayName: "local model" }, options.onProgress, () => {
+      result = await withHeadlessProgress({ displayName: "local model" }, options.onProgress, () => {
         // Reading a prompt and reserving its nonce both yield after preflight.
         // Check the selected endpoint again immediately before the POST.
         const live = currentLocalAccount(hub, account);
         if (!live.enabled) throw new LlmRouterError("Local account was disabled before submission");
-        return askLocal(live, {
-          prompt: markdown, images: options.images, model: options.model, effort: options.effort, timeoutMs
-        }, options.signal);
+        const input = {
+          prompt: describeVideo(markdown, options.videoInput, options.mediaPaths),
+          images: options.images, model: options.model, effort: options.effort, timeoutMs
+        };
+        return agent
+          ? localWorkspace(hub, account, { ...input, cwd: options.cwd, hubMedia: options.hubMedia }, options.signal)
+          : askLocal(live,input,options.signal);
       });
       const response = await writeResponseFile({ provider, stateDir: hub.state, nonce, answer: result.answer });
       return publicResult({
-        ...metadata, ...result, success: true, elapsedMs: Date.now() - started,
+        ...metadata, ...result, success: result.success ?? true, elapsedMs: Date.now() - started,
         responsePath: response.responsePath, responseBytes: response.bytes
       });
     } catch (error) {
+      if (agent && result?.toolCalls)
+        throw new LlmRouterError("Saving the answer failed. Check toolCalls before retrying.", {
+          nonce, toolCalls: result.toolCalls, deniedTools: result.deniedTools, retryable: false
+        });
+      if (agent && error.details?.toolCalls)
+        throw new LlmRouterError(error.message, { ...error.details, nonce });
       if (error.name === "TimeoutError" || options.signal?.reason?.name === "TimeoutError")
         throw new LlmRouterError("Local chat timed out", { timedOut: true });
       throwIfAborted(options.signal);

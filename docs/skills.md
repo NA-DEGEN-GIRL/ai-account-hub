@@ -103,7 +103,7 @@ Windows 클라이언트에서 Ubuntu의 MCP를 SSH 터널로 사용하면 Window
 
 리소스 목록에는 배포된 여섯 스킬과 Markdown 참고 자료가 있습니다. 예를 들어 `account-hub://skills/hub-x-search/SKILL.md`를 읽으면 검색 지침만 반환됩니다. 기존 독립 실행형 `llm-router-mcp`에는 이 리소스가 없습니다.
 
-로컬 모델을 연결한 클라이언트는 `account-hub://skills/hub-soundgen/SKILL.md`를 모델에 제공하고 실제 MCP 호출을 실행할 수 있어야 합니다. 일반 `llm_headless_ask` 한 번으로는 도구가 실행되지 않습니다. 사운드 생성 시 프롬프트가 OpenAI로 전송되고 해당 로그인 계정의 사용량이 차감될 수 있습니다.
+도구 호출을 지원하는 로컬 모델에 Hub 미디어 작업을 맡기려면 `llm_chat` 또는 `llm_headless_ask`에 `provider: "local"`, `permissions: "workspace"`, 허용된 프로젝트의 절대 경로 `cwd`, `hubMedia: true`를 함께 전달합니다. 모델이 `workspace_skill`로 지침을 읽고 해당 도구를 호출할 수 있습니다. 실제 호출은 `toolCalls`로 확인하세요. 일반 로컬 대화에는 도구가 없습니다. 사운드 생성 시 프롬프트가 OpenAI로 전송되고 해당 로그인 계정의 사용량이 차감될 수 있습니다. [로컬 영상 입력과 권한 선택](../README.md#로컬-모델)
 
 - 효과음·환경음·연주곡에는 `sound_generate`, 녹음 조회에는 `sound_status`, 계정 선택에는 `hub_accounts`를 사용합니다.
 - 기존 녹음을 이어 만들 때는 `account-hub://skills/hub-soundgen/references/continuations.md`를 먼저 읽으세요. `sound_extend`는 이어 만들 작업을 예약합니다. 녹음을 만든 허브와 같은 컴퓨터에서 네이티브 Sound로 전송하는 절차도 지원해야 합니다.

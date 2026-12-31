@@ -9,7 +9,7 @@ Use `llm_chat` on Account Hub MCP for questions, reviews and narrow edits withou
 | `antigravity` (also `gemini`, `agy`, `google`) | Uses process-specific denial rules for commands, unsandboxed execution, MCP, file operations and web actions. A listed tool may still return a denial. |
 | `grok` (also `xai`) | Starts a private CLI with a deny-all tool hook. Hub checks that the tool and MCP server lists are empty and accepts a single completed text turn. It escapes `@` references so the CLI cannot silently attach a file. |
 | `muse` (also `meta`, `muse-code`, `musecode`) | Starts Muse Code with the empty preset, shell and write controls disabled, no project trust or Hub MCP connection. Hub checks the model event stream and rejects tool activity. Use a clean Muse profile without personal MCP servers or hooks. |
-| `local` | Sends chat messages to the registered loopback model without tools. Rejects unexpected tool calls and requires a complete response with `finish_reason: "stop"`. Hub cannot control tools implemented inside a separate model server. |
+| `local` | By default, sends chat messages to the registered loopback model without tools. Rejects unexpected tool calls and requires a complete response with `finish_reason: "stop"`. Only an explicit [local workspace](#local-video-and-workspace-tools) enables Hub tools. Hub cannot control tools implemented inside a separate model server. |
 
 Install Git on the Hub host for Grok and Muse Code. Each turn runs in a fresh private folder. The restriction relies on the CLI’s tool controls. Hub stops the process and withholds the answer if it sees unexpected tool activity or cannot verify the event stream. Never resend a restricted request through an agent. The standalone router keeps its existing interface.
 
@@ -97,9 +97,27 @@ The server and model must support images. Use up to 16 ordered PNG, JPEG or WebP
 
 Local chat sends the accumulated text to the same endpoint on each turn. Start a new conversation if the next input would take that history above 8 MiB. The server’s context window can be smaller. Hub does not truncate the discussion or add an output token limit. Changes to the local endpoint, model or default effort invalidate the old session.
 
+## Local video and workspace tools
+
+Choose the least access needed for the user's request. Both `llm_chat` and `llm_headless_ask` support the following local options.
+
+| Task | What to send with `provider: "local"` and the question | What the model receives |
+| --- | --- | --- |
+| Inspect a clip locally | `videoPath` with an absolute host path | Ordered visual samples and source timestamps. No audio. |
+| Work inside a project | `permissions: "workspace"` and an absolute project `cwd` | `workspace_read`, `workspace_write`, `workspace_run`, `workspace_skill`, `hub_accounts` |
+| Use a requested Hub media service | The project options plus `hubMedia: true` | Also enables media generation, editing, analysis and status tools. These can send content to other providers and consume quota. |
+
+For local sampling, install `ffmpeg` and `ffprobe` on the Hub host. Supply one MP4 or WebM up to 512 MiB. Choose either `videoPath` or `images`. Optional `startSeconds` and `endSeconds` select a half-open interval in the original clip. `frameCount` defaults to 8 and accepts 1–16. To fit servers limited to four images, Hub groups more than four frames into contact sheets. Read each sheet left to right, top to bottom, skipping unused cells. `imageCount` counts images sent. `videoInput` gives the grid size (`rows`, `columns`), frame times (`sampleSeconds`) and `audioIncluded: false`. Sparse footage may produce repeated samples. A failed decode or rejected vision request stops the turn.
+
+Ask for `video_understand` with `hubMedia: true` and the full path in the prompt for sound, motion or detailed timing. This also works with a text-only model that supports tool calls. When combining local attachments with media access, the model receives their paths for use with the requested service. The model decides which tools to call. Verify the returned `toolCalls` before relying on its answer. No local agent receives `llm_*` tools.
+
+Local workspaces require a server that supports Chat Completions function calls. Choose chat mode and omit `files` and `editPath`. For every follow-up, repeat the same `permissions`, `cwd` and `hubMedia` with the private `sessionId`. Start a separate chat to change access. A plain close needs only the provider, handle and `action: "close"`. Local models do not use tmux.
+
+Hub runs tools sequentially. Each turn permits 32 model rounds, 64 tool calls and 8 MiB of intermediate messages and tool results, subject to the request deadline. The model server can have smaller limits. Hub keeps only conversation text and compact execution receipts between turns. If a turn stops after an action, check `toolCalls`, error `details.toolCalls` or `llm_requests` and look up any media job before retrying. Closing a chat does not undo completed actions.
+
 ## Project agents
 
-For work that needs project access or Hub media, call `llm_headless_ask` once or use a named tmux session. The workspace option is available to managed `codex`, `claude`, `antigravity`, `grok` and `muse` agents. All five default to `scoped`, which follows the CLI’s own permissions. File access can extend beyond the current folder in that mode. Choose `workspace` to use Hub’s project file tools and command sandbox. The `llm_chat` modes above remain separate.
+For the managed CLIs `codex`, `claude`, `antigravity`, `grok` and `muse`, call `llm_headless_ask` once or use a named tmux session. All five default to `scoped`, which follows the CLI’s own permissions. File access can extend beyond the current folder in that mode. Choose `workspace` to use Hub’s project file tools and command sandbox. CLI providers keep `llm_chat` restricted. The local model uses the same project boundary through the entry points above.
 
 1. Set `permissions` to `workspace` and `cwd` to an existing, absolute project directory on the Hub host. Choose a permitted folder under `AI_HUB_WORKSPACES`, the stdio working directory or a project subfolder in the Hub exchange. Never select a drive, user home or the shared exchange root.
 2. For tmux, repeat the provider, session name, permission and folder on each start, ask or send. The pane runs a managed turn handler that resumes the provider conversation. A different project or permission requires a fresh session. A wait uses the existing nonce.
