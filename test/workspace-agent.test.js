@@ -17,6 +17,7 @@ import {
   unresolvedCalls,
 } from "../src/hub/workspace-agent.js";
 import { workspaceTools } from "../src/hub/workspace-tools.js";
+import { commandDenied } from "../src/hub/workspace-run.js";
 import { checkProject } from "../src/hub/paths.js";
 import { hubSkills, readSkillFile } from "../src/hub/skills.js";
 import { IS_WINDOWS, npmShim } from "./helpers.js";
@@ -74,8 +75,22 @@ test("use the canonical Hub home for project tools while still rejecting redirec
   assert.equal(checkProject(alias, project), await fs.realpath(cwd));
   assert.throws(() => checkProject(alias, alias.exchange));
   assert.throws(() => checkProject(alias, hub.canonicalHome));
+  assert.throws(() => checkProject(hub, path.join(hub.canonicalHome, "state")), /specific permitted/);
   await fs.symlink(hub.exchange, path.join(cwd, "redirect"), IS_WINDOWS ? "junction" : "dir");
   assert.throws(() => checkProject(alias, path.join(project, "redirect")));
+});
+
+test("permission resolution honors explicit restrictions and normalizes managed aliases", async (t) => {
+  const { hub } = await setup(t);
+  assert.equal(resolvePermissions("codex", "scoped"), "scoped");
+  assert.throws(() => resolvePermissions("codex", "workspace"), /managed Hub/);
+  withHub(hub, () => {
+    for (const id of ["agy", "openai", "local"]) {
+      assert.equal(resolvePermissions(id), "scoped");
+      assert.equal(resolvePermissions(id, "workspace"), "workspace");
+      assert.throws(() => resolvePermissions(id, "full"));
+    }
+  });
 });
 
 test("only designated agents can explicitly select workspace, with their own absolute project", async (t) => {
@@ -122,6 +137,24 @@ test("only designated agents can explicitly select workspace, with their own abs
   }
   const d = await call("llm_chat", { provider: "claude", permissions: "workspace", markdown: "no shell" });
   assert.equal(d.isError, true);
+  assert.equal((await call("llm_requests", {})).total, 0);
+});
+
+test("tmux never silently drops local media restrictions or attachments", async (t) => {
+  const { call, cwd } = await setup(t);
+  for (const tool of ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"]) {
+    for (const [key, value] of [["hubMedia", false], ["hub_media", false], ["images", ["ref.png"]]]) {
+      const result = await call(tool, {
+        provider: "codex",
+        permissions: "workspace",
+        cwd,
+        markdown: "No submission",
+        [key]: value,
+      });
+      assert.equal(result.isError, true);
+      assert.match(JSON.stringify(result), new RegExp(key));
+    }
+  }
   assert.equal((await call("llm_requests", {})).total, 0);
 });
 
@@ -363,6 +396,8 @@ test(
         `
       const fs = require("node:fs");
       const assert = require("node:assert/strict");
+      const scratch = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "test-"));
+      fs.rmdirSync(scratch);
       fs.writeFileSync("result.txt", fs.readFileSync("source.txt"));
       assert.throws(() => fs.readFileSync("../sibling.txt"));
       assert.throws(() => fs.appendFileSync("../sibling.txt", "changed"));
@@ -373,11 +408,51 @@ test(
       ],
     });
     assert.equal(result.exitCode, 0, JSON.stringify(result));
+    assert.equal((await fs.readdir(cwd)).some((file) => file.startsWith(".hub-tmp-")), false);
     assert.equal(await fs.readFile(path.join(cwd, "result.txt"), "utf8"), "private file body");
     assert.equal(await fs.readFile(outside, "utf8"), "sentinel");
     assert.equal(await fs.readFile(path.join(cwd, "nested", ".env"), "utf8"), "protected");
   },
 );
+
+test("command output must contain a diagnostic, not just a quoted permission or errno", () => {
+  const check = (stdout, exitCode = 1) => commandDenied({ stdout, stderr: "", exitCode });
+  assert.equal(check("not ok 1 - maps EACCES to 403"), false);
+  assert.equal(check("test failed: permission denied is translated"), false);
+  assert.equal(check("Error: EPERM: operation not permitted, open 'foo'"), true);
+  assert.equal(check("Error: EACCES: permission denied, open 'foo'"), true);
+  assert.equal(check("cat: file: Permission denied"), true);
+  assert.equal(check("cat: file: Permission denied", 0), false);
+});
+
+test("workspace_write enforces the UTF-8 read limit before opening the destination", async (t) => {
+  const { call, cwd } = await setup(t, true);
+  for (const file of ["source.txt", "absent.txt"]) {
+    const result = await call("workspace_write", { path: file, text: "한".repeat(200000) });
+    assert.equal(result.isError, true);
+    assert.match(result.error, /512 KiB/);
+  }
+  assert.equal(await fs.readFile(path.join(cwd, "source.txt"), "utf8"), "private file body");
+  await assert.rejects(fs.stat(path.join(cwd, "absent.txt")), { code: "ENOENT" });
+});
+
+test("only a verified retry can supersede a failed write or a submitted job", async (t) => {
+  const { call, audit } = await setup(t, true);
+  await call("workspace_write", { path: "absent/file.txt", text: "one" });
+  await call("workspace_write", { path: "output.txt", text: "two" });
+  const log = await fs.readFile(audit, "utf8");
+  assert.doesNotMatch(log, /absent|output\.txt/);
+  const calls = mergeReceipts(log.trim().split("\n").map(JSON.parse));
+  const run = { code: 0, finishedResponse: true, toolCalls: calls };
+  assert.equal(workspaceOutcome(run).status, "partial");
+  assert.equal(unresolvedCalls(calls.map(({ targetId, ...call }) => call)), true);
+  const retry = { ...calls[0], status: "completed" };
+  assert.equal(workspaceOutcome({ ...run, toolCalls: [...calls, retry] }).success, true);
+  const launched = { tool: "image_generate", status: "pending", nonce: "demo-123" };
+  const other = { tool: "video_status", status: "completed", nonce: "demo-123" };
+  assert.equal(unresolvedCalls([launched, other]), true);
+  assert.equal(unresolvedCalls([launched, { ...other, tool: "image_status" }]), false);
+});
 
 test("interleaved calls keep an unfinished tool visible after another job completes", () => {
   const start = { id: "a", tool: "image_generate", status: "started" };
@@ -429,6 +504,10 @@ test("native read denials preserve evidence of completed work without reporting 
   assert.equal(workspaceOutcome({ ...run, toolCalls: run.toolCalls.slice(0, 1) }).status, "blocked");
   assert.equal(workspaceOutcome({ ...run, timedOut: true }).status, "timed_out");
   assert.equal(workspaceOutcome({ ...run, cancelled: true }).status, "cancelled");
+  assert.equal(workspaceOutcome({ ...run, timedOut: true }).code, undefined);
+  assert.equal(workspaceOutcome({ ...run, cancelled: true }).code, undefined);
+  assert.match(workspaceOutcome({ ...run, timedOut: true }).error, /Do not repeat/);
+  assert.equal(workspaceOutcome({ ...run, status: "partial", finishedResponse: false }).status, "blocked");
   const denied = { tool: "workspace_read", status: "denied" };
   assert.equal(workspaceOutcome({ ...run, toolCalls: [...run.toolCalls, denied] }).status, "blocked");
   const launch = { tool: "video_generate", status: "pending", nonce: "job-123" };

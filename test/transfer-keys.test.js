@@ -271,6 +271,36 @@ test("only one copy of a repeated source value is selectable, and missing or loc
   assert.deepEqual(from.db.prepare("SELECT * FROM lease").all(), []);
 });
 
+test("an unavailable stored destination key cannot be bypassed by a new transfer", async (t) => {
+  const { from, to } = pair(t);
+  await add(from, "source", first);
+  await add(to, "existing", second);
+  const earlier = await plan(from, to, ["source"]);
+  const packet = await earlier.prepareWith();
+  rmSync(file(to, "existing"));
+  const later = await plan(from, to, ["source"]);
+  assert.equal(later.rows[0].status, "busy");
+  await assert.rejects(later.prepareWith(), /changed/);
+  await assert.rejects(receive(to, earlier.target, packet), /changed/);
+  // Even an older preview with neither the digest nor a busy flag must fail.
+  const unavailable = { ...later.target, accounts: later.target.accounts.map(a => ({ ...a, busy: false })) };
+  await assert.rejects(receive(to, unavailable, packet), /changed/);
+  assert.deepEqual(to.list().map(a => a.id), ["existing"]);
+});
+
+test("an occupied credential probe reports busy and releases the transfer lease", async (t) => {
+  const { from, to } = pair(t);
+  await add(from, "source", first);
+  const selected = await plan(from, to, ["source"]);
+  const release = acquire(from, "probe:source");
+  try {
+    await assert.rejects(selected.prepareWith(), { message: "busy" });
+  } finally {
+    release();
+  }
+  assert.deepEqual(from.db.prepare("SELECT * FROM lease").all(), []);
+});
+
 test("stale previews fail even when a file or environment value changes outside the Hub", async (t) => {
   const { from, to } = pair(t);
   await add(from, "stored", first);

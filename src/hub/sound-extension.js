@@ -248,7 +248,13 @@ export async function finishExtension(hub, nonce, raw, io) {
       const content = Array.isArray(raw?.content)
         ? raw.content.filter((block) => block?.type === "text" && typeof block.text === "string")
         : [];
-      const r = receipt({ content, isError: raw?.isError, structuredContent: raw?.structuredContent });
+      // Keep the completion signal without retaining a caller-supplied URI.
+      const linked = Array.isArray(raw?.content) && raw.content.some((block) => block?.type === "resource_link");
+      const r = receipt({
+        content: linked ? [...content, { type: "resource_link" }] : content,
+        isError: raw?.isError,
+        structuredContent: raw?.structuredContent,
+      });
       const blocked = ["moderation_blocked", "content_policy_violation"].includes(r.status);
       const duplicate =
         r.id &&

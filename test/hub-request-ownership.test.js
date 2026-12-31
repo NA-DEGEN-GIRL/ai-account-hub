@@ -178,6 +178,31 @@ test("tmux reads and request history are scoped to the registration, including a
   );
 });
 
+test("an ended tmux turn exposes only its own unconfirmed file reply without claiming completion", async (t) => {
+  const hub = await setup(t);
+  const provider = "claude", sessionName = "gone";
+  const account = hub.add({ id: "reader", provider });
+  const dir = requestDirFor(provider, hub.state);
+  for (const outputMode of ["file", "pane"]) {
+    const nonce = "gone-" + outputMode;
+    await withAccount(hub, account, async () => {
+      const record = await reserveRequest(dir, { provider, mode: "tmux", nonce, sessionName, outputMode });
+      await fs.writeFile(path.join(dir, nonce + ".answer.md"), "Interrupted reply\n");
+      await finishRequest(dir, record, { sessionEnded: true });
+    });
+    const args = { provider, sessionName, nonce, account: account.id };
+    const response = await dispatch(hub, "llm_tmux_wait", args, {}, waitForResponse);
+    assert.equal(response.status, "session_ended");
+    assert.equal(response.completed, false);
+    assert.equal(response.retryable, false);
+    assert.equal(response.answer, outputMode === "file" ? "Interrupted reply" : null);
+    if (outputMode === "file") {
+      assert.equal(response.answerComplete, false);
+      assert.match(response.warning, /before retrying/);
+    }
+  }
+});
+
 test("unstamped legacy requests need evidence of the same registration before their start", async (t) => {
   const hub = await setup(t);
   const { id, provider } = hub.add({ provider: "claude", id: "existing" });

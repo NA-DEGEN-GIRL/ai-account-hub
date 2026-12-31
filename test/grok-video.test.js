@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { generateGrokVideo } from "../src/grok-video.js";
+import { saveGrokVideo } from "../src/video-files.js";
 import { videoStatus } from "../src/video-jobs.js";
 import { LlmRouterError } from "../src/core.js";
 import { tempDir } from "./helpers.js";
@@ -166,6 +167,21 @@ test("Grok recovers a verified completed call after a timeout and checks the sav
     (error) => error.details.code === "IDEMPOTENCY_CONFLICT");
 });
 
+test("a text-only Grok video preserves its MP4 but reports missing submission settings", async (t) => {
+  const { stateDir } = await setup(t);
+  for (const value of [undefined, "{}"]) {
+    const options = { stateDir, prompt: "a fox", aspectRatio: "16:9", idempotencyKey: "no-settings-" + (value ? "partial" : "absent") };
+    const video = await generateGrokVideo(options, simulate(({ event }) => {
+      event.tool_call.function.arguments = value;
+    }));
+    assert.deepEqual(await fs.readFile(video.videoPath), clip);
+    for (const response of [video, await generateGrokVideo(options, assert.fail)]) {
+      assert.deepEqual(response.grokReceipt.unverifiedSettings, ["prompt", "duration", "aspect_ratio", "resolution"]);
+      assert.match(response.warning, /did not confirm/);
+    }
+  }
+});
+
 test("Grok does not recover a mismatched completed event even when it leaves a valid clip", async (t) => {
   const { stateDir, ref } = await setup(t);
   const options = { stateDir, prompt: "a fox", referenceImages: [ref], idempotencyKey: "mismatch" };
@@ -236,6 +252,25 @@ test("only a proven launch failure frees a video key for an explicit retry", asy
   assert.equal(result.success, true);
   assert.equal((await videoStatus({ stateDir, nonce: failed })).status, "failed_not_submitted");
   assert.equal((await generateGrokVideo(options, assert.fail)).nonce, result.nonce);
+});
+
+test("only an interrupted private Grok publication link can be removed during recovery", async (t) => {
+  const { stateDir } = await setup(t);
+  const media = { path: path.join(stateDir, "native.mp4"), filename: "native.mp4" };
+  const target = path.join(stateDir, "grok.mp4");
+  const tmp = path.join(stateDir, ".grok-50a73c9c-b6d4-476e-b7d7-271958381f48.tmp");
+  const other = path.join(stateDir, "unrelated.tmp");
+  await fs.writeFile(media.path, clip);
+  await fs.writeFile(target, clip);
+  await fs.link(target, other);
+  await assert.rejects(saveGrokVideo(media, stateDir, 0, stateDir));
+  assert.deepEqual(await fs.readFile(other), clip);
+  await fs.rename(other, tmp);
+  const copy = await saveGrokVideo(media, stateDir, 0, stateDir);
+  assert.equal(copy.videoPath, target);
+  assert.deepEqual(await fs.readFile(copy.videoPath), clip);
+  await assert.rejects(fs.stat(tmp), { code: "ENOENT" });
+  assert.equal((await fs.stat(target)).nlink, 1);
 });
 
 test("an interrupted Grok copy leaves the destination available for local recovery", async (t) => {

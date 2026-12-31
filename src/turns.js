@@ -20,8 +20,19 @@ async function compareAndSet(runTmux, sessionName, previous, next, option = OPTI
   const result = await runTmux([
     "set-option", "-t", target, "-F", option, format, ";",
     "display-message", "-t", target, "-p", current
-  ], { timeoutMs: 15000 });
+  ]);
   return result.stdout.trim();
+}
+
+// Use runTmux's platform timeout. If the server applied the claim but its
+// response was lost, undo only our own token before reporting the failure.
+async function claimOption(runTmux, sessionName, previous, token, option) {
+  try {
+    return await compareAndSet(runTmux, sessionName, previous, token, option);
+  } catch (error) {
+    await compareAndSet(runTmux, sessionName, token, "", option).catch(() => {});
+    throw error;
+  }
 }
 
 export function busy(sessionName, active) {
@@ -34,7 +45,7 @@ export function busy(sessionName, active) {
 export async function claimTurn(runTmux, sessionName, provider, nonce) {
   validateNonce(nonce);
   const token = provider + "/" + nonce + "/" + randomUUID();
-  const value = await compareAndSet(runTmux, sessionName, "", token);
+  const value = await claimOption(runTmux, sessionName, "", token, OPTION);
   if (value !== token) throw busy(sessionName, parseTurn(value));
   return parseTurn(value);
 }
@@ -50,7 +61,7 @@ export async function claimDialog(runTmux, sessionName) {
   const option = "@llm_router_dialog";
   const token = process.pid + "/" + randomUUID();
   const cas = (from, to) => compareAndSet(runTmux, sessionName, from, to, option);
-  const current = await cas("", token);
+  const current = await claimOption(runTmux, sessionName, "", token, option);
   if (current !== token) {
     const match = /^(\d+)\/[a-f0-9-]{36}$/.exec(current);
     if (!match) return null;
@@ -58,7 +69,7 @@ export async function claimDialog(runTmux, sessionName) {
       process.kill(Number(match[1]), 0);
       return null;
     } catch (error) {
-      if (error.code !== "ESRCH" || await cas(current, token) !== token) return null;
+      if (error.code !== "ESRCH" || await claimOption(runTmux, sessionName, current, token, option) !== token) return null;
     }
   }
   return () => cas(token, "");

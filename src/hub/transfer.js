@@ -4,10 +4,10 @@ import { setImmediate as pollIO } from "node:timers/promises";
 import { z } from "zod";
 import { identityTimeoutMs, readIdentity } from "./identity.js";
 import { accountId, accountInput, cliProviders as providers } from "./store.js";
-import { acquire, serialized, withStableLogin, withCliUse } from "./locks.js";
+import { acquire, BusyError, serialized, withStableLogin, withCliUse } from "./locks.js";
 import { emailKey, fingerprint, installLogin, loginDescriptor, selectedLogin } from "./transfer-login.js";
 import { snapshotTransferSettings, applyTransferSettings } from "./transfer-settings.js";
-import { importPrivateKey, resolveApiKey, storedKeyValue } from "./private-keys.js";
+import { importPrivateKey, isPrivateKeyRef, resolveApiKey, storedKeyValue } from "./private-keys.js";
 import {
   compareSettings,
   digest,
@@ -108,6 +108,9 @@ function readApiKey(hub, account, env) {
 }
 function currentKeyDigest(hub, account, env) {
   const value = readApiKey(hub, account, env);
+  // A missing private key can reappear under the same registration. Never
+  // approve a duplicate check while that stored value is unavailable.
+  check(value || !isPrivateKeyRef(account.keyRef));
   return value ? apiKeyDigest(account.provider, value) : null;
 }
 export async function inventory(hub, source = false, env = process.env, includeSettings = true) {
@@ -133,7 +136,10 @@ export async function inventory(hub, source = false, env = process.env, includeS
         try {
           key = await withStableLogin(hub, a, () => {
             const value = readApiKey(hub, a, env);
-            if (!value) return null;
+            if (!value) {
+              if (!source && isPrivateKeyRef(a.keyRef)) busy = true;
+              return null;
+            }
             // An old label can contain a subsequently assigned key. Never
             // echo the value in a preview, target ID, result, or saved label.
             if (alias.includes(value)) alias = "";
@@ -392,6 +398,9 @@ export async function prepare(hub, source, target, destination, request, env = p
           },
           2000,
         );
+      } catch (error) {
+        if (error instanceof BusyError) throw new TransferError("busy");
+        throw error;
       } finally {
         release();
       }

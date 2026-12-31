@@ -332,6 +332,20 @@ test("auto cannot submit twice on concurrent calls, unknown result, cancellation
   }
 });
 
+test("an unavailable fallback preserves the original Muse job error and nonce", async (t) => {
+  const { args } = await fixture(t);
+  const first = new LlmRouterError("Muse did not submit", { nonce: "test-muse-job", retryable: true });
+  const second = new LlmRouterError("Grok did not submit", { nonce: "test-grok-job" });
+  for (const cause of [undefined, second]) {
+    const attempts = [];
+    await assert.rejects(routeVideo(args, async (provider) => {
+      attempts.push(provider);
+      throw new NoAvailableAccount(provider, "unavailable", { cause: provider === "muse" ? first : cause });
+    }), (error) => error === (cause ?? first));
+    assert.deepEqual(attempts, ["muse", "grok"]);
+  }
+});
+
 test("disabled Muse and explicit pins respect routing boundaries, including exclusion", async (t) => {
   const { h, args } = await fixture(t);
   h.setRoute({

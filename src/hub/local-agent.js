@@ -8,10 +8,10 @@ import { currentLocalAccount } from "../providers.js";
 import { LlmRouterError } from "../runtime.js";
 import { environment } from "./context.js";
 import { completeLocal, localUserMessage } from "./local-chat.js";
+import { unresolvedTools } from "./workspace-receipts.js";
 import { mediaTools, workspaceTools } from "./workspace-tools.js";
 import {
   mergeReceipts,
-  unresolvedCalls,
   workspaceOutcome,
   workspaceServer,
   workspaceInstructions,
@@ -162,8 +162,8 @@ async function runLoop(client, live, input, signal, state) {
         .map((p) => p.text)
         .join("\n");
       if (!content) throw error("LOCAL_TOOL_INVALID", "Workspace returned no text receipt.");
-      // Never let a later operation on another file erase an earlier failure.
-      if (result.isError) state.failed.add(action.name);
+      // SDK validation errors can precede the server's audit handler.
+      if (result.isError) state.errors.push(action.name);
       state.inFlight = null;
       bytes += Buffer.byteLength(content);
       if (bytes > maxBytes)
@@ -203,17 +203,18 @@ export async function localWorkspace(hub, account, input, parent) {
   const login = hub.loginRevision(account.id);
   function live() {
     signal.throwIfAborted();
+    // Check the pin before chat verification closes the stream. Closing it
+    // aborts this signal and would misreport an account change as a cancellation.
+    if (revision !== hub.registration(account.id) || login !== hub.loginRevision(account.id) || !hub.get(account.id).enabled)
+      throw error("LOCAL_ACCOUNT_CHANGED", "Local account changed. Answer withheld. No further actions were taken.");
     input.beforeSubmit?.();
-    const a = currentLocalAccount(hub, account);
-    if (!a.enabled || revision !== hub.registration(account.id) || login !== hub.loginRevision(account.id))
-      throw error("LOCAL_ACCOUNT_CHANGED", "Local account changed. No further actions were taken.");
-    return a;
+    return currentLocalAccount(hub, account);
   }
   live();
   const base = await createAgentDirectory(path.join(hub.state, "workspace-agents"));
   const audit = path.join(base, "calls.jsonl");
   const client = new Client({ name: "hub-local-agent", version: "1" });
-  const state = { deadline: Date.now() + input.timeoutMs, denied: new Set(), failed: new Set(), usage: {} };
+  const state = { deadline: Date.now() + input.timeoutMs, denied: new Set(), errors: [], usage: {} };
   let answer,
     failure,
     ready = false,
@@ -247,7 +248,12 @@ export async function localWorkspace(hub, account, input, parent) {
     cleanupPending = !(await removeAgentDirectory(base));
   }
   for (const call of calls) if (call.status === "denied") state.denied.add(call.tool);
-  if (state.inFlight) state.failed.add(state.inFlight);
+  const failed = unresolvedTools(calls);
+  for (const name of new Set(state.errors)) {
+    const recorded = calls.filter((c) => c.tool === name && ["failed", "denied"].includes(c.status));
+    if (recorded.length < state.errors.filter((tool) => tool === name).length) failed.add(name);
+  }
+  if (state.inFlight) failed.add(state.inFlight);
   const denied = [...state.denied];
   const timedOut =
     signal.reason?.name === "TimeoutError" ||
@@ -259,9 +265,9 @@ export async function localWorkspace(hub, account, input, parent) {
     code: failure ? 1 : 0,
     workspaceUnavailable: !ready,
     finishedResponse: ready && !invalid && !failure && !!answer,
-    protocolError: invalid || !answer || unresolvedCalls(calls) || state.failed.size > 0,
+    protocolError: invalid || !answer || failed.size > 0,
     ...(denied.length ? { permissionDenials: { count: denied.length, tools: denied } } : {}),
-    ...(state.failed.size ? { failedTools: [...state.failed].filter((t) => !state.denied.has(t)) } : {}),
+    ...(failed.size ? { failedTools: [...failed].filter((t) => !state.denied.has(t)) } : {}),
     confirmedModel: answer?.model,
     toolCalls: calls,
     cleanupPending,

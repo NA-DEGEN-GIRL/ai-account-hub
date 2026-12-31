@@ -192,7 +192,12 @@ export async function generateGrokVideo(options = {}, run = runCommand, readRece
           details.jobCompleted = true;
           try {
             checkImages(request, completed.args, cwd);
-            job.record.grokReceipt = { source: "grok.stream", changedSettings: settingsDifferences(request, completed.args) };
+            const missing = settingFields.filter(key => request[key] != null && completed.args?.[key] == null);
+            job.record.grokReceipt = {
+              source: "grok.stream",
+              changedSettings: settingsDifferences(request, completed.args),
+              ...(missing.length ? { unverifiedSettings: missing } : {})
+            };
             noteGrokCompletion(job, completed.media, details.videoTool);
           } catch (error) {
             completionError = error;

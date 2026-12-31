@@ -58,8 +58,12 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
     stop.throwIfAborted();
     if (/CERT|TLS|SSL|SELF_SIGNED/.test(error.code)) throw Error("Local model TLS verification failed");
     if (error.code?.startsWith("HPE_")) throw Error("Invalid HTTP from local model server");
-    if (error.code === "ECONNREFUSED" && (!error.errors || error.errors.every((e) => e.code === "ECONNREFUSED")))
-      throw Error("Local model server unavailable. Check the Base URL and the running server.");
+    if (error.code === "ECONNREFUSED" && (!error.errors || error.errors.every((e) => e.code === "ECONNREFUSED"))) {
+      const message = "Local model server unavailable. Check the Base URL and the running server.";
+      if (data?.tools?.length)
+        throw new LlmRouterError(message, { code: "LOCAL_SERVER_UNAVAILABLE", retryable: false });
+      throw Error(message);
+    }
     throw Error("Local model connection interrupted");
   });
   try {
@@ -85,6 +89,8 @@ async function request(baseUrl, path, data, signal, timeoutMs) {
           code: "LOCAL_TOOLS_REJECTED",
           retryable: false,
         });
+      if (data?.tools?.length)
+        throw new LlmRouterError(status, { code: "LOCAL_SERVER_HTTP", retryable: false });
       throw Error(status);
     }
     const chunks = [];

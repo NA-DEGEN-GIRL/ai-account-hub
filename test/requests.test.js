@@ -6,7 +6,7 @@ import test from "node:test";
 import {
   buildTmuxArgv, headlessAsk, listProviders, resolveEffort, resolveModel, pruneState, writeInputFile
 } from "../src/core.js";
-import { listRequests, reserveRequest } from "../src/history.js";
+import { finishRequest, getRequest, listRequests, reserveRequest } from "../src/history.js";
 import { installFakeClis, tempDir } from "./helpers.js";
 
 test("provider-specific effort is explicit on native headless and persistent commands", async (t) => {
@@ -30,6 +30,26 @@ test("provider-specific effort is explicit on native headless and persistent com
   const history = await listRequests({ stateDir, mode: "headless", status: "completed", limit: 2 });
   assert.equal(history.total, 5);
   assert.equal(history.requests.length, 2);
+});
+
+test("late tmux waiters preserve terminal workspace receipts when the pane closes", async (t) => {
+  const stateDir = await tempDir(t, "router-history-");
+  const dir = path.join(stateDir, "requests", "claude");
+  for (const status of ["partial", "blocked", "failed", "cancelled", "timed_out"]) {
+    const nonce = "late-wait-" + status;
+    const record = await reserveRequest(dir, {
+      provider: "claude", mode: "tmux", sessionName: "guard", permissions: "workspace", nonce
+    });
+    const toolCalls = [{ tool: "workspace_write", status: "completed" }];
+    await finishRequest(dir, record, { status, toolCalls });
+    for (const late of [{ sessionEnded: true }, { completed: true }, { status: "awaiting_approval" }]) {
+      await finishRequest(dir, record, late);
+      const saved = await getRequest(dir, nonce);
+      assert.equal(saved.status, status);
+      assert.deepEqual(saved.toolCalls, toolCalls);
+      assert.equal(saved.toolSummary.workspace_write.completed, 1);
+    }
+  }
 });
 
 test("legacy artifacts and cross-mode reservations reject overwrites before a provider runs", async (t) => {

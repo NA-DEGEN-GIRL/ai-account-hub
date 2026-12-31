@@ -13,6 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -34,6 +35,28 @@ const account = { id: "api", provider: "codex", mode: "key", key: original };
 const change = { id: account.id, confirm: true };
 const replacement = { ...change, key: rotated };
 const win = process.platform === "win32";
+
+test("Windows removes unrelated explicit grants on a dedicated Hub home", { skip: !win }, (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "hub-acl-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const home = path.join(root, "team's [test] & hub");
+  mkdirSync(home);
+  execFileSync("icacls.exe", [home, "/grant", "*S-1-1-0:(OI)(CI)R"], { windowsHide: true });
+  const hub = new Hub(home);
+  try {
+    const file = path.join(home, "service.env");
+    writeFileSync(file, "TEST=example\n");
+    for (const target of [home, file, path.join(home, "hub.sqlite")]) {
+      const rules = path.join(root, "acl.txt");
+      execFileSync("icacls.exe", [target, "/save", rules, "/q"], { windowsHide: true });
+      const sddl = readFileSync(rules, "utf16le");
+      assert.match(sddl, /;;;SY\)/);
+      assert.doesNotMatch(sddl, /;;;WD\)|;;;S-1-1-0\)/);
+    }
+  } finally {
+    hub.close();
+  }
+});
 
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), "hub-private-keys-"));

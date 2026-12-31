@@ -278,6 +278,74 @@ test("a dropped pending lookup backs off and recovers the original without rende
   assert.deepEqual(calls[1].args, calls[2].args);
 });
 
+test("an ambiguous lookup error preserves the pending task but a terminal error stops polling", async (t) => {
+  const transient = { isError: true, content: [{ type: "text", text: "Upstream timeout" }] };
+  const terminal = { ...result("failed"), isError: true };
+  for (const lookup of [transient, terminal]) {
+    const { hub, calls, run, status } = setup(t, [result("pending", { poll_after_seconds: 23 }), lookup, done]);
+    await run();
+    const due = () => hub.db.exec("UPDATE recovery SET details=json_set(details,'$.nextCheck',0)");
+    due();
+    const job = await status();
+    if (lookup === transient) {
+      assert.equal(job.status, "pending");
+      assert.equal(job.pollAfterSeconds, 23);
+      assert.equal((await status()).status, "pending");
+      assert.equal(calls.length, 2);
+      due();
+      assert.equal((await status()).status, "completed");
+    } else {
+      assert.equal(job.status, "failed");
+      assert.equal((await status()).status, "failed");
+      assert.equal(calls.length, 2);
+    }
+    assert.equal(calls.filter((c) => c.tool === "sound.generate_audio").length, 1);
+  }
+});
+
+test("cancelling a pending download leaves the saved task recoverable without another generation", async (t) => {
+  const { hub, io, run, status, calls } = setup(t, [result("pending"), done, done]);
+  const { nonce } = await run();
+  hub.db.exec("UPDATE recovery SET details=json_set(details,'$.nextCheck',0)");
+  const controller = new AbortController();
+  const save = io.save;
+  io.save = () => {
+    controller.abort();
+    return { wav: false, state: false };
+  };
+  await assert.rejects(soundStatus(hub, { nonce }, controller.signal, io), { name: "AbortError" });
+  assert.equal(calls.length, 2);
+  io.save = save;
+  const recovered = await status();
+  assert.equal(recovered.status, "completed");
+  assert.equal(recovered.nonce, nonce);
+  assert.deepEqual(calls.map((c) => c.tool), ["sound.generate_audio", "sound.get_audio_result", "sound.get_audio_result"]);
+});
+
+test("cancellation during a one-off status read leaves the original task recoverable", async (t) => {
+  for (const state of ["unknown", "completed"]) {
+    const { hub, io, run, status, calls } = setup(t, [result("pending"), done]);
+    const { nonce } = await run();
+    hub.db.prepare("UPDATE recovery SET details=json_set(details,'$.state',?,'$.nextCheck',0)").run(state);
+    hub.db.exec("UPDATE job SET state='unknown'");
+    const controller = new AbortController();
+    const open = io.open;
+    io.open = async () => ({
+      ...await open(),
+      call(tool, input) {
+        assert.equal(tool, "sound.get_audio_result");
+        assert.equal(input.task_id, id);
+        controller.abort();
+        controller.signal.throwIfAborted();
+      },
+    });
+    await assert.rejects(soundStatus(hub, { nonce }, controller.signal, io), { name: "AbortError" });
+    io.open = open;
+    assert.equal((await status()).status, "completed");
+    assert.deepEqual(calls.map((c) => c.tool), ["sound.generate_audio", "sound.get_audio_result"]);
+  }
+});
+
 test("pending lookup can resume after a failed connection or an old checking checkpoint", async (t) => {
   const { hub, calls, run, status, io } = setup(t, [result("pending"), done]);
   await run();
@@ -319,7 +387,7 @@ test("cancelling a Sound export preserves the last result and its completion tim
   const original = io.export;
   io.export = () => {
     controller.abort();
-    controller.signal.throwIfAborted();
+    return { wavPath: "checked.wav", seconds: 2.5, warnings: ["MP3 unavailable"] };
   };
   await assert.rejects(soundStatus(hub, { idempotencyKey: key }, controller.signal, io), { name: "AbortError" });
   assert.deepEqual(read(), before);

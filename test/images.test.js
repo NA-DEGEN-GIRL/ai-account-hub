@@ -603,6 +603,11 @@ test("paid native output survives CLI failure and status can recover a PNG deliv
     const dir = path.join(current().env.CODEX_HOME, "generated_images", thread);
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, "exec-result.png"), png);
+    const pending = path.join(h.state, "images", r.nonce, "image.pending");
+    await fs.writeFile(pending, Buffer.from("unrelated"));
+    assert.equal((await imageStatus(h, { nonce: r.nonce })).status, "unknown");
+    assert.equal(await fs.readFile(pending, "utf8"), "unrelated");
+    await fs.writeFile(pending, png.subarray(0, 9));
     const recovered = await imageStatus(h, { idempotencyKey: "late" });
     assert.equal(recovered.recovered, true);
     assert.equal(recovered.status, "completed");

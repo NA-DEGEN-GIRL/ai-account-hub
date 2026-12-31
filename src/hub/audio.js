@@ -191,7 +191,8 @@ export function observeAudio(parts, received, item, type) {
 async function codexListen(prepared, dir, parts, prompt, signal, received, run) {
   const manifest = parts.map(({ part, hash, mimeType }) => ({ part, hash, mimeType }));
   await fs.writeFile(path.join(dir, "parts.json"), JSON.stringify(manifest), { flag: "wx", mode: 0o600 });
-  return codexNative({
+  let unexpected = false;
+  const answer = await codexNative({
     kind: "audio",
     model: prepared.model,
     effort: prepared.effort,
@@ -201,8 +202,17 @@ async function codexListen(prepared, dir, parts, prompt, signal, received, run) 
     timeoutMs: prepared.options.timeoutMs,
     signal,
     run,
-    observe: (item, type) => observeAudio(parts, received, item, type),
+    observe(item, type) {
+      if (!item || type !== "item.completed") return;
+      if (
+        (item.type === "mcp_tool_call" && (item.server !== "hub_listener" || item.tool !== "listen")) ||
+        ["web_search", "command_execution", "image_generation", "file_change", "collab_tool_call"].includes(item.type)
+      ) unexpected = true;
+      observeAudio(parts, received, item, type);
+    },
   });
+  if (unexpected) throw new MediaError("Unexpected tool during audio analysis. Report withheld.");
+  return answer;
 }
 
 const reportSchema = z.object({

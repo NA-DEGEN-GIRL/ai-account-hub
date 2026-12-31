@@ -214,7 +214,13 @@ export function importSettings(hub, inv, selection, data, expected) {
         purpose === "video" &&
         mode === "auto" &&
         order.some((id) => byIdentity.get(id).mode === "key");
-      if (!reset && (mapped.length > 128 || grantsFallback)) {
+      // Copied API keys start disabled. An automatic key-first order from
+      // the source must not replace a usable destination with only disabled
+      // accounts. Explicit orders and exclusions still copy exactly.
+      const allDisabled = mode === "auto" && mapped.length > 0 &&
+        !current.some((a) => a.enabled && mapped.includes(a.id)) &&
+        current.some((a) => a.enabled && supports(a, purpose));
+      if (!reset && (mapped.length > 128 || grantsFallback || allDisabled)) {
         // Keep the existing route and skip only this purpose.
         counts.skipped++;
         continue;

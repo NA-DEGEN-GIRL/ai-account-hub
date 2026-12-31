@@ -418,6 +418,11 @@ async function recoverFile(record) {
 }
 
 function describe(record) {
+  const warnings = [];
+  if (record.grokReceipt?.changedSettings?.length)
+    warnings.push("Grok changed requested settings: " + record.grokReceipt.changedSettings.join(", "));
+  if (record.grokReceipt?.unverifiedSettings?.length)
+    warnings.push("Grok did not confirm these settings: " + record.grokReceipt.unverifiedSettings.join(", "));
   return {
     ...summary(record),
     ...(record.requestedProvider === "auto"
@@ -428,11 +433,7 @@ function describe(record) {
     retryable: record.status === "failed_not_submitted",
     ...(record.submission ? { submission: record.submission } : {}),
     ...(record.grokReceipt ? { grokReceipt: record.grokReceipt } : {}),
-    ...(record.grokReceipt?.changedSettings?.length
-      ? {
-          warning: "Grok changed requested settings: " + record.grokReceipt.changedSettings.join(", "),
-        }
-      : {}),
+    ...(warnings.length ? { warning: warnings.join(". ") } : {}),
     ...(record.bytes ? { bytes: record.bytes } : {}),
     ...(record.videoTool ? { videoTool: record.videoTool } : {}),
     ...(record.jobCompleted ? { jobCompleted: true } : {}),

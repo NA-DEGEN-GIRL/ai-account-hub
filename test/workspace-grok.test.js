@@ -226,6 +226,20 @@ test("Grok matches out-of-order search branch results without concealing tool de
   }
 });
 
+test("Grok does not promote a quoted permission message in a failed command to a denial", () => {
+  for (const denied of [false, true]) {
+    const state = {};
+    grokEvent(init, state);
+    grokEvent(use("account_hub__workspace_run"), state);
+    const output = JSON.stringify({
+      exitCode: 1,
+      stdout: "not ok - maps permission denied to status",
+      ...(denied ? { code: "PERMISSION_DENIED" } : {}),
+    });
+    assert.deepEqual(grokEvent(result(output, true), state).denied, denied ? ["workspace_run"] : []);
+  }
+});
+
 test("Grok handles structured denial blocks and scoped discovery recovery", () => {
   const content = [{ type: "text", text: "permission denied" }];
   const state = {};

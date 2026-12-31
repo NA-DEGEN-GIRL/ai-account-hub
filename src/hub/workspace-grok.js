@@ -245,16 +245,22 @@ export function grokChatEvent(e, state) {
   };
 }
 
-function deniedResult(content) {
+function deniedResult(content, name) {
   // Native errors can be serialized JSON or structured Messages API blocks.
   const texts = Array.isArray(content) ? content.map((item) => item?.text ?? item?.content?.text) : [content];
-  return texts.some(
-    (text) =>
-      typeof text === "string" &&
-      /permission denied|denied by permission policy|execution blocked|permission required|Hub workspace policy denied|fail-closed hook/i.test(
-        text,
-      ),
-  );
+  return texts.some((text) => {
+    if (typeof text !== "string") return false;
+    // Command output may quote arbitrary permission messages in a test log.
+    if (name === "workspace_run") {
+      try {
+        const result = JSON.parse(text);
+        if (Number.isInteger(result?.exitCode)) return result.code === "PERMISSION_DENIED";
+      } catch {}
+    }
+    return /permission denied|denied by permission policy|execution blocked|permission required|Hub workspace policy denied|fail-closed hook/i.test(
+      text,
+    );
+  });
 }
 
 // One Grok catalog search can probe multiple namespaces. Its blocked
@@ -332,7 +338,7 @@ export function grokEvent(e, state = {}) {
           state.discoveryDenied = false;
           state.failed.delete("search_tool");
         }
-        if (name === "other" || (block.is_error && deniedResult(block.content))) {
+        if (name === "other" || (block.is_error && deniedResult(block.content, name))) {
           if (name === "search_tool") state.discoveryDenied = true;
           else denied.push(name);
         } else if (block.is_error) state.failed.add(name);

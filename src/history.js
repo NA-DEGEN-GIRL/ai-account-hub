@@ -118,9 +118,13 @@ export async function getRequest(dir, nonce) {
 
 export async function finishRequest(dir, record, result) {
   const status = outcome(result);
-  if (record.mode === "tmux" && status !== "completed") {
+  if (record.mode === "tmux" && (status !== "completed" || record.permissions === "workspace")) {
     const current = await getRequest(dir, record.nonce);
+    // A stale waiter can see the pane close after another waiter saved the
+    // authoritative workspace record. Keep its answer and tool receipts.
     if (current?.status === "completed" ||
+        (current?.permissions === "workspace" &&
+          ["partial", "blocked", "failed", "cancelled", "timed_out"].includes(current.status)) ||
         (status === "awaiting_approval" && !["running", "awaiting_approval"].includes(current?.status))) return;
   }
   const value = {

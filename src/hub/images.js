@@ -574,12 +574,12 @@ export async function generateImage(input, edit = false, transport = {}) {
           : await oauthImage(prepared, nonce, dir, signal, transport.run);
       const { data, ...details } = result;
       const pending = path.join(dir, "image.pending");
+      checkpoint(hub, nonce, { sha256: digest(data) });
       await fs.writeFile(pending, data, {
         flag: "wx",
         mode: 0o600,
         flush: true,
       });
-      checkpoint(hub, nonce, { sha256: digest(data) });
       const info = inspect(data);
       const imagePath = path.join(dir, "image." + info.format);
       await fs.rename(pending, imagePath);
@@ -637,6 +637,27 @@ function outputSummary(imagePath, data, info, proof) {
     ...(warnings.length ? { warning: warnings.join(" ") } : {}),
   };
 }
+// Resume only a demonstrably interrupted copy of this job's native file.
+// Replacing an unrelated or edited output would hide an integrity failure.
+async function completePending(file, data) {
+  const original = await fs.lstat(file);
+  if (!original.isFile() || original.nlink !== 1 || original.size >= data.length) throw Error("Unsafe pending file");
+  const handle = await fs.open(file, constants.O_RDWR | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+  try {
+    const st = await handle.stat();
+    if (!st.isFile() || st.nlink !== 1 || st.dev !== original.dev || st.ino !== original.ino || st.size !== original.size)
+      throw Error("Pending file changed");
+    const prefix = await handle.readFile();
+    if (prefix.length !== st.size || !data.subarray(0, st.size).equals(prefix)) throw Error("Output changed");
+    // The handle is positioned just after the checked prefix, even when it is empty.
+    await handle.writeFile(data.subarray(st.size));
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  if (!(await fileImage(file)).data.equals(data)) throw Error("Output changed");
+}
+
 export async function imageStatus(hub, query) {
   const row = lookupJob(hub, "image", query);
   if (!["completed", "unknown"].includes(row.status)) return row;
@@ -658,6 +679,17 @@ export async function imageStatus(hub, query) {
       const candidates = (await fs.readdir(dir)).filter((n) => /^image\.(png|webp|jpeg|pending)$/.test(n));
       if (candidates.length > 1) throw Error("Ambiguous output");
       let file = candidates.length ? path.join(dir, candidates[0]) : null;
+      const pending = path.join(dir, "image.pending");
+      let interrupted = false;
+      if (job.status === "unknown" && file === pending && (proof.threadId || proof.agyProof)) {
+        try {
+          await fileImage(pending);
+        } catch {
+          // Resolve the original with its normal thread/receipt checks first.
+          interrupted = true;
+          file = null;
+        }
+      }
       if (proof.provider === "antigravity") {
         if (!proof.agyProof) throw Error("Missing native agy receipt");
         if (!file || !(job.sha256 || proof.sha256)) {
@@ -682,13 +714,10 @@ export async function imageStatus(hub, query) {
       const target = path.join(dir, "image." + info.format);
       if (job.status === "completed" && job.imagePath === target && file === target) return job;
       if (file !== target) {
-        if (file === path.join(dir, "image.pending")) await fs.rename(file, target);
-        else
-          await fs.writeFile(target, data, {
-            flag: "wx",
-            mode: 0o600,
-            flush: true,
-          });
+        if (interrupted) await completePending(pending, data);
+        else if (file !== pending)
+          await fs.writeFile(pending, data, { flag: "wx", mode: 0o600, flush: true });
+        await fs.rename(pending, target);
       }
       const updated = {
         ...outputSummary(target, data, info, proof),
@@ -703,7 +732,16 @@ export async function imageStatus(hub, query) {
         )
         .run(Date.now(), JSON.stringify(updated), job.nonce);
       return lookupJob(hub, "image", { nonce: job.nonce });
-    } catch {
+    } catch (error) {
+      if (error instanceof ProviderRefusal && job.status === "unknown" &&
+          proof.agyProof && proof.agyProof.childDone !== false && !proof.sha256) {
+        // Older receipts were only written for DONE children. Never replace
+        // a completed job with an error if the original changes later.
+        hub.db.prepare(
+          "UPDATE job SET state='failed',finished=?,result=? WHERE nonce=? AND kind='image' AND state='unknown'",
+        ).run(Date.now(), JSON.stringify({ error: error.message }), job.nonce);
+        return lookupJob(hub, "image", { nonce: job.nonce });
+      }
       const { imagePath, ...remaining } = job;
       return {
         ...remaining,

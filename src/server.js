@@ -232,9 +232,14 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       managed.inputSchema = z
         .looseObject(shape)
         .superRefine((args, ctx) => {
-          const retired = name === "llm_headless_ask" && retiredAttachment(Object.keys(args));
+          const retired = retiredAttachment(Object.keys(args));
           if (retired) return ctx.addIssue({ code: "custom", message: retired });
           if (args.provider !== "local") {
+            // Never strip a media opt-out or attachment on a CLI that cannot honor it.
+            const unsupported = Object.keys(args).filter((key) =>
+              !Object.hasOwn(shape, key) && /^(?:hubmedia|images)$/i.test(key.replace(/[-_]/g, "")),
+            );
+            if (unsupported.length) return ctx.addIssue({ code: "unrecognized_keys", keys: unsupported });
             // These options must never disappear into the legacy extra-key filter.
             if (Object.keys(args).some((key) => !Object.hasOwn(shape, key) &&
               /^(?:mode|(?:allow|deny|disable|no)?shell|permissions?|permissionmode|(?:allowed|disallowed|allow|deny|disable|no)?tools|toolchoice|toolpolicy|allowcommands|readonly|editpath|files|sessionid|sandbox)$/i

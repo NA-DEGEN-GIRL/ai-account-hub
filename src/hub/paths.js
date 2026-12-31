@@ -54,6 +54,7 @@ export function checkProject(hub, dir) {
     !path.relative(exchange, project) ||
     within(project, homedir()) ||
     within(project, home) ||
+    (within(home, project) && !within(exchange, project)) ||
     !path.relative(path.parse(project).root, project) ||
     project.split(path.sep).some(isProtectedName) ||
     path.relative(canonical(project), project)

@@ -565,6 +565,19 @@ test("local failover follows only the explicit order before submission, never af
   assert.equal(last.posts.length, 1);
 });
 
+test("an explicit model cannot change between candidate selection and the use lease", async (t) => {
+  const { hub, add, ask } = await fixture(t);
+  const server = await add("second", "requested", { models: ["requested", "replacement"] });
+  await add("first", "requested", {
+    models: [],
+    onProbe: () => hub.update("second", { baseUrl: server.baseUrl, model: "replacement" }),
+  });
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["first", "second"] });
+  await assert.rejects(ask({ model: "requested", markdown: "never send" }), /changed during preflight/);
+  assert.equal(hub.get("second").model, "replacement");
+  assert.equal(server.probes() + server.posts.length, 0);
+});
+
 test("a queued local endpoint cannot be replaced while another account is probed", async (t) => {
   const { hub, add, ask } = await fixture(t);
   const replacement = await add("replacement", "same", { enabled: false });

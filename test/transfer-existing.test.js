@@ -195,6 +195,21 @@ test("matched settings remap login and key IDs, upgraded analysis routes, exclus
   assert.deepEqual(readDefaults(server, provider), choices);
   noSecrets([await (await plan()).packet(), report, p.settings]);
 });
+test("automatic paid routes cannot strand a working destination on disabled keys", async (t) => {
+  const { pc, server, run } = await pair(t);
+  pc.update("local-key", { priority: 1 });
+  assert.equal(pc.candidates(provider, "chat")[0].id, "local-key");
+  const before = server.candidates(provider, "chat").map((a) => a.id);
+  const p = await run({ action: "preview" });
+  const report = await run(settings(p.stamp, { defaults: false }));
+  assert.equal(report.skipped, 2);
+  for (const purpose of ["chat", "image"]) {
+    assert.deepEqual(server.candidates(provider, purpose).map((a) => a.id), before);
+    assert.equal(server.routes().some((r) => r.purpose === purpose), false);
+  }
+  assert.equal(server.get("remote-key").enabled, false);
+});
+
 test("a disabled source login does not exclude the matching enabled destination login", async (t) => {
   const { pc, server, run } = await pair(t);
   pc.update("a", { enabled: false });

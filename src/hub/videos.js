@@ -128,13 +128,16 @@ export async function routeVideo(input, execute, signal) {
       "keyframes must have increasing times strictly inside the clip. Use firstFramePath and lastFramePath for the endpoints.",
     );
   signal?.throwIfAborted();
-  async function finalAttempt(name, prepared) {
+  async function finalAttempt(name, prepared, previous) {
     try {
       return await execute(name, prepared);
     } catch (error) {
       // Once there is no further provider to try, preserve the job's
       // original diagnostic, nonce and retryability for status recovery.
-      if (error instanceof NoAvailableAccount && error.cause instanceof LlmRouterError) throw error.cause;
+      if (error instanceof NoAvailableAccount) {
+        if (error.cause instanceof LlmRouterError) throw error.cause;
+        if (!error.cause && previous?.cause instanceof LlmRouterError) throw previous.cause;
+      }
       throw error;
     }
   }
@@ -165,7 +168,7 @@ export async function routeVideo(input, execute, signal) {
     signal?.throwIfAborted();
     const fallback = prepare(args, "grok");
     fallback.fallbackReason = "muse_unavailable_before_submission";
-    result = await finalAttempt("grok", fallback);
+    result = await finalAttempt("grok", fallback, error);
   }
   return {
     ...result,

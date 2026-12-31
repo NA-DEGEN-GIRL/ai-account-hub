@@ -440,7 +440,8 @@ export class Hub {
         );
       throw new NoAvailableAccount(
         provider,
-        "All accounts excluded from automatic routing for " + provider + "/" + purpose,
+        "All accounts excluded from automatic routing for " + provider + "/" + purpose +
+          ". Add an account to this order or reset it to automatic.",
       );
     }
     const selected = account

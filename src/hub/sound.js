@@ -198,6 +198,9 @@ async function deliver(ctx, files, warning) {
     sourceNonce: proof.sourceNonce,
     extensionClip: proof.extensionClip,
   });
+  // An optional MP3 encoder can return a WAV-only fallback on cancellation.
+  // Do not replace an already published result with that incomplete export.
+  signal?.throwIfAborted();
   if (proof.sourceNonce && !proof.extensionClip)
     warning = "No extension-only marker was confirmed. This WAV was left separate.";
   const warnings = new Set(output.warnings ?? []);
@@ -212,6 +215,7 @@ async function deliver(ctx, files, warning) {
 // One query for an unknown outcome, one recovery of missing assets, and
 // spaced checks only for a confirmed pending task. Write before each RPC.
 async function check(ctx, reason) {
+  ctx.signal?.throwIfAborted();
   const { hub, nonce, proof, rpc } = ctx;
   if (!proof.id || proof.stopped || proof.checking) throw failure();
   if (reason === "unknown" && proof.checkedUnknown) throw failure();
@@ -227,6 +231,15 @@ async function check(ctx, reason) {
   try {
     raw = await rpc.call(lookup, { task_id: proof.id });
   } catch (error) {
+    if (ctx.signal?.aborted) {
+      // A cancelled read-only lookup cannot create a new recording. Keep
+      // the original task ID and allow a subsequent explicit status check.
+      proof.checking = false;
+      if (reason === "unknown") proof.checkedUnknown = false;
+      if (reason === "missing") proof.checkedFiles = false;
+      checkpoint(hub, nonce, proof);
+      ctx.signal.throwIfAborted();
+    }
     if (reason === "pending") interruptedLookup(ctx);
     throw error;
   }
@@ -241,6 +254,10 @@ async function consume(ctx, raw, original) {
     checkpoint(hub, nonce, proof);
     throw failure();
   }
+  // A failed status RPC without a terminal receipt cannot invalidate the
+  // last confirmed pending task. Back off and only look up that same ID.
+  if (proof.state === "pending" && r.error && ["unknown", "pending"].includes(r.status))
+    interruptedLookup(ctx);
   proof.id ??= r.id;
   proof.state = r.status;
   if (
@@ -304,8 +321,12 @@ async function consume(ctx, raw, original) {
   try {
     saved = await io.save(hub, nonce, raw, { signal });
   } catch {
+    signal?.throwIfAborted();
     throw failure("Could not verify the Sound download. Check saved files before taking any further action.");
   }
+  // A cancelled download can return no files. Preserve the one permitted
+  // missing-file lookup for a fresh client instead of calling a closed RPC.
+  signal?.throwIfAborted();
   if ((!saved.wav || !saved.state) && proof.id && !proof.checkedFiles) {
     try {
       return await check(ctx, "missing");

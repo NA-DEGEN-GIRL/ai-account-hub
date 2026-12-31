@@ -27,6 +27,7 @@ export async function runWorkspace(cwd, argv, signal, timeoutMs = 120000) {
   if (!["win32", "linux"].includes(process.platform) || path.relative(await realpath(cwd), cwd))
     throw Error(sandboxUnavailable);
   const config = await mkdtemp(path.join(tmpdir(), "hub-sandbox-"));
+  let scratch;
   try {
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => live.test(k)));
     const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
@@ -80,13 +81,25 @@ export async function runWorkspace(cwd, argv, signal, timeoutMs = 120000) {
       "hub",
       "--",
     ];
+    // Linux hides the launcher's temp directory. Only the sandboxed
+    // command gets this private, writable scratch space in the project.
+    if (!IS_WINDOWS) scratch = await mkdtemp(path.join(cwd, ".hub-tmp-"));
     const exec = (command, ms) =>
       new Promise((resolve, reject) => {
         signal?.throwIfAborted();
         // A real pipe is necessary for Node stdout on Linux under seccomp.
         const target = IS_WINDOWS
           ? command
-          : ["/bin/bash", "-o", "pipefail", "-c", '"$@" 2>&1 | /bin/cat', "--", ...command];
+          : [
+              "/bin/bash",
+              "-o",
+              "pipefail",
+              "-c",
+              'export TMPDIR="$1" TEMP="$1" TMP="$1"; shift; "$@" 2>&1 | /bin/cat',
+              "--",
+              scratch,
+              ...command,
+            ];
         const child = spawn(launch.command, [...args, ...target], {
           cwd: config,
           env,
@@ -142,8 +155,20 @@ export async function runWorkspace(cwd, argv, signal, timeoutMs = 120000) {
     if (target.via === "cmd") throw Error("Use an executable instead of a batch file");
     return await exec([target.command, ...target.args], timeoutMs);
   } finally {
-    await rm(config, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    for (const dir of [scratch, config])
+      if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
+}
+
+// A failed test can quote errno names in its title. A bare mention is
+// not evidence of a sandbox denial. Match OS diagnostics one line at a time.
+export function commandDenied(out) {
+  if (!out.exitCode) return false;
+  return (out.stderr + "\n" + out.stdout).split(/\r?\n/).some((line) =>
+    /^(?:(?:\w*Error:\s*)?(?:EPERM|EROFS|EACCES):\s|(?:PermissionError|OSError): \[Errno (?:1|13|30)\] |[^:\r\n]+:.*:\s*(?:permission denied|operation not permitted|read-only file system)\s*$)/i.test(
+      line.trim(),
+    ),
+  );
 }
 
 export function registerWorkspaceRun(server, cwd) {
@@ -168,12 +193,7 @@ export function registerWorkspaceRun(server, cwd) {
     async ({ argv, timeoutMs }, extra) => {
       if (!/^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/.test(argv[0])) throw Error("Use an executable name");
       const out = await runWorkspace(cwd, argv, extra.signal, timeoutMs);
-      if (
-        out.exitCode &&
-        /\b(?:EPERM|EROFS|EACCES)\b|permission denied|operation not permitted|read-only file system/i.test(
-          out.stderr + "\n" + out.stdout,
-        )
-      ) {
+      if (commandDenied(out)) {
         out.code = "PERMISSION_DENIED";
         out.error = "Command access denied. For file inputs, use the assigned project directory. " + pathHelp;
       }

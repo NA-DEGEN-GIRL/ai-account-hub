@@ -82,7 +82,7 @@ function codexWorker(ids, { mutate, after, output = report(ids) } = {}) {
       mutate?.(item, i);
       onStdoutLine(JSON.stringify({ type: "item.completed", item }));
     }
-    await after?.();
+    await after?.(onStdoutLine);
     await fs.writeFile(args[args.indexOf("--output-last-message") + 1], output);
     return { code: 0 };
   };
@@ -385,6 +385,24 @@ test("missing audio or a transcript cannot support even plausible model timestam
   }
 });
 
+test("an unrelated completed action invalidates a Codex listening report even when every part arrived", async (t) => {
+  const { second, execute } = await setup(t);
+  for (const item of [
+    { type: "mcp_tool_call", server: "other", tool: "listen" },
+    { type: "mcp_tool_call", server: "hub_listener", tool: "other" },
+    { type: "command_execution" },
+  ]) {
+    const result = await execute({ audioFiles: [second] }, codexWorker(["A1"], {
+      after: (send) => send(JSON.stringify({ type: "item.completed", item: { ...item, status: "completed" } })),
+    }));
+    assert.equal(result.status, "failed");
+    assert.match(result.error, /Unexpected tool/);
+    assert.equal(result.answer, undefined);
+    assert.equal(result.clips[0].audioObserved, false);
+    assert.deepEqual(result.clips[0].missing, []);
+  }
+});
+
 test("text truncation, wrong bytes or part, missing pages and transcript-only reports never certify a comparison", async (t) => {
   const { first, second, execute } = await setup(t);
   const ids = ["A1", "A2"];
@@ -397,9 +415,6 @@ test("text truncation, wrong bytes or part, missing pages and transcript-only re
     },
     (e) => {
       e.arguments.part = "A1-1";
-    },
-    (e) => {
-      e.server = "other";
     },
     (e) => {
       e.status = "failed";

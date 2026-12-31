@@ -127,8 +127,12 @@ function mock(opts) {
       subagent_info: { subagents: [{ type_name: "image-generator", conversation_id: child }] },
     };
     if (opts.unexpected) send({ event: "step_update", step_update: { ...step, tool_name: "call_mcp_tool" } });
-    for (const state of ["ACTIVE", "DONE", "DONE"])
-      send({ event: "step_update", step_update: { ...step, state } });
+    for (const state of opts.activeOnly ? ["ACTIVE"] : ["ACTIVE", "DONE", "DONE"]) {
+      const data = opts.switchChild && state === "ACTIVE"
+        ? { ...step, subagent_info: { subagents: [{ type_name: "image-generator", conversation_id: randomUUID() }] } }
+        : step;
+      send({ event: "step_update", step_update: { ...data, state } });
+    }
     if (opts.second) send({ event: "step_update", step_update: { ...step, step_index: 4 } });
     if (opts.timeout) throw Object.assign(Error("private diagnostic"), { details: { timedOut: true } });
     send({
@@ -140,7 +144,7 @@ function mock(opts) {
       },
     });
     if (opts.unexpected || opts.second || opts.badParent) assert(signal.aborted);
-    return { code: 0 };
+    return { code: opts.code ?? 0 };
   };
 }
 
@@ -241,6 +245,7 @@ test("agy rejects untrusted receipts, substituted inputs, unrelated media and ot
     "multiple",
     "unexpected",
     "badParent",
+    "switchChild",
     "second",
     "shell",
     "wrong",
@@ -262,7 +267,10 @@ test("interrupted parent can recover a finished native child without rerunning, 
   const { h, base, perform } = await setup(t);
   const job = await perform(base, { timeout: true });
   assert.equal(job.status, "unknown");
+  const pending = path.join(h.state, "images", job.nonce, "image.pending");
+  await fs.writeFile(pending, fixture().subarray(0, 8));
   const recovered = await imageStatus(h, { nonce: job.nonce });
+  await assert.rejects(fs.stat(pending), { code: "ENOENT" });
   assert.equal(recovered.recovered, true);
   assert.equal(recovered.source, agySource);
   assert.equal(recovered.provider, "antigravity");
@@ -273,6 +281,36 @@ test("interrupted parent can recover a finished native child without rerunning, 
   assert.match(failed.error, /HTTP 503/);
   assert.equal(failed.retryable, false);
   await assert.rejects(perform({ ...base, idempotencyKey: "start" }, { startFail: true }), /could not start/);
+});
+
+test("interrupted active agy children recover only verified output and preserve terminal refusals", async (t) => {
+  const { h, base, perform } = await setup(t);
+  const verified = await perform(base, { activeOnly: true, timeout: true });
+  assert.equal(verified.status, "unknown");
+  assert.equal((await imageStatus(h, { nonce: verified.nonce })).status, "completed");
+  const interrupted = await perform({ ...base, idempotencyKey: "incomplete" }, {
+    activeOnly: true, timeout: true, capacity: true,
+  });
+  assert.equal((await imageStatus(h, { nonce: interrupted.nonce })).status, "unknown");
+  const refused = await perform({ ...base, idempotencyKey: "capacity" }, { code: 1, capacity: true });
+  assert.equal(refused.status, "failed");
+  assert.match(refused.error, /HTTP 503/);
+  // Simulate a completed child from an earlier version that lost its error.
+  h.db.prepare("UPDATE job SET state='unknown',result='{}' WHERE nonce=?").run(refused.nonce);
+  for (let i = 0; i < 2; i++) {
+    const status = await imageStatus(h, { nonce: refused.nonce });
+    assert.equal(status.status, "failed");
+    assert.match(status.error, /HTTP 503/);
+    assert.equal(status.retryable, false);
+  }
+});
+
+test("16-bit solid PNGs are opaque at the native sample depth", () => {
+  const image = PNG.sync.write(
+    { width: 2, height: 2, data: Buffer.alloc(32, 255) },
+    { bitDepth: 16, inputColorType: 6, colorType: 6 },
+  );
+  assert.equal(checkTransparency(image, { width: 2, height: 2, format: "png" }).transparency, "opaque");
 });
 
 test("alpha and canvas checks flag opaque, almost opaque, empty or resized layers and preserve output", async (t) => {

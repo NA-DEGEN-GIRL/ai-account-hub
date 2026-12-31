@@ -66,6 +66,7 @@ async function prepare(input) {
   } else if (options.startSeconds !== undefined || options.endSeconds !== undefined)
     throw Error("Use interval mode for startSeconds and endSeconds");
   const files = [options.videoPath, ...(options.comparePath ? [options.comparePath] : [])];
+  if (!files.every((file) => path.isAbsolute(file))) throw Error("Provide an absolute video path on the MCP host.");
   if (files.length === 2 && path.relative(...files) === "")
     throw Error("Select two different files for comparison");
   const metadata = await Promise.all(
@@ -73,14 +74,15 @@ async function prepare(input) {
       const s = await stat(file);
       if (!s.isFile() || !s.size || !/\.(mp4|webm)$/i.test(file))
         throw Error("Expected a non-empty MP4 or WebM file");
-      return [file, s.size, s.mtimeMs, s.ino];
+      return [file, s.size, s.mtimeMs, s.ino, s.ctimeMs];
     }),
   );
   const { mode, question, startSeconds, endSeconds, audio } = options;
   // The general Codex model is independent of the verified video plugin model.
   const model = options.model ?? analysisModel;
   const hash = fingerprint({
-    metadata,
+    // Compare ctime within the run, preserving the published replay key for earlier jobs.
+    metadata: metadata.map((row) => row.slice(0, 4)),
     mode,
     question,
     startSeconds,

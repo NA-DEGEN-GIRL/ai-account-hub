@@ -258,10 +258,17 @@ export const PERMISSION_LEVELS = ["full", "scoped"];
 export const OUTPUT_MODES = ["file", "pane"];
 
 export function resolvePermissions(provider, requested) {
-  if (current()?.hub && requested !== undefined) {
-    if (workspaceProviders.includes(provider) && ["scoped", "workspace"].includes(requested)) return requested;
-    throw new LlmRouterError("Only managed CLI agents support permissions=scoped or workspace", { sent: false });
+  const managed = !!current()?.hub;
+  if (managed && (requested !== undefined || provider === "local")) {
+    const id = normalizeHeadlessProvider(provider);
+    if ((id === "local" || workspaceProviders.includes(id)) &&
+        (requested === undefined || ["scoped", "workspace"].includes(requested))) return requested ?? "scoped";
+    throw new LlmRouterError("Only managed agents support permissions=scoped or workspace", { sent: false });
   }
+  // Legacy direct callers can narrow the configured policy, never widen it.
+  if (!managed && requested === "scoped") return "scoped";
+  if (!managed && requested !== undefined && requested !== "full")
+    throw new LlmRouterError("Workspace permissions require a managed Hub", { sent: false });
   const override = provider && `LLM_ROUTER_MCP_${providerConfig(provider).envName}_PERMISSIONS`;
   const key = override && process.env[override] ? override : "LLM_ROUTER_MCP_PERMISSIONS";
   const level = current()?.hub ? "scoped" : process.env[key] || "full";

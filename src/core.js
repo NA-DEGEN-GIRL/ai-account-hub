@@ -905,6 +905,21 @@ export async function waitForResponse(options = {}) {
     return value;
   };
 
+  // The session may exit after writing a reply and before a waiter observes
+  // DONE. Preserve the text for inspection without claiming that a possibly
+  // interrupted write, or any requested workspace action, finished.
+  const interruptedAnswer = async () => {
+    if (record?.outputMode !== "file") return {};
+    const stat = await fs.lstat(answerPath).catch(() => null);
+    if (!stat?.isFile() || stat.nlink !== 1) return {};
+    const answer = await readAnswerFile(answerPath);
+    if (answer === null) return {};
+    return {
+      answer, answerPath, answerSource: "file", answerComplete: false, retryable: false,
+      warning: "The session ended before completion was confirmed. Inspect the saved reply before retrying."
+    };
+  };
+
   // A second waiter can publish a response and release this turn between
   // any two pane captures. Recheck before recording a less conclusive state.
   const saved = async (snapshot) => {
@@ -947,7 +962,8 @@ export async function waitForResponse(options = {}) {
     }
     return publicResult({
       ...base, completed: false, sessionEnded: latest.status === "session_ended",
-      released: latest.status === "released", answer: null, responsePath: null
+      released: latest.status === "released", answer: null, responsePath: null,
+      ...(latest.status === "session_ended" ? await interruptedAnswer() : {})
     });
   };
   const existing = await saved(record);
@@ -984,6 +1000,7 @@ export async function waitForResponse(options = {}) {
       extensions,
       paneTail: tailLines(lastPane, 160),
       ...state,
+      ...(state.sessionEnded ? await interruptedAnswer() : {}),
       ...(error ? { error: error instanceof Error ? error.message : String(error) } : {})
     });
   };

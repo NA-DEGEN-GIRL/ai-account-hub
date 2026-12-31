@@ -127,6 +127,7 @@ export async function agyImage(prepared, nonce, signal, saveProof, readImage, ru
     stepIndex,
     parent,
     child,
+    childDone = false,
     completed = false,
     invalid = false;
   try {
@@ -174,15 +175,17 @@ export async function agyImage(prepared, nonce, signal, saveProof, readImage, ru
               requireProof(step.step_index === stepIndex);
               const subs = step.subagent_info?.subagents;
               if (subs) requireProof(subs.length === 1 && subs[0].type_name === "image-generator");
-              if (step.state === "DONE") {
-                requireProof(
-                  uuid.test(subs[0].conversation_id) && (!child || child === subs[0].conversation_id),
-                );
-                child = subs[0].conversation_id;
+              // An interrupted parent may never emit DONE. Keep a single
+              // stable child identity, then verify the inputs and transcript.
+              const id = subs?.[0]?.conversation_id;
+              if (id || step.state === "DONE") {
+                requireProof(uuid.test(id) && id !== parent && (!child || child === id));
+                child = id;
               }
+              if (step.state === "DONE") childDone = true;
             }
           } else if (event.event === "result") {
-            requireProof(!completed && child && event.result.conversation_id === parent);
+            requireProof(!completed && event.result.conversation_id === parent);
             succeeded = event.result.status === "SUCCESS";
             completed = true;
           }
@@ -200,10 +203,13 @@ export async function agyImage(prepared, nonce, signal, saveProof, readImage, ru
     requireProof(child && !invalid);
     for (const [i, file] of inputs.entries())
       requireProof((await readImage(file)).data.equals(prepared.images[i].data));
-    const proof = { parent, child, started, inputs };
+    const proof = { parent, child, started, inputs, childDone };
     saveProof(proof);
-    requireProof(result.code === 0 && completed && succeeded);
+    // A definitive capacity refusal in a finished child is meaningful even
+    // when the parent exits nonzero. Never infer refusal from a timeout.
+    requireProof(childDone);
     const file = await agyArtifact(env, proof);
+    requireProof(result.code === 0 && completed && succeeded);
     const { data } = await readImage(file);
     requireProof(!prepared.images.some((i) => i.data.equals(data)));
     return {

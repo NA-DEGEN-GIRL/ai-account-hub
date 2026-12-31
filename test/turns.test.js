@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import {
   ensureSession, killSession, releaseSessionTurn, runCommand, sendInput, status, tmuxAsk, waitForResponse
 } from "../src/core.js";
+import { claimTurn, claimDialog } from "../src/turns.js";
 import { listRequests } from "../src/history.js";
 import {
   fakeCommand, installFakeClis, killTestServer, tempDir, tmuxAvailable, uniqueName
@@ -11,6 +12,31 @@ import {
 
 const tmuxTest = await tmuxAvailable() ? test : test.skip;
 test.after(killTestServer);
+
+test("a lost tmux claim response cannot strand a turn or clear someone else's claim", async () => {
+  for (const claim of [claimTurn, claimDialog]) {
+    for (const replaced of [false, true]) {
+      let value = "", token, calls = 0;
+      const timeout = Object.assign(Error("timeout"), { details: { timedOut: true } });
+      const run = async (args, options) => {
+        assert.equal(options?.timeoutMs, undefined, "use runTmux's per-platform timeout");
+        const format = args[5];
+        if (++calls === 1) {
+          token = format.split(",")[2];
+          assert.match(token, /[a-f0-9-]{36}$/);
+          value = replaced ? "new-owner" : token;
+          throw timeout;
+        }
+        assert.ok(format.includes("," + token + "},,"));
+        if (value === token) value = "";
+        return { stdout: value };
+      };
+      await assert.rejects(claim(run, "sample", "claude", "request-42"), (e) => e === timeout);
+      assert.equal(calls, 2);
+      assert.equal(value, replaced ? "new-owner" : "");
+    }
+  }
+});
 
 async function session(t, label) {
   const stateDir = await tempDir(t, "router-turns-");

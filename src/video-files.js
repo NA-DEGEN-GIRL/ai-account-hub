@@ -168,6 +168,23 @@ export async function videoDigest(filename) {
   return hash.digest("hex");
 }
 
+// A crash can leave both names of the same freshly published inode. Remove
+// only our own temporary name, and only after comparing the new native copy.
+async function releaseGrokTempLink(videoPath, copy) {
+  const output = await fs.lstat(videoPath, { bigint: true });
+  if (!output.isFile() || output.nlink !== 2n) return;
+  const dir = path.dirname(videoPath);
+  for (const name of await fs.readdir(dir)) {
+    if (!/^\.grok-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/.test(name)) continue;
+    const tmp = path.join(dir, name);
+    const link = await fs.lstat(tmp, { bigint: true });
+    if (!link.isFile() || link.nlink !== 2n || link.dev !== output.dev || link.ino !== output.ino) continue;
+    if (await videoDigest(copy) !== await videoDigest(videoPath)) return;
+    await fs.unlink(tmp);
+    return;
+  }
+}
+
 export async function saveGrokVideo(media, cwd, startedAt, grokHome) {
   const source = media.path;
   if (typeof source !== "string" || !path.isAbsolute(source) || path.basename(source) !== media.filename ||
@@ -192,7 +209,9 @@ export async function saveGrokVideo(media, cwd, startedAt, grokHome) {
       try {
         await fs.link(tmp, videoPath);
       } catch (error) {
-        if (error.code !== "EEXIST" || !(await validateMp4(videoPath)) ||
+        if (error.code !== "EEXIST") throw error;
+        await releaseGrokTempLink(videoPath, tmp);
+        if (!(await validateMp4(videoPath)) ||
             await videoDigest(tmp) !== await videoDigest(videoPath)) throw error;
       }
     } finally {

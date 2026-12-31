@@ -203,12 +203,20 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit }) {
       .update(process.platform === "win32" ? cwd.toLowerCase() : cwd)
       .digest("hex");
   appendFileSync(audit, JSON.stringify({ ready: true }) + "\n", { mode: 0o600 });
+  // Link retries within this private MCP instance without writing paths or
+  // a stable path fingerprint to the audit or to request history.
+  const writeTargets = new Map();
   const registerTool = (name, spec, handler) => {
     if (!workspaceTools.includes(name)) return;
     return server.registerTool(name, spec, async (args, extra) => {
       const receipt = { id: randomUUID(), tool: name, status: "failed" };
       appendFileSync(audit, JSON.stringify({ ...receipt, status: "started" }) + "\n", { mode: 0o600 });
       try {
+        if (name === "workspace_write") {
+          const file = projectPath(cwd, args.path);
+          if (!writeTargets.has(file)) writeTargets.set(file, randomUUID());
+          receipt.targetId = writeTargets.get(file);
+        }
         if (mediaTools.includes(name)) args = workspaceInputs(hub, cwd, args);
         const response = ["workspace_list", "workspace_run", "workspace_read", "workspace_write"].includes(
           name,
@@ -291,10 +299,11 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit }) {
   registerTool(
     "workspace_write",
     {
-      description: "Create or replace a UTF-8 file inside the assigned project. Parent directory must exist.",
+      description: "Create or replace a UTF-8 file up to 512 KiB inside the assigned project. Parent directory must exist.",
       inputSchema: z.strictObject({ path: filePath, text: z.string().max(524288) }),
     },
     ({ path: name, text }) => {
+      if (Buffer.byteLength(text) > 524288) throw Error("File exceeds 512 KiB in UTF-8. No changes made.");
       return checkedOpen(cwd, name, true, (fd) => {
         ftruncateSync(fd, 0);
         writeFileSync(fd, text);

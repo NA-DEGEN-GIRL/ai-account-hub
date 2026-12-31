@@ -4,13 +4,28 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 const secured = new Set();
-let sid;
-function windowsTool(command, args) {
-  return execFileSync(path.join(process.env.SystemRoot, "System32", command + ".exe"), args, {
-    encoding: "utf8",
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+// /grant:r replaces rules only for the named principals. An existing home
+// can also have explicit grants to other users. Replace just the dedicated
+// root's DACL, never reset to the parent ACL or recurse through profiles.
+function secureWindowsHome(dir) {
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $homeDir = $env:AI_HUB_ACL_DIR
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $access = [Security.AccessControl.AccessControlSections]::Access
+    $acl = [IO.Directory]::GetAccessControl($homeDir, $access)
+    $ownerRule = '(A;OICI;FA;;;' + $user + ')'
+    $systemRule = '(A;OICI;FA;;;SY)'
+    $existing = $acl.GetSecurityDescriptorSddlForm($access) -replace '^D:PAI', 'D:P'
+    if ($existing -ne ('D:P' + $ownerRule + $systemRule) -and $existing -ne ('D:P' + $systemRule + $ownerRule)) {
+      $acl.SetSecurityDescriptorSddlForm(('D:P' + $ownerRule + $systemRule), $access)
+      [IO.Directory]::SetAccessControl($homeDir, $acl)
+    }
+  `;
+  execFileSync(path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+      windowsHide: true, stdio: "pipe", env: { ...process.env, AI_HUB_ACL_DIR: dir },
+    });
 }
 // The state root is dedicated to this application. Never change permissions on
 // a pre-existing unrelated directory (in particular HOME or a workspace).
@@ -32,15 +47,7 @@ export function ensureHome(home) {
       throw Error("AI_HUB_HOME must be a dedicated empty directory or an existing Account Hub home");
     if (process.platform === "win32") {
       if (dir.startsWith("\\\\")) throw Error("Use a local NTFS directory for account storage");
-      sid ??= windowsTool("whoami", ["/user", "/fo", "csv", "/nh"]).match(/S-1-[0-9-]+/)?.[0];
-      if (!sid) throw Error("Unable to determine Windows user SID");
-      windowsTool("icacls", [
-        dir,
-        "/inheritance:r",
-        "/grant:r",
-        "*" + sid + ":(OI)(CI)F",
-        "*S-1-5-18:(OI)(CI)F",
-      ]);
+      secureWindowsHome(dir);
     }
     secured.add(dir);
   }

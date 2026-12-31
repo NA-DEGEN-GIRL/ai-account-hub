@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { Hub } from "../src/hub/store.js";
 import { callIdView } from "../src/hub/call-id-view.js";
 import { probe, adopt } from "../src/hub/accounts.js";
+import { BusyError } from "../src/hub/locks.js";
 import { changeLogin } from "../src/hub/auth.js";
 import { listen, serviceToken } from "../src/hub/web.js";
 import { terminateChildren } from "../src/process.js";
@@ -67,6 +68,9 @@ async function start() {
             priority: Number(v.priority ?? 100),
           }),
           defaultBilling: h.defaultBilling(first),
+          // Explicit exclusions survive account deletion. Show them alongside
+          // the default billing group so users can reset an empty order.
+          excludedPurposes: h.routes().filter((r) => r.provider === first && !r.order.length).map((r) => r.purpose),
         });
         break;
       case "accounts":
@@ -122,7 +126,14 @@ async function start() {
       }
       case "probe": {
         const results = await Promise.all(
-          (first ? [account()] : h.list()).map(async (a) => ({ id: a.id, status: await probe(h, a) })),
+          (first ? [account()] : h.list()).map(async (a) => {
+            try {
+              return { id: a.id, status: await probe(h, a) };
+            } catch (error) {
+              if (first) throw error;
+              return { id: a.id, status: error instanceof BusyError ? "busy" : "probe-error" };
+            }
+          }),
         );
         print(results.map(callIdView(h).account));
         break;

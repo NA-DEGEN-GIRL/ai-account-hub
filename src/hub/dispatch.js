@@ -125,6 +125,7 @@ export function managedSchema(name, spec) {
 }
 export async function dispatch(hub, name, input, extra, handler, http = false) {
   if (hub.draining) throw Error("Service is stopping. No request submitted.");
+  throwIfAborted(extra?.signal);
   if (name === "video_generate") {
     return routeVideo(
       scopedInput(hub, input, http),
@@ -184,19 +185,23 @@ export async function dispatch(hub, name, input, extra, handler, http = false) {
   };
   const request = guarded().then((result) =>
     result?.accountId ? { ...result, accountId: hub.callId(result.accountId) } : result,
-  );
+  ).catch((error) => {
+    const signal = extra?.signal;
+    // Normalize native aborts from probe and lock waits on both transports.
+    // Preserve a provider's receipt if it already submitted a request.
+    if (signal?.aborted && !error?.details?.nonce &&
+        (localChat || error === signal.reason || error?.name === "AbortError")) {
+      if (signal.reason?.name === "TimeoutError")
+        throw new LlmRouterError(localChat ? "Local chat timed out" : "Request timed out", { timedOut: true });
+      throwIfAborted(signal);
+    }
+    throw error;
+  });
   // Let cancelled analysis jobs and local requests finish recording status before closing SQLite.
   if (!http && !paid && name !== "video_understand" && name !== "audio_understand" && !purposeSound(name) && !localChat && !localCheck && name !== "llm_chat") return request;
   hub.activeRequests.add(request);
   try {
     return await request;
-  } catch (error) {
-    if (localChat && extra.signal.aborted && !error.details?.nonce) {
-      if (extra.signal.reason?.name === "TimeoutError")
-        throw new LlmRouterError("Local chat timed out", { timedOut: true });
-      throwIfAborted(extra.signal);
-    }
-    throw error;
   } finally {
     hub.activeRequests.delete(request);
     release?.();

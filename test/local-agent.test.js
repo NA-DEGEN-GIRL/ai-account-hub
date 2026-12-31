@@ -153,6 +153,22 @@ test("local failure after a write retains receipts without retry or a misleading
   assert.doesNotMatch(history, /roundtrip|private reasoning|bad\.txt/);
 });
 
+test("the first local workspace HTTP failure reports the status without the server body", async (t) => {
+  const { hub, client, add } = await fixture(t);
+  const cwd = await fs.mkdtemp(path.join(hub.exchange, "project "));
+  const { posts } = await add("test-local", "test-model", { status: 500, response: { error: "private body" } });
+  const response = await client.callTool({
+    name: "llm_chat",
+    arguments: { ...base, permissions: "workspace", cwd, keepAlive: false },
+  });
+  const result = JSON.parse(response.content[0].text);
+  assert.equal(posts.length, 1);
+  assert.equal(result.code ?? result.details.code, "LOCAL_SERVER_HTTP");
+  assert.deepEqual(result.details.toolCalls, []);
+  assert.match(result.error, /Local model server HTTP 500/);
+  assert.doesNotMatch(result.error, /private body/);
+});
+
 test("a later successful write cannot erase an earlier failure or denial", async (t) => {
   const { run, cwd } = await setup(
     t,
@@ -205,6 +221,26 @@ test("changing the login during inference prevents the next action even if the U
   );
   assert.equal(posts.length, 1);
   assert.deepEqual(await fs.readdir(cwd), []);
+});
+
+test("a changed local chat login withholds the answer without reporting a cancellation", async (t) => {
+  const { hub, client, add } = await fixture(t);
+  const cwd = await fs.mkdtemp(path.join(hub.exchange, "account-"));
+  const { posts } = await add("edited-local", "edit-model", {
+    onPost: () => hub.markLoginChange("edited-local"),
+    response: message("private answer"),
+  });
+  const reply = await client.callTool({
+    name: "llm_chat",
+    arguments: { ...base, cwd, permissions: "workspace", keepAlive: false },
+  });
+  const result = JSON.parse(reply.content[0].text);
+  assert.equal(result.code ?? result.details.code, "LOCAL_ACCOUNT_CHANGED");
+  assert.equal(result.details.sessionClosed, true);
+  assert.notEqual(result.status, "cancelled");
+  assert.notEqual(result.details.cancelled, true);
+  assert.doesNotMatch(JSON.stringify(result), /private answer/);
+  assert.equal(posts.length, 1);
 });
 
 test("a rejected function request never falls back to text-only or another account", async (t) => {

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, utimes, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { analyze, videoEvidence } from "../src/hub/analysis.js";
@@ -143,6 +143,8 @@ test("Codex metadata analysis journals verified technical properties and rejects
       await assert.rejects(analyze({ ...opts, ...extra }, run([probe])), /metadata only/i);
     }
     assert.equal(prompts.length, 1);
+    await assert.rejects(analyze({ ...opts, videoPath: "relative.mp4" }, run([probe])), /absolute video path/);
+    assert.equal(prompts.length, 1);
     for (const items of [
       [{ type: "agent_message", text: JSON.stringify(probe) }],
       [{ ...probe, status: "failed" }],
@@ -159,6 +161,24 @@ test("Codex metadata analysis journals verified technical properties and rejects
         JSON.stringify(failure),
         /private-ref|private-fixture|untrusted caption|Invented|speech/,
       );
+    }
+
+    const stamp = new Date(1700000000000);
+    await utimes(file, stamp, stamp);
+    const before = await stat(file);
+    const changed = await analyze(opts, async (...args) => {
+      const result = await run([probe])(...args);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await writeFile(file, "changed");
+      await utimes(file, stamp, stamp);
+      return result;
+    });
+    const after = await stat(file);
+    assert.equal(before.mtimeMs, after.mtimeMs);
+    assert.equal(before.size, after.size);
+    if (before.ctimeMs !== after.ctimeMs) {
+      assert.equal(changed.ok, false);
+      assert.match(changed.error, /changed during analysis/);
     }
   });
 });

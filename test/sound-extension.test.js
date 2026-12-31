@@ -255,6 +255,22 @@ test("failure, blocked, duplicate and ambiguous native results never cause resub
   }
 });
 
+test("link-only completion keeps the task despite status words in its description", async (t) => {
+  const { run, prepare, finish, proof, calls } = await setup(t);
+  const { nonce } = await run();
+  await prepare(nonce);
+  const response = {
+    content: [
+      { type: "text", text: taskId + " failed engine sound" },
+      { type: "resource_link", uri: "https://private.invalid/untrusted" },
+    ],
+  };
+  assert.equal((await finish(nonce, response)).status, "completed");
+  assert.equal(proof(nonce).id, taskId);
+  assert.doesNotMatch(JSON.stringify(proof(nonce)), /untrusted/);
+  assert.deepEqual(calls, [{ tool: "sound.get_audio_result", args: { task_id: taskId } }]);
+});
+
 test("native pending receipt enforces the poll interval and keeps account binding", async (t) => {
   const { hub, io, run, prepare, finish, calls } = await setup(t);
   const { nonce, finishedAt } = await run();

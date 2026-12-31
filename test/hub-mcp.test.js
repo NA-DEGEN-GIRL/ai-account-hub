@@ -25,6 +25,27 @@ async function setup(t) {
   });
   return h;
 }
+test("cancelled preflight reports cancellation on stdio and HTTP without starting a provider", async (t) => {
+  const h = await setup(t);
+  for (const http of [true, false]) {
+    const stop = new AbortController();
+    const signal = stop.signal;
+    stop.abort();
+    await assert.rejects(
+      dispatch(h, "llm_headless_ask", { provider: "claude", markdown: "not sent" }, { signal }, assert.fail, http),
+      (e) => e.details?.cancelled === true,
+    );
+    const mid = new AbortController();
+    await assert.rejects(
+      dispatch(h, "llm_list_providers", {}, { signal: mid.signal }, (_args, extra) => {
+        mid.abort();
+        extra.signal.throwIfAborted();
+      }, http),
+      (e) => e.details?.cancelled === true,
+    );
+  }
+});
+
 test("all 17 router tools exposed on managed MCP, custom command and stateDir blocked", async (t) => {
   const h = await setup(t);
   const legacy = createServer(),
