@@ -273,7 +273,8 @@ test("a bare project request lets the model discover arbitrary inputs and choose
     ["workspace_list", "workspace_list", "workspace_skill"],
   );
   assert.equal(posts[0].messages.at(-1).content, "Inspect the project.");
-  assert.ok(posts[0].messages[0].content.includes(JSON.stringify(cwd)));
+  // Workspace prompts use the canonical path, even under a short or differently cased Windows TEMP.
+  assert.ok(posts[0].messages[0].content.includes(JSON.stringify(await fs.realpath(cwd))));
   assert.doesNotMatch(JSON.stringify(posts[0].messages), /clip\.mp4|sound\.wav/);
   assert.match(posts[2].messages.at(-1).content, /sound\.wav/);
   assert.match(posts[2].messages.at(-1).content, /clip\.mp4/);
