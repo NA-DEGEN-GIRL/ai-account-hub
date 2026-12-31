@@ -31,7 +31,6 @@ function secureWindowsHome(dir) {
     // /grant:r cannot remove explicit rules for unrelated principals.
     // Replace only the root DACL, without walking existing profiles.
     replaceWindowsAcl(dir);
-    if (!restricted()) throw Error("Cannot verify the private Hub home permissions");
   } finally {
     if (existsSync(file)) unlinkSync(file);
     rmdirSync(work);
@@ -49,6 +48,23 @@ function replaceWindowsAcl(dir) {
     $systemRule = '(A;OICI;FA;;;SY)'
     $acl.SetSecurityDescriptorSddlForm(('D:P' + $ownerRule + $systemRule), $access)
     [IO.Directory]::SetAccessControl($homeDir, $acl)
+    # Windows can serialize the same SID as an SDDL alias. Verify the
+    # actual rules by numeric identity, rights and inheritance instead.
+    $saved = [IO.Directory]::GetAccessControl($homeDir, $access)
+    $rules = @($saved.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $expected = @($user, 'S-1-5-18')
+    if (!$saved.AreAccessRulesProtected -or $rules.Count -ne 2) { throw 'Invalid private ACL' }
+    foreach ($rule in $rules) {
+      $id = $rule.IdentityReference.Value
+      if ($id -notin $expected -or $rule.IsInherited -or
+          $rule.AccessControlType -ne 'Allow' -or
+          $rule.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or
+          [int]$rule.InheritanceFlags -ne 3 -or [int]$rule.PropagationFlags -ne 0) {
+        throw 'Unexpected private ACL rule'
+      }
+      $expected = @($expected | Where-Object { $_ -ne $id })
+    }
+    if ($expected.Count) { throw 'Missing private ACL rule' }
   `;
   execFileSync(path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
