@@ -5,7 +5,6 @@ import { literalGrokPrompt } from "./grok-prompt.js";
 import { requestOwners } from "./hub/call-id-view.js";
 import { askLocal } from "./hub/local-chat.js";
 import { localWorkspace } from "./hub/local-agent.js";
-import { describeVideo } from "./hub/local-video.js";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -916,7 +915,7 @@ export async function waitForResponse(options = {}) {
       ...summary(latest), provider, sessionName, nonce, startMarker, doneMarker,
       started: latest.started ?? latest.status === "completed", timedOut: false, cancelled: false, recovered: true
     };
-    const workspace = latest.permissions === "workspace" && ["failed", "blocked", "timed_out", "cancelled"].includes(latest.status);
+    const workspace = latest.permissions === "workspace" && ["partial", "failed", "blocked", "timed_out", "cancelled"].includes(latest.status);
     if (latest.status === "completed" || latest.status === "answer_missing" || workspace) {
       const responsePath = path.join(stateDir, "responses", provider, safeFilePart(nonce) + ".response.md");
       let answer = await readAnswerFile(responsePath);
@@ -942,7 +941,7 @@ export async function waitForResponse(options = {}) {
           timedOut: latest.status === "timed_out", cancelled: latest.status === "cancelled",
           error: "Workspace turn " + latest.status + ". Check toolCalls and deniedTools."
         } : {}),
-        ...(workspace && latest.status === "blocked" && latest.permissionDenials ? workspaceOutcome(latest) : {}),
+        ...(workspace && (latest.status === "partial" || (latest.status === "blocked" && latest.permissionDenials)) ? workspaceOutcome(latest) : {}),
         ...(answer === null ? { error: "The answer is unavailable", expectedAnswerPath: expectFile ? answerPath : null } : {})
       });
     }
@@ -1260,7 +1259,6 @@ export async function tmuxAsk(options = {}) {
   }
 }
 
-// Attachments stay local unless the caller explicitly enables provider media.
 async function localHeadlessAsk(options) {
   const { account, hub } = current();
   if (account?.provider !== "local" || account.mode !== "local")
@@ -1275,7 +1273,6 @@ async function localHeadlessAsk(options) {
   const metadata = {
     provider, nonce, mode: "headless", inputPath, inputMode: "http", imageCount: options.images?.length ?? 0,
     ...(agent ? { permissions: "workspace" } : {}),
-    ...(options.videoInput ? { videoInput: options.videoInput } : {}),
     promptBytes: Buffer.byteLength(markdown), model: account.model, requestedModel: options.model ?? null,
     requestedEffort: options.effort ?? account.effort ?? undefined
   };
@@ -1289,7 +1286,7 @@ async function localHeadlessAsk(options) {
         const live = currentLocalAccount(hub, account);
         if (!live.enabled) throw new LlmRouterError("Local account was disabled before submission");
         const input = {
-          prompt: describeVideo(markdown, options.videoInput, options.mediaPaths),
+          prompt: markdown, mediaPaths: options.mediaPaths,
           images: options.images, model: options.model, effort: options.effort, timeoutMs
         };
         return agent

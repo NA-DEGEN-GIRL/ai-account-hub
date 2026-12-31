@@ -3,10 +3,9 @@ import { LlmRouterError, throwIfAborted } from "../runtime.js";
 import { current } from "./context.js";
 import { askLocal } from "./local-chat.js";
 import { localWorkspace } from "./local-agent.js";
-import { describeVideo } from "./local-video.js";
 
 // Keep prose and compact receipts. Do not replay tool arguments, raw tool
-// responses, frames or reasoning across turns.
+// responses, images or reasoning across turns.
 export function openLocalChat(hub, policy, onClose) {
   const { account } = current();
   const history = [];
@@ -20,17 +19,11 @@ export function openLocalChat(hub, policy, onClose) {
   };
   return {
     close: closed,
-    async ask(prompt, signal, { images, videoInput, mediaPaths, timeoutMs, beforeSubmit }) {
+    async ask(prompt, signal, { images, mediaPaths, timeoutMs, beforeSubmit }) {
       const active = AbortSignal.any([signal, stop.signal]);
       throwIfAborted(active);
       const live = currentLocalAccount(hub, account);
-      const userText =
-        prompt +
-        (videoInput
-          ? "\n[Video samples without sound supplied on this turn only.]"
-          : images?.length
-            ? "\n[Images supplied on this turn only.]"
-            : "");
+      const userText = prompt + (images?.length ? "\n[Images supplied on this turn only.]" : "");
       const agent = policy.permissions === "workspace";
       if (size + Buffer.byteLength(userText) > 8 * 1024 * 1024)
         throw new LlmRouterError("Local chat history is full. Start a new chat. No message sent.", {
@@ -38,7 +31,8 @@ export function openLocalChat(hub, policy, onClose) {
           notSubmitted: true,
         });
       const input = {
-        prompt: describeVideo(prompt, videoInput, mediaPaths),
+        prompt,
+        mediaPaths,
         images,
         history,
         timeoutMs,

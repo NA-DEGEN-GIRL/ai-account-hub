@@ -23,7 +23,7 @@ A skill tells your assistant how to use your references and check the result. Th
 | [`$hub-soundgen`](skills/hub-soundgen/SKILL.md) | Make sound effects, ambience and instrumental music with OpenAI Sound. | “Make a short sound effect of a gold coin bouncing on stone.” |
 | [`$hub-x-search`](skills/hub-x-search/SKILL.md) | Find public X (Twitter) posts with Grok. Compare reactions and follow links to the original posts. | “Find NASA’s latest Artemis posts on X and give me the dates and links.” |
 
-A local vision model can inspect frames from the recording on your machine. A local model with tool calling can also ask Codex to inspect the recording through Hub, then use the timestamps to investigate the bug. [Local models](#local-models) · [How skills choose tools](#how-skills-choose-tools) · [Install the skills](#install-the-skills)
+Give a tool-capable local model the project folder and the same task. It can find the recording, consult the relevant Hub skill and use the analysis to investigate the bug. [Local models](#local-models) · [How skills choose tools](#how-skills-choose-tools) · [Install the skills](#install-the-skills)
 
 **Choose a different account order for each task.** With two Codex accounts, you might use `1 → 2` for chat and `2 → 1` for video analysis. If Hub confirms that account 2 is out of quota before analysis starts, it can try account 1.
 
@@ -119,20 +119,20 @@ The first turn fixes the account, model, reasoning effort and mode. The session 
 
 ## Give an agent a project and Hub tools
 
-Ask Claude, Codex, Gemini, Grok or Muse Code to **watch a gameplay clip, create a sound effect and run the project's tests**. Choose `permissions: "workspace"` and supply the absolute path of a permitted project on the Hub host. For example, call `llm_headless_ask` with the following arguments.
+Ask Claude, Codex, Gemini, Grok, Muse Code or a local model with tool calling to **watch a gameplay clip, create a sound effect and run the project's tests**. Choose `permissions: "workspace"` and supply the absolute path of a permitted project on the Hub host. For example, call `llm_headless_ask` with the following arguments.
 
 ```json
 {
   "provider": "claude",
   "permissions": "workspace",
   "cwd": "D:/projects/my-game",
-  "markdown": "Use Hub to inspect intro.mp4. Make a short sound for the first impact and save the cue time and sound path in cues.md."
+  "markdown": "Find the gameplay clip in the project. Make a short sound for the first impact and save the cue time and sound path in cues.md."
 }
 ```
 
-The agent can read and write project files, run sandboxed commands, consult the Hub skills, check accounts and use media and status tools. Workspace agents cannot call `llm_*` tools. Run [X search](docs/router.md#x-search) from the parent client. Requested media uses your configured routes and can incur charges.
+The agent can list the project, read and write text files, run sandboxed commands, consult the Hub skills, check accounts and use media and status tools. Workspace agents cannot call `llm_*` tools. Run [X search](docs/router.md#x-search) from the parent client. Requested media uses your configured routes and can incur charges.
 
-For a continuing session, repeat the same `permissions` and `cwd` on `llm_tmux_start`, `llm_tmux_send` and `llm_tmux_ask`. The default `scoped` follows each CLI's own access rules. For a review without shell access, choose a provider that supports `llm_chat`. [See command requirements and how to recover a blocked turn](docs/chat.md#project-agents).
+For a continuing local session, use `llm_chat` with the same workspace settings. For CLI sessions, repeat the same `permissions` and `cwd` on `llm_tmux_start`, `llm_tmux_send` and `llm_tmux_ask`. The default `scoped` follows each CLI's own access rules. For a review without shell access, choose a provider that supports `llm_chat`. [See command requirements and how to recover a blocked turn](docs/chat.md#project-agents).
 
 ## Local models
 
@@ -171,19 +171,13 @@ Hub sends the original files in order to the local Chat Completions server as `i
 
 Hub omits `max_tokens` by default. Server and model limits still apply. A response with `finish_reason=length` raises `LOCAL_RESPONSE_TRUNCATED`. Check the error’s `details` or `llm_requests` for `maxTokens` (`null` if omitted), requested effort and any reported effort or token counts. Hub discards the partial response, skips tool execution and does not retry automatically.
 
-**To inspect video locally**, attach one MP4 or WebM with `videoPath` instead of `images`. Hub uses FFmpeg and FFprobe to extract 8 visual samples by default. Set `frameCount` from 1 to 16 and optionally narrow the interval with `startSeconds` and `endSeconds`. Check `videoInput.sampleSeconds` for the actual timestamps. Audio and events between samples can be missed. Hub never automatically forwards a clip to another provider.
+**To give the model a project**, pass `permissions: "workspace"`, the absolute project `cwd` and a task to `llm_headless_ask` or `llm_chat`. The model can find files, choose [Hub skills](docs/skills.md) and use the same project tools as the CLI agents. For example, this request works without naming a file or tool.
 
 ```json
-{"provider":"local","videoPath":"D:/work/game/intro.mp4","startSeconds":2,"endSeconds":6,"markdown":"When does the door open? Give the closest visible times."}
+{"provider":"local","permissions":"workspace","cwd":"D:/work/game","markdown":"Find the door animation in the recordings folder. Does the door sound match the movement? Write your findings to timing.md."}
 ```
 
-**To give the model a project**, use `llm_chat` or `llm_headless_ask` with `permissions: "workspace"` and an absolute `cwd`. A model that supports function calls can read and write files, run sandboxed commands, read [Hub skills](docs/skills.md) and check available accounts. Ordinary local chat has no tools. For a requested Hub media task, also set `hubMedia: true`. This allows the model to send files to configured providers and use their quota. To ask for full video and audio analysis without local sampling, put the absolute path in the task itself.
-
-```json
-{"provider":"local","permissions":"workspace","cwd":"D:/work/game","hubMedia":true,"markdown":"Use Hub video_understand on D:/work/game/intro.mp4 to compare the door sound to the animation. Write your findings to timing.md."}
-```
-
-Repeat the access settings on each follow-up. Check `toolCalls` for actual work, including any completed before a failure. Local sessions use `llm_chat` and have no tmux or provider CLI options. [Local video and agent limits](docs/chat.md#local-video-and-workspace-tools)
+Ordinary local chat has no tools. In a workspace, requested media jobs can send files to configured providers and consume quota. Set `hubMedia: false` to exclude those tools. Repeat your access settings on each follow-up. Check `toolSummary` and `toolCalls` for completed work before retrying. [Project access and local agent limits](docs/chat.md#local-workspace-tools)
 
 ## Accounts and routing
 
@@ -329,7 +323,7 @@ Codex가 검토할 내용을 골라 Hub를 통해 두 모델에 각각 보내고
 | [`$hub-soundgen`](skills/hub-soundgen/SKILL.md) | OpenAI Sound로 효과음·환경음·연주곡 생성 | “금화가 돌바닥에 튀는 짧은 효과음을 만들어 줘.” |
 | [`$hub-x-search`](skills/hub-x-search/SKILL.md) | Grok으로 X(트위터) 공개 게시물 검색, 반응 비교, 원문과 첨부 자료 확인 | “NASA가 X에 올린 최근 아르테미스 소식을 날짜와 원문 링크까지 정리해 줘.” |
 
-이미지를 볼 수 있는 로컬 AI는 녹화 영상에서 뽑은 화면을 직접 살펴볼 수 있습니다. 도구 호출을 지원하면 Hub를 통해 Codex에 영상과 소리 분석을 맡기고, 그 시점을 단서로 버그의 원인도 조사할 수 있습니다. [로컬 모델](#로컬-모델) · [스킬이 도구를 고르는 방식](#hub-스킬-사용하기) · [스킬 설치](#스킬-설치)
+도구를 쓸 수 있는 로컬 모델에도 프로젝트 폴더와 같은 요청을 전달할 수 있습니다. 모델이 녹화 파일을 찾아 적절한 Hub 스킬을 읽고 분석 결과를 토대로 버그를 조사합니다. [로컬 모델](#로컬-모델) · [스킬이 도구를 고르는 방식](#hub-스킬-사용하기) · [스킬 설치](#스킬-설치)
 
 **어떤 계정을 먼저 쓸지도 매번 설명할 필요가 없습니다.** Codex 계정이 두 개라면 대화는 `1번 → 2번`, 영상 분석은 `2번 → 1번` 순으로 정해 둘 수 있습니다. 영상 분석을 시작하기 전에 2번의 사용 한도가 소진된 것으로 확인되면, 사용 가능한 1번 계정으로 넘어갑니다.
 
@@ -397,20 +391,20 @@ Windows와 Ubuntu에서 `llm_chat`으로 **Codex, Claude, Gemini, Grok, Muse Cod
 
 ## 에이전트에 프로젝트 작업과 Hub 도구 맡기기
 
-Claude, Codex, Gemini, Grok, Muse Code에 **게임 영상을 보고 충돌 시점에 맞는 효과음을 만든 뒤 프로젝트 테스트까지 실행해 달라**고 할 수 있습니다. `permissions`를 `workspace`로 지정하고 Hub가 실행되는 컴퓨터에서 접근 가능한 프로젝트의 절대 경로를 `cwd`에 넣습니다. 다음은 `llm_headless_ask` 호출 예시입니다.
+Claude, Codex, Gemini, Grok, Muse Code와 도구 호출을 지원하는 로컬 모델에 **게임 영상을 보고 충돌 시점에 맞는 효과음을 만든 뒤 프로젝트 테스트까지 실행해 달라**고 할 수 있습니다. `permissions`를 `workspace`로 지정하고 Hub가 실행되는 컴퓨터에서 접근 가능한 프로젝트의 절대 경로를 `cwd`에 넣습니다. 다음은 `llm_headless_ask` 호출 예시입니다.
 
 ```json
 {
   "provider": "claude",
   "permissions": "workspace",
   "cwd": "D:/projects/my-game",
-  "markdown": "Hub로 intro.mp4를 분석해 첫 충돌에 쓸 짧은 효과음을 만들고, 재생 시점과 소리 파일 경로를 cues.md에 적어 줘."
+  "markdown": "프로젝트 안에서 게임 플레이 영상을 찾아 첫 충돌에 쓸 짧은 효과음을 만들고, 재생 시점과 소리 파일 경로를 cues.md에 적어 줘."
 }
 ```
 
-다섯 모델 모두 프로젝트 파일을 읽고 쓰고 격리된 환경에서 명령을 실행할 수 있습니다. Hub 스킬을 읽고 계정 조회, 미디어 생성·분석, 상태 조회를 직접 사용합니다. 작업공간 에이전트에는 `llm_*` 도구가 없으므로 [X 검색](docs/router.md#x-search)은 상위 클라이언트에서 실행하세요. 미디어 작업에는 설정된 계정이 쓰이며 비용이 발생할 수 있습니다.
+모든 에이전트가 프로젝트의 폴더 목록을 확인하고 텍스트 파일을 읽고 쓰며 격리된 환경에서 명령을 실행할 수 있습니다. Hub 스킬을 읽고 계정 조회, 미디어 생성·분석, 상태 조회를 직접 사용합니다. 작업공간 에이전트에는 `llm_*` 도구가 없으므로 [X 검색](docs/router.md#x-search)은 상위 클라이언트에서 실행하세요. 미디어 작업에는 설정된 계정이 쓰이며 비용이 발생할 수 있습니다.
 
-대화를 이어갈 때는 `llm_tmux_start`, `llm_tmux_send`, `llm_tmux_ask`에 같은 `permissions`와 `cwd`를 계속 넣습니다. 기본값 `scoped`에서는 각 CLI의 접근 규칙이 적용됩니다. 셸을 금지한 검토에는 `llm_chat`을 지원하는 프로바이더를 선택하세요. [명령 실행 조건과 거부된 작업 확인 방법](docs/chat.md#project-agents)을 참고하세요.
+로컬 모델과 대화를 이어갈 때는 같은 작업 권한과 폴더를 지정해 `llm_chat`을 씁니다. CLI 모델의 경우 `llm_tmux_start`, `llm_tmux_send`, `llm_tmux_ask`에 같은 `permissions`와 `cwd`를 계속 넣습니다. 기본값 `scoped`에서는 각 CLI의 접근 규칙이 적용됩니다. 셸을 금지한 검토에는 `llm_chat`을 지원하는 프로바이더를 선택하세요. [명령 실행 조건과 거부된 작업 확인 방법](docs/chat.md#project-agents)을 참고하세요.
 
 ## 로컬 모델
 
@@ -449,19 +443,13 @@ Hub는 원본 파일을 지정한 순서대로 로컬 Chat Completions 서버에
 
 로컬 대화에서 Hub는 기본적으로 `max_tokens`를 보내지 않습니다. 서버와 모델의 한도는 적용됩니다. `finish_reason=length`로 응답이 잘리면 `LOCAL_RESPONSE_TRUNCATED` 오류가 발생합니다. 오류의 `details`와 `llm_requests`에서 지정한 한도(`maxTokens`, 미지정 시 `null`), 요청한 추론 강도와 서버가 보고한 적용 강도 및 토큰 수를 확인할 수 있습니다. 서버가 알려주지 않은 수치는 생략합니다. 잘린 응답을 저장하거나 도구를 실행하거나 자동으로 다시 요청하지 않습니다.
 
-**로컬에서 영상의 화면을 확인하려면** `images` 대신 `videoPath`에 MP4 또는 WebM 한 개를 지정하세요. Hub가 FFmpeg와 FFprobe로 기본 8개 시점을 뽑습니다. `frameCount`로 1~16개를 선택하고 `startSeconds`와 `endSeconds`로 구간을 좁힐 수 있습니다. 실제 프레임 시각은 `videoInput.sampleSeconds`에 나옵니다. 소리는 전달되지 않고, 표본 사이의 움직임은 놓칠 수 있습니다. 다른 서비스로 영상을 자동 전송하지 않습니다.
+**로컬 모델에 프로젝트 작업을 맡기려면** `llm_headless_ask` 또는 `llm_chat`에 `permissions: "workspace"`와 프로젝트의 절대 경로 `cwd`, 할 일을 전달하세요. 파일명이나 도구 이름을 몰라도 됩니다. 모델이 프로젝트를 살펴보고 [Hub 스킬](docs/skills.md)과 도구를 고릅니다.
 
 ```json
-{"provider":"local","videoPath":"D:/work/game/intro.mp4","startSeconds":2,"endSeconds":6,"markdown":"문이 언제 열리는지 화면에서 확인한 시각을 알려 줘."}
+{"provider":"local","permissions":"workspace","cwd":"D:/work/game","markdown":"녹화 폴더에서 문이 열리는 영상을 찾아 문소리가 움직임과 맞는지 확인하고 timing.md에 적어 줘."}
 ```
 
-**로컬 모델에 프로젝트 작업을 맡기려면** `llm_chat`이나 `llm_headless_ask`에 `permissions: "workspace"`와 절대 경로 `cwd`를 넣으세요. 도구 호출을 지원하는 모델은 파일 읽기·쓰기, 격리된 명령 실행, [Hub 스킬](docs/skills.md) 읽기와 계정 조회를 직접 할 수 있습니다. 일반 대화에서는 도구가 꺼져 있습니다. 사용자가 Hub 미디어 작업을 요청했다면 `hubMedia: true`도 지정하세요. 설정한 서비스로 파일이 전송되고 비용이 발생할 수 있습니다. 로컬에서 화면을 추출할 필요 없이 영상과 소리를 Hub로 분석하려면 아래처럼 작업 지시에 절대 경로를 적으세요.
-
-```json
-{"provider":"local","permissions":"workspace","cwd":"D:/work/game","hubMedia":true,"markdown":"Hub video_understand로 D:/work/game/intro.mp4의 문소리와 애니메이션이 맞는지 확인하고 timing.md에 적어 줘."}
-```
-
-후속 질문에도 같은 권한과 경로를 전달합니다. 실제로 실행한 작업과 실패 전에 끝난 작업은 `toolCalls`에서 확인하세요. 로컬 대화는 `llm_chat`으로 이어가며 tmux와 공급자 CLI 옵션은 지원하지 않습니다. [영상 입력과 작업 권한의 범위](docs/chat.md#local-video-and-workspace-tools)
+일반 로컬 대화에서는 도구가 꺼져 있습니다. 프로젝트에서 요청한 미디어 작업은 설정된 서비스로 파일을 보내고 사용량을 소모할 수 있습니다. 외부 미디어 도구를 끄려면 `hubMedia: false`를 추가하세요. 후속 질문에는 같은 권한과 경로를 전달하세요. 재시도하기 전에 `toolSummary`와 `toolCalls`에서 이미 끝난 작업을 확인할 수 있습니다. [작업 권한과 로컬 모델의 제약](docs/chat.md#local-workspace-tools)
 
 ## 계정과 호출 순서
 

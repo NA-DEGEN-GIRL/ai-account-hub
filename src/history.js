@@ -8,6 +8,7 @@ import path from "node:path";
 import {
   LlmRouterError, defaultStateDir, ensurePrivateDir, pathExists, readJson, safeFilePart, validateNonce, writeJson
 } from "./runtime.js";
+import { summarizeCalls } from "./hub/workspace-receipts.js";
 import { PROVIDERS, normalizeHeadlessProvider, requestDirFor } from "./providers.js";
 
 // Only operational fields belong in the index. In particular, no raw CLI
@@ -24,6 +25,7 @@ export function summary(value) {
   const record = Object.fromEntries(fields.filter((key) => value[key] !== undefined).map((key) => [key, value[key]]));
   // llm_chat handles authorize continuation. Never expose them through history.
   if (value.mode === "chat") delete record.sessionId;
+  if (Array.isArray(value.toolCalls)) record.toolSummary = summarizeCalls(value.toolCalls);
   if (value.provider === "local") {
     if (value.videoInput?.mode === "sampled_frames")
       record.videoInput = value.videoInput;

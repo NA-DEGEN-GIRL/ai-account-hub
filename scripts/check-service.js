@@ -81,8 +81,8 @@ try {
   assert.ok(!names.some((name) => name.startsWith("workspace_")), "Private agent tools exposed to clients");
   assert.match(restricted.permissions?.description, /Local only/);
   const local = providers.find((p) => p.id === "local");
-  assert.equal(local.workspaceMediaRequiresHubMedia, true);
-  assert.equal(local.videoInput?.audioIncluded, false);
+  assert.equal(local.workspaceMediaDefault, true);
+  assert.equal(local.videoInput, undefined);
   for (const name of ["llm_chat", "llm_headless_ask", "llm_tmux_start", "llm_tmux_send", "llm_tmux_ask"]) {
     const schema = tools.find((t) => t.name === name)?.inputSchema;
     assert.deepEqual(
@@ -92,7 +92,8 @@ try {
     );
     assert.ok(!schema.required?.includes("permissions"), "Agent permissions must remain opt-in");
     if (local.workspaceEntryPoints.includes(name)) {
-      assert.equal(schema.properties.videoPath?.type, "string");
+      for (const key of ["videoPath", "frameCount", "startSeconds", "endSeconds"])
+        assert.ok(!(key in schema.properties), "Restart to use the shared workspace interface");
       assert.equal(schema.properties.hubMedia?.type, "boolean");
       assert.ok(!schema.required?.includes("hubMedia"));
     }

@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { findExecutable } from "../src/process.js";
+import { workspaceTools } from "../src/hub/workspace-tools.js";
 import { localReceipts } from "../src/hub/local-agent.js";
 import { fixture } from "./local-fixture.js";
 
@@ -53,6 +52,7 @@ test("local workspace executes real MCP calls, preserves reasoning only within a
   const first = await call("llm_chat", args);
   assert.equal(first.policy, "workspace");
   assert.equal(first.shell, "sandboxed");
+  assert.equal(first.hubMedia, true);
   assert.deepEqual(
     first.toolCalls.map((x) => [x.tool, x.status]),
     [
@@ -60,6 +60,9 @@ test("local workspace executes real MCP calls, preserves reasoning only within a
       ["workspace_read", "completed"],
     ],
   );
+  assert.deepEqual(first.toolSummary.workspace_write, { completed: 1 });
+  const { requests } = await call("llm_requests", { provider: "local", nonce: first.nonce });
+  assert.deepEqual(requests[0].toolSummary, first.toolSummary);
   assert.equal(first.usage.total_tokens, 24);
   assert.equal(first.modelRounds, 2);
   assert.equal(await fs.readFile(path.join(cwd, "output.txt"), "utf8"), "roundtrip");
@@ -67,38 +70,33 @@ test("local workspace executes real MCP calls, preserves reasoning only within a
   assert.match(posts[1].messages.at(-1).content, /roundtrip/);
   const follow = { ...args, sessionId: first.sessionId };
   await assert.rejects(call("llm_chat", { ...base, sessionId: first.sessionId }), /CHAT_MISMATCH/);
-  await assert.rejects(call("llm_chat", { ...follow, hubMedia: true }), /CHAT_MISMATCH/);
+  await assert.rejects(call("llm_chat", { ...follow, hubMedia: false }), /CHAT_MISMATCH/);
   await assert.rejects(
     call("llm_chat", { ...follow, cwd: await fs.mkdtemp(path.join(hub.exchange, "other")) }),
     /CHAT_MISMATCH/,
   );
-  const second = await call("llm_chat", { ...follow, keepAlive: false });
+  const second = await call("llm_chat", { ...follow, hubMedia: true, keepAlive: false });
   assert.equal(second.closed, true);
   assert.equal(second.toolCalls[0].tool, "workspace_skill");
   assert.doesNotMatch(JSON.stringify(posts[2].messages), /roundtrip|private reasoning|tool_call_id/);
   for (const req of posts) {
     assert.equal(req.max_tokens, undefined);
-    assert.deepEqual(req.tools.map((t) => t.function.name).sort(), [
-      "hub_accounts",
-      "workspace_read",
-      "workspace_run",
-      "workspace_skill",
-      "workspace_write",
-    ]);
+    assert.deepEqual(req.tools.map((t) => t.function.name).sort(), [...workspaceTools].sort());
   }
 });
 
-test("workspace media is opt-in on headless too, with no route to another agent", async (t) => {
+test("headless and chat expose the same workspace tools as CLI agents, without delegation", async (t) => {
   const { run, posts } = await setup(
     t,
     tools(tool("hub_accounts", {})),
     done,
     tools(tool("llm_chat", { provider: "local" })),
   );
-  const result = await run({ hubMedia: true });
+  const result = await run();
   assert.equal(result.ok, true);
   assert.equal(result.toolCalls[0].tool, "hub_accounts");
   const names = posts[0].tools.map((t) => t.function.name);
+  assert.deepEqual([...names].sort(), [...workspaceTools].sort());
   for (const name of [
     "video_understand",
     "image_generate",
@@ -130,7 +128,7 @@ test("unexpected media, malformed calls and truncated replies never execute a pa
     "LOCAL_RESPONSE_TRUNCATED",
     "CHAT_INCOMPLETE",
   ]) {
-    const result = await run();
+    const result = await run({ hubMedia: false });
     assert.equal(result.code, code, JSON.stringify(result));
     assert.equal(result.retryable, false);
     assert.deepEqual(result.details.toolCalls, []);
@@ -165,6 +163,8 @@ test("a later successful write cannot erase an earlier failure or denial", async
   );
   const failed = await run();
   assert.equal(failed.ok, false);
+  assert.equal(failed.status, "partial");
+  assert.deepEqual(failed.toolSummary.workspace_write, { failed: 1, completed: 1 });
   assert.deepEqual(
     failed.toolCalls.map((c) => c.status),
     ["failed", "completed"],
@@ -253,57 +253,68 @@ test("round-local IDs are paired correctly and an invalid argument type prevents
   assert.deepEqual(await fs.readdir(cwd), ["ok.txt"]);
 });
 
-const ffmpeg = findExecutable("ffmpeg");
-test(
-  "MP4 and WebM samples use actual source times, at most four images, no audio and no replay",
-  { skip: !ffmpeg || !findExecutable("ffprobe") },
-  async (t) => {
-    const { call, hub, posts, cwd } = await setup(t);
-    for (const [ext, codec, count] of [
-      ["mp4", "mpeg4", 5],
-      ["webm", "libvpx", 16],
-    ]) {
-      const videoPath = path.join(hub.exchange, "테스트 clip." + ext);
-      execFileSync(ffmpeg, [
-        "-nostdin",
-        "-v",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=blue:s=96x64:r=20:d=3",
-        "-c:v",
-        codec,
-        "-threads",
-        "1",
-        videoPath,
-      ]);
-      const args = { ...base, videoPath, startSeconds: 1, endSeconds: 2.8, frameCount: count };
-      const r = await call("llm_chat", args);
-      const v = r.videoInput;
-      assert.equal(v.audioIncluded, false);
-      assert.equal(v.sampleSeconds.length, count);
-      assert.ok(v.sampleSeconds.every((x, i, a) => x >= 1 && x < 2.8 && (!i || x >= a[i - 1])));
-      assert.equal(r.imageCount, Math.ceil(count / (v.rows * v.columns)));
-      assert.ok(r.imageCount <= 4);
-      const msg = posts.at(-1).messages[0];
-      assert.match(msg.content[0].text, /NO audio/);
-      assert.ok(msg.content.slice(1).every((p) => p.image_url.url.startsWith("data:image/jpeg;base64,")));
-      assert.equal(msg.content.length, r.imageCount + 1);
-      await call("llm_chat", { ...base, sessionId: r.sessionId, keepAlive: false });
-      assert.doesNotMatch(JSON.stringify(posts.at(-1).messages), /base64|clip\.(mp4|webm)/);
-      await assert.rejects(call("llm_headless_ask", { ...args, endSeconds: 5 }), /valid interval/);
+test("a bare project request lets the model discover arbitrary inputs and choose a skill", async (t) => {
+  const { call, posts, args, cwd } = await setup(
+    t,
+    tools(tool("workspace_list", {})),
+    tools(tool("workspace_list", { path: "assets" })),
+    tools(tool("workspace_skill", { name: "hub-audio-understanding" })),
+    done,
+  );
+  await fs.mkdir(path.join(cwd, "assets"));
+  await fs.writeFile(path.join(cwd, "assets", "clip.mp4"), "NOT A VIDEO");
+  await fs.writeFile(path.join(cwd, "assets", "sound.wav"), "NOT A WAV");
+  const result = await call("llm_chat", { ...args, markdown: "Inspect the project.", keepAlive: false });
+  assert.equal(result.imageCount, 0);
+  assert.equal(result.videoInput, undefined);
+  assert.equal(result.hubMedia, true);
+  assert.deepEqual(
+    result.toolCalls.map((c) => c.tool),
+    ["workspace_list", "workspace_list", "workspace_skill"],
+  );
+  assert.equal(posts[0].messages.at(-1).content, "Inspect the project.");
+  assert.ok(posts[0].messages[0].content.includes(JSON.stringify(cwd)));
+  assert.doesNotMatch(JSON.stringify(posts[0].messages), /clip\.mp4|sound\.wav/);
+  assert.match(posts[2].messages.at(-1).content, /sound\.wav/);
+  assert.match(posts[2].messages.at(-1).content, /clip\.mp4/);
+  assert.doesNotMatch(JSON.stringify(posts), /NOT A VIDEO|NOT A WAV|data:image|sampleSeconds/);
+});
+
+test("an explicit local media opt-out stays pinned and plain chat gets no tools", async (t) => {
+  const { call, posts, args } = await setup(t);
+  const first = await call("llm_chat", { ...args, hubMedia: false });
+  assert.equal(first.hubMedia, false);
+  const follow = { ...args, sessionId: first.sessionId };
+  await assert.rejects(call("llm_chat", follow), /CHAT_MISMATCH/);
+  await assert.rejects(call("llm_chat", { ...follow, hubMedia: true }), /CHAT_MISMATCH/);
+  await call("llm_chat", { ...follow, hubMedia: false, keepAlive: false });
+  await call("llm_headless_ask", { ...args, hubMedia: false });
+  for (const req of posts) {
+    assert.deepEqual(req.tools.map((t) => t.function.name).sort(), [
+      "hub_accounts",
+      "workspace_list",
+      "workspace_read",
+      "workspace_run",
+      "workspace_skill",
+      "workspace_write",
+    ]);
+  }
+  await call("llm_chat", { ...base, keepAlive: false });
+  assert.equal(posts.at(-1).tools, undefined);
+});
+
+test("retired sampling inputs are rejected with a workspace migration hint before inference", async (t) => {
+  const { client, call, posts, args } = await setup(t);
+  const registry = (await client.listTools()).tools;
+  for (const name of ["llm_chat", "llm_headless_ask"]) {
+    const { properties } = registry.find((t) => t.name === name).inputSchema;
+    for (const key of ["videoPath", "frameCount", "startSeconds", "endSeconds"]) {
+      assert.ok(!(key in properties));
+      await assert.rejects(
+        call(name, { ...args, [key]: key === "videoPath" ? "test.mp4" : 1 }),
+        /permissions=workspace.*cwd/,
+      );
     }
-    const videoPath = path.join(hub.exchange, "테스트 clip.mp4");
-    const local = { ...base, cwd, permissions: "workspace", frameCount: 2, videoPath };
-    await call("llm_headless_ask", local);
-    const prompt = () => posts.at(-1).messages.at(-1).content[0].text;
-    assert.ok(!prompt().includes("clip.mp4"));
-    await call("llm_headless_ask", { ...local, hubMedia: true });
-    assert.ok(prompt().includes(JSON.stringify(videoPath)));
-    const fake = path.join(hub.exchange, "fake.mp4");
-    await fs.writeFile(fake, "#EXTM3U\nfile:///ignored");
-    await assert.rejects(call("llm_chat", { ...base, videoPath: fake }), /MP4 or WebM/);
-    assert.equal(posts.length, 6);
-  },
-);
+  }
+  assert.equal(posts.length, 0);
+});

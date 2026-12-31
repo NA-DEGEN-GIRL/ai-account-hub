@@ -1,5 +1,4 @@
 import { imageSchema, editSchema, chatImages, generateImage, imageStatus, inlineImage } from "./hub/images.js";
-import { localInputs } from "./hub/local-video.js";
 import { extendSound, extensionSchema } from "./hub/sound-extension.js";
 import { soundSchema, generateSound, soundStatus, soundReply } from "./hub/sound.js";
 import { audioSchema, understandAudio } from "./hub/audio.js";
@@ -174,6 +173,14 @@ const outputModeSchema = z
     "Read the answer from a Markdown file or the tmux pane between the markers. See llm_list_providers for host defaults. Pane capture needs no file-write permission.",
   );
 
+const hubMedia = z.boolean().optional().describe(
+  "Local workspace only. Omit for the same tools as CLI project agents. Set false on each turn to exclude Hub media tools. Requested media actions can send files to configured providers and consume quota.",
+);
+const retiredAttachment = (keys) =>
+  keys.some((key) => ["videoPath", "frameCount", "startSeconds", "endSeconds"].includes(key))
+    ? "Chat no longer samples video. Set permissions=workspace and an absolute project cwd, then describe the task and any file or interval in markdown."
+    : undefined;
+
 export function createServer(hub, { http = false, waitForSound = false, oneShot = false, workspace } = {}) {
   const server = new McpServer({
     name: hub ? "ai-account-hub" : "llm-router-mcp",
@@ -206,15 +213,18 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
     // A silently stripped mask, reference or interval could change a paid request.
     if (hub && ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask", "llm_headless_ask"].includes(name)) {
       managed.inputSchema.permissions = z.enum(["scoped", "workspace"]).optional().describe(
-        "Default scoped. Use workspace with a specific absolute cwd on every call for managed CLI agents or local headless agents. Local agents need hubMedia=true for provider media. Commands run in the local Codex sandbox. No direct shell or automatic folder trust.",
+        "Default scoped. Use workspace with a specific absolute cwd on every call for project files, Hub skills and requested media tools. Media can send files to configured providers and use quota. Commands run in the local Codex sandbox. No direct shell or automatic folder trust.",
       );
       managed.description =
         "Prefer llm_chat for conversation, review and no-shell edits on all providers. CLI agent tools may run commands even if the prompt forbids it. " +
-        "For a Claude, Codex, Gemini, Grok or Muse agent that needs Hub media or project tools, set permissions=workspace and an absolute cwd on every turn. Inspect toolCalls and deniedTools. " +
+        "For project work set permissions=workspace and an absolute cwd. Give the task in markdown. The agent can list files and choose Hub skills and tools itself. Inspect toolCalls and deniedTools. " +
         managed.description;
     }
     if (hub && (mediaRequest || name === "video_status" || name === "sound_status" || name === "llm_chat"))
-      managed.inputSchema = z.strictObject(managed.inputSchema);
+      managed.inputSchema = z.strictObject(managed.inputSchema, {
+        error: (issue) => name === "llm_chat" && issue.code === "unrecognized_keys"
+          ? retiredAttachment(issue.keys) : undefined,
+      });
     if (hub && ["llm_headless_ask", "llm_tmux_start", "llm_tmux_ask", "llm_tmux_send"].includes(name)) {
       // Preserve the CLI's unknown-key stripping. Reject unexpected local
       // options explicitly, especially attempts to supply a different URL.
@@ -222,6 +232,8 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       managed.inputSchema = z
         .looseObject(shape)
         .superRefine((args, ctx) => {
+          const retired = name === "llm_headless_ask" && retiredAttachment(Object.keys(args));
+          if (retired) return ctx.addIssue({ code: "custom", message: retired });
           if (args.provider !== "local") {
             // These options must never disappear into the legacy extra-key filter.
             if (Object.keys(args).some((key) => !Object.hasOwn(shape, key) &&
@@ -335,15 +347,15 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       description:
         "Preferred tool for questions, code reviews, no-shell edits and follow-ups on all providers. No tmux or workspace trust. Grok and Muse resend prior conversation text on follow-ups. " +
         "Pass markdown or inputPath. Supply files for review or editPath for one authorized edit. Reuse sessionId with the same provider to continue. " +
-        "Never retry via a more permissive agent when shell use is forbidden. For a local agent use permissions=workspace and absolute cwd on every turn, adding hubMedia=true for requested Hub media. For local visual samples attach videoPath. For CLI agent work use llm_tmux_ask.",
+        "Never retry via a more permissive agent when shell use is forbidden. For a local project agent, pass permissions=workspace and an absolute cwd on each turn. Describe the task in markdown. The agent can list files and choose Hub skills and tools itself. Use llm_headless_ask for project work on any provider.",
       inputSchema: {
         ...chatFields,
         provider: headlessProvider.describe(
           "Use codex (gpt/openai), claude, antigravity (agy/gemini/google), grok (xai), muse (meta/muse-code/musecode) or local.",
         ),
         images: chatImages,
-        ...localInputs,
-        permissions: z.enum(["scoped", "workspace"]).optional().describe("Local only. Default scoped, no tools. Workspace enables project tools and sandboxed commands in chat mode. Repeat permissions, cwd and hubMedia each turn."),
+        hubMedia,
+        permissions: z.enum(["scoped", "workspace"]).optional().describe("Local only. Default scoped, no tools. Workspace enables project tools, sandboxed commands and requested Hub media in chat mode. Repeat permissions, cwd and any media opt-out each turn."),
         cwd: z.string().min(1).optional().describe("Absolute permitted project directory for a local workspace agent only."),
         markdown: promptInput.markdown, inputPath: promptInput.inputPath,
         model: managedModel, effort, nonce: nonceSchema, timeoutMs: optionalCommon.timeoutMs,
@@ -473,12 +485,12 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
       description:
         "Run a one-shot provider call for questions that do not need persistent context. Choose markdown or inputPath. For large agy requests, check status, inputMode and inputEndConfirmed." +
         (hub
-          ? " With provider=local use images or videoPath for a vision model. Check imageCount and videoInput. Match the exact Model ID or alias. Omit effort for the account or server default. Default no tools. For a local agent set permissions=workspace and an absolute cwd, adding hubMedia=true when the user requests Hub media. No tmux or automatic cloud fallback."
+          ? " With provider=local, match the exact Model ID or alias. Omit effort for the account or server default. Use images to attach pictures to a vision model. Ordinary local chat has no tools. Workspace requires function calling. No automatic fallback to another model."
           : ""),
       inputSchema: {
         provider: headlessProvider,
         ...promptInput,
-        ...(hub ? { images: chatImages, ...localInputs } : {}),
+        ...(hub ? { images: chatImages, hubMedia } : {}),
         effort: hub
           ? effort.describe(
               "Optional reasoning effort. For local models, overrides the account via reasoning_effort. Available levels depend on the model server.",

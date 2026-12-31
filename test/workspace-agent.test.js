@@ -155,8 +155,9 @@ test("managed Grok and Muse advertise both workspace and restricted chat", async
   const local = providers.find((entry) => entry.id === "local");
   assert.deepEqual(local.agentPermissions, ["scoped", "workspace"]);
   assert.deepEqual(local.workspaceEntryPoints, ["llm_chat", "llm_headless_ask"]);
-  assert.equal(local.workspaceMediaRequiresHubMedia, true);
-  assert.equal(local.videoInput.audioIncluded, false);
+  assert.equal(local.workspaceMediaRequiresHubMedia, false);
+  assert.equal(local.workspaceMediaDefault, true);
+  assert.equal(local.videoInput, undefined);
   assert.equal(local.tmuxAvailable, false);
   assert.throws(() => workspaceEvents("unknown"));
 });
@@ -231,6 +232,53 @@ test("Grok and Muse resume after a denied receipt with fresh stdio and no stale 
       }
     });
   }
+});
+
+test("workspace_list pages through regular project files, skips secrets and never follows links", async (t) => {
+  const { call, cwd, hub, audit } = await setup(t, true);
+  const nested = path.join(cwd, "media folder");
+  await fs.mkdir(nested);
+  await fs.writeFile(path.join(nested, "assets.bin"), Buffer.from([0, 1, 254, 255]));
+  await fs.writeFile(path.join(cwd, ".env.local"), "never reveal");
+  await fs.mkdir(path.join(cwd, ".private"));
+  const other = path.join(hub.exchange, "outside.mp4");
+  await fs.writeFile(other, "outside");
+  await fs.link(other, path.join(cwd, "hardlink.mp4"));
+  await fs.symlink(hub.exchange, path.join(cwd, "escape"), IS_WINDOWS ? "junction" : "dir");
+  for (let i = 0; i < 82; i++) await fs.writeFile(path.join(cwd, "file " + i + ".txt"), "hello");
+  const all = [];
+  let offset = 0,
+    pages = 0;
+  do {
+    const page = await call("workspace_list", { offset });
+    assert.equal(page.isError, false);
+    assert.ok(!page.nextOffset || page.nextOffset > offset);
+    all.push(...page.entries);
+    pages++;
+    offset = page.nextOffset;
+  } while (offset);
+  assert.ok(pages > 1);
+  assert.equal(all.length, 84);
+  assert.equal(new Set(all.map((x) => x.path)).size, 84);
+  assert.ok(all.some((x) => x.kind === "directory" && x.path === "media folder"));
+  assert.doesNotMatch(JSON.stringify(all), /private|\.env|escape|hardlink/);
+  for (const dir of ["..", "escape", ".private", hub.exchange, "source.txt"])
+    assert.equal((await call("workspace_list", { path: dir })).isError, true);
+  assert.match((await call("workspace_list", { path: "missing" })).error, /No such project directory/);
+  assert.match((await call("workspace_read", { path: "media folder" })).error, /Expected a file/);
+  const file = path.join("media folder", "assets.bin");
+  assert.deepEqual((await call("workspace_list", { path: "media folder" })).entries, [
+    { kind: "file", path: file, bytes: 4 },
+  ]);
+  const binary = await call("workspace_read", { path: file });
+  assert.equal(binary.binary, true);
+  assert.equal(binary.text, undefined);
+  for (const videoPath of [other, path.join(cwd, "hardlink.mp4"), path.join(cwd, "escape", "outside.mp4")]) {
+    const result = await call("video_understand", { videoPath });
+    assert.equal(result.isError, true);
+    assert.match(result.error, /outside the permitted workspace/);
+  }
+  assert.doesNotMatch(await fs.readFile(audit, "utf8"), /assets\.bin|file 31|outside\.mp4/);
 });
 
 test("nested agent tools exclude llm delegation and refuse path escapes and secrets", async (t) => {
@@ -350,6 +398,53 @@ test("interleaved calls keep an unfinished tool visible after another job comple
     ]),
     false,
   );
+});
+
+test("native read denials preserve evidence of completed work without reporting success", () => {
+  const run = {
+    code: 0,
+    finishedResponse: true,
+    protocolError: true,
+    permissionDenials: { count: 10, tools: ["read_file"], nativeTools: ["read_file"] },
+    toolCalls: [
+      { tool: "workspace_read", status: "completed" },
+      { tool: "video_understand", status: "failed" },
+      { tool: "video_understand", status: "completed" },
+      { tool: "sound_generate", status: "completed" },
+      { tool: "sound_generate", status: "completed" },
+    ],
+  };
+  const result = workspaceOutcome(run);
+  assert.equal(result.status, "partial");
+  assert.equal(result.success, false);
+  assert.equal(result.ok, false);
+  assert.equal(result.retryable, false);
+  assert.equal(result.code, "WORKSPACE_PARTIAL");
+  assert.equal(result.permissionDenials.count, 10);
+  assert.deepEqual(result.deniedTools, ["read_file"]);
+  assert.match(result.error, /workspace_list.*workspace_read.*workspace_skill/);
+  assert.deepEqual(result.toolSummary.sound_generate, { completed: 2 });
+  assert.deepEqual(result.toolSummary.video_understand, { completed: 1, failed: 1 });
+  assert.equal(workspaceOutcome({ ...run, finishedResponse: false }).status, "blocked");
+  assert.equal(workspaceOutcome({ ...run, toolCalls: run.toolCalls.slice(0, 1) }).status, "blocked");
+  assert.equal(workspaceOutcome({ ...run, timedOut: true }).status, "timed_out");
+  assert.equal(workspaceOutcome({ ...run, cancelled: true }).status, "cancelled");
+  const denied = { tool: "workspace_read", status: "denied" };
+  assert.equal(workspaceOutcome({ ...run, toolCalls: [...run.toolCalls, denied] }).status, "blocked");
+  const launch = { tool: "video_generate", status: "pending", nonce: "job-123" };
+  const checked = { tool: "video_status", status: "completed", nonce: "job-123" };
+  assert.equal(workspaceOutcome({ ...run, toolCalls: [launch, checked] }).status, "partial");
+  assert.equal(
+    workspaceOutcome({ ...run, toolCalls: [launch, { ...checked, nonce: "other" }] }).status,
+    "blocked",
+  );
+  assert.equal(workspaceOutcome({ code: 0, toolCalls: [denied] }).status, "blocked");
+  assert.equal(workspaceOutcome({ code: 0, toolCalls: [launch] }).status, "failed");
+  assert.equal(workspaceOutcome({ code: 0, finishedResponse: false }).status, "failed");
+  const recovered = workspaceOutcome({ ...result, permissions: "workspace" });
+  assert.equal(recovered.status, "partial");
+  assert.equal(recovered.ok, false);
+  assert.deepEqual(recovered.toolSummary, result.toolSummary);
 });
 
 test("scoped Codex consumes structured denials and omits raw tool input and output", async (t) => {

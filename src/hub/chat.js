@@ -101,7 +101,7 @@ export function bindChat(hub, args) {
     throw new LlmRouterError("The previous turn is still active. Do not resend.", { code: "CHAT_BUSY" });
   if (args.action === "close") {
     if (
-      ["files", "images", "videoPath", "markdown", "inputPath", "editPath", "nonce"].some(
+      ["files", "images", "markdown", "inputPath", "editPath", "nonce"].some(
         (key) => args[key] !== undefined,
       )
     )
@@ -116,7 +116,7 @@ export function bindChat(hub, args) {
       Boolean(args.hubMedia) !== policy.hubMedia)
   )
     throw new LlmRouterError(
-      "Repeat the same local permissions, absolute cwd and hubMedia on each turn. Start a new chat to change access.",
+      "Repeat the same local permissions, absolute cwd and any media opt-out on each turn. Start a new chat to change access.",
       { code: "CHAT_MISMATCH" },
     );
   verify(hub, session);
@@ -181,7 +181,6 @@ export async function chat(hub, args, { signal }, http, oneShot) {
           ? "replay"
           : "stream-json",
     ...(local ? { imageCount: args.images?.length ?? 0 } : {}),
-    ...(args.videoInput ? { videoInput: args.videoInput } : {}),
     provider,
     model,
     effort,
@@ -211,7 +210,6 @@ export async function chat(hub, args, { signal }, http, oneShot) {
     try {
       result = await session.stream.ask(input.prompt, active, {
         images: args.images,
-        videoInput: args.videoInput,
         mediaPaths: args.mediaPaths,
         replay: input.replay,
         timeoutMs,

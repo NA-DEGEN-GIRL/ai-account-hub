@@ -48,6 +48,7 @@ if (muse || grok || args.includes("--mcp-config")) {
     "image_generate",
     "video_generate",
     "workspace_run",
+    "workspace_list",
     "workspace_read",
     "workspace_write",
     "workspace_skill",

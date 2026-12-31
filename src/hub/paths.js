@@ -133,6 +133,14 @@ export function scopedInput(hub, args, http) {
     throw Error("Custom command is disabled");
   if (a.trustCwd && http) throw Error("Trust prompts cannot be approved over HTTP");
   if (a.cwd) a.cwd = allowedPath(hub, a.cwd, http, true);
+  if (a.audioFiles?.some((item) => !path.isAbsolute(typeof item === "string" ? item : item.path)))
+    throw Error("Provide absolute audio paths on the MCP host. " + pathHelp);
+  return mapInputFiles(a, (file) => allowedPath(hub, file, http));
+}
+
+// Keep agent preflight and managed dispatch in sync for every file input.
+export function mapInputFiles(args, resolve) {
+  const a = { ...args };
   for (const k of [
     "inputPath",
     "firstFramePath",
@@ -142,19 +150,17 @@ export function scopedInput(hub, args, http) {
     "maskPath",
     "mask",
   ]) {
-    if (a[k] !== undefined) a[k] = allowedPath(hub, a[k], http);
+    if (a[k] !== undefined) a[k] = resolve(a[k]);
   }
   if (a.previous_video?.path)
     a.previous_video = {
       ...a.previous_video,
-      path: allowedPath(hub, a.previous_video.path, http),
+      path: resolve(a.previous_video.path),
     };
-  if (a.audioFiles?.some((item) => !path.isAbsolute(typeof item === "string" ? item : item.path)))
-    throw Error("Provide absolute audio paths on the MCP host. " + pathHelp);
   for (const k of ["referenceImages", "keyframes", "images", "audioFiles"]) {
     if (a[k])
       a[k] = a[k].map((x) =>
-        typeof x === "string" ? allowedPath(hub, x, http) : { ...x, path: allowedPath(hub, x.path, http) },
+        typeof x === "string" ? resolve(x) : { ...x, path: resolve(x.path) },
       );
   }
   return a;

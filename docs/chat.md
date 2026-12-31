@@ -9,7 +9,7 @@ Use `llm_chat` on Account Hub MCP for questions, reviews and narrow edits withou
 | `antigravity` (also `gemini`, `agy`, `google`) | Uses process-specific denial rules for commands, unsandboxed execution, MCP, file operations and web actions. A listed tool may still return a denial. |
 | `grok` (also `xai`) | Starts a private CLI with a deny-all tool hook. Hub checks that the tool and MCP server lists are empty and accepts a single completed text turn. It escapes `@` references so the CLI cannot silently attach a file. |
 | `muse` (also `meta`, `muse-code`, `musecode`) | Starts Muse Code with the empty preset, shell and write controls disabled, no project trust or Hub MCP connection. Hub checks the model event stream and rejects tool activity. Use a clean Muse profile without personal MCP servers or hooks. |
-| `local` | By default, sends chat messages to the registered loopback model without tools. Rejects unexpected tool calls and requires a complete response with `finish_reason: "stop"`. Only an explicit [local workspace](#local-video-and-workspace-tools) enables Hub tools. Hub cannot control tools implemented inside a separate model server. |
+| `local` | By default, sends chat messages to the registered loopback model without tools. Rejects unexpected tool calls and requires a complete response with `finish_reason: "stop"`. Only an explicit [local workspace](#local-workspace-tools) enables Hub tools. Hub cannot control tools implemented inside a separate model server. |
 
 Install Git on the Hub host for Grok and Muse Code. Each turn runs in a fresh private folder. The restriction relies on the CLI’s tool controls. Hub stops the process and withholds the answer if it sees unexpected tool activity or cannot verify the event stream. Never resend a restricted request through an agent. The standalone router keeps its existing interface.
 
@@ -97,21 +97,24 @@ The server and model must support images. Use up to 16 ordered PNG, JPEG or WebP
 
 Local chat sends the accumulated text to the same endpoint on each turn. Start a new conversation if the next input would take that history above 8 MiB. The server’s context window can be smaller. Hub does not truncate the discussion or add an output token limit. Changes to the local endpoint, model or default effort invalidate the old session.
 
-## Local video and workspace tools
+## Local workspace tools
 
-Choose the least access needed for the user's request. Both `llm_chat` and `llm_headless_ask` support the following local options.
+For a local model with Chat Completions function calling, use `llm_headless_ask` or `llm_chat` with the same project grant used for CLI agents. The model sees the folder location and chooses which files, skills and tools to use. Hub does not scan or attach the contents of the folder to the initial prompt.
 
-| Task | What to send with `provider: "local"` and the question | What the model receives |
-| --- | --- | --- |
-| Inspect a clip locally | `videoPath` with an absolute host path | Ordered visual samples and source timestamps. No audio. |
-| Work inside a project | `permissions: "workspace"` and an absolute project `cwd` | `workspace_read`, `workspace_write`, `workspace_run`, `workspace_skill`, `hub_accounts` |
-| Use a requested Hub media service | The project options plus `hubMedia: true` | Also enables media generation, editing, analysis and status tools. These can send content to other providers and consume quota. |
+```json
+{
+  "provider": "local",
+  "permissions": "workspace",
+  "cwd": "/workspace/game",
+  "markdown": "Find the recording and compare the impact times to the cues in the script. Save your findings in review.md."
+}
+```
 
-For local sampling, install `ffmpeg` and `ffprobe` on the Hub host. Supply one MP4 or WebM up to 512 MiB. Choose either `videoPath` or `images`. Optional `startSeconds` and `endSeconds` select a half-open interval in the original clip. `frameCount` defaults to 8 and accepts 1–16. To fit servers limited to four images, Hub groups more than four frames into contact sheets. Read each sheet left to right, top to bottom, skipping unused cells. `imageCount` counts images sent. `videoInput` gives the grid size (`rows`, `columns`), frame times (`sampleSeconds`) and `audioIncluded: false`. Sparse footage may produce repeated samples. A failed decode or rejected vision request stops the turn.
+Ordinary local chat has no tools. In workspace mode a requested media operation may send its inputs, including an original recording and its audio, to a configured service and consume quota. To exclude media and media status tools, set `hubMedia: false`. The agent retains file tools, sandboxed commands, skill reading and account lookup. An explicit `true` is equivalent to omitting the field.
 
-Ask for `video_understand` with `hubMedia: true` and the full path in the prompt for sound, motion or detailed timing. This also works with a text-only model that supports tool calls. When combining local attachments with media access, the model receives their paths for use with the requested service. The model decides which tools to call. Verify the returned `toolCalls` before relying on its answer. No local agent receives `llm_*` tools.
+Use chat mode without `files` or `editPath`. On follow-ups send the same `permissions`, `cwd` and any media opt-out with the private `sessionId`. Start a new chat to change access. A close needs only the provider, handle and `action: "close"`. Local models do not use tmux.
 
-Local workspaces require a server that supports Chat Completions function calls. Choose chat mode and omit `files` and `editPath`. For every follow-up, repeat the same `permissions`, `cwd` and `hubMedia` with the private `sessionId`. Start a separate chat to change access. A plain close needs only the provider, handle and `action: "close"`. Local models do not use tmux.
+When **migrating from 0.26.0**, remove `videoPath`, `frameCount`, `startSeconds` and `endSeconds` from chat and headless requests. Describe any file or interval in your task. Hub no longer extracts frames for local chat. The separate `video_understand` tool still accepts paths and time ranges. For direct image input to a vision model, `images` is unchanged.
 
 Hub runs tools sequentially. Each turn permits 32 model rounds, 64 tool calls and 8 MiB of intermediate messages and tool results, subject to the request deadline. The model server can have smaller limits. Hub keeps only conversation text and compact execution receipts between turns. If a turn stops after an action, check `toolCalls`, error `details.toolCalls` or `llm_requests` and look up any media job before retrying. Closing a chat does not undo completed actions.
 
@@ -121,7 +124,9 @@ For the managed CLIs `codex`, `claude`, `antigravity`, `grok` and `muse`, call `
 
 1. Set `permissions` to `workspace` and `cwd` to an existing, absolute project directory on the Hub host. Choose a permitted folder under `AI_HUB_WORKSPACES`, the stdio working directory or a project subfolder in the Hub exchange. Never select a drive, user home or the shared exchange root.
 2. For tmux, repeat the provider, session name, permission and folder on each start, ask or send. The pane runs a managed turn handler that resumes the provider conversation. A different project or permission requires a fresh session. A wait uses the existing nonce.
-3. In the result, inspect `toolCalls` for actual calls, status, job nonces and command exit codes. A recorded permission denial sets `status` to `blocked` and lists the tool in `deniedTools`, even when the CLI returned a partial answer and exit code zero. `failedTools` lists additional tool errors observed by the CLI. If `sessionLost` is true, check job status and start a new session. A tool denial alone can leave a valid conversation open. Check `llm_requests` or repeat `llm_tmux_wait` to recover the record. A `started` entry without a final status means the outcome is unknown. Check the relevant status tool with the same nonce or idempotency key before retrying a media job.
+3. Check `toolSummary` for per-tool counts and `toolCalls` for individual statuses, job nonces and command exit codes. Use `llm_requests` or repeat `llm_tmux_wait` to recover the record. If `sessionLost` is true, start a fresh session after checking the receipts.
+
+A workspace turn with a final answer and a confirmed write or media operation can be `partial` when another tool fails or a native tool is denied. It returns `ok: false` and `retryable: false`. A project permission violation remains `blocked`. Check `deniedTools`, `permissionDenials` and the individual failures. A successful call cannot prove that a different file was read or a browser test ran. A `started` entry without a final receipt is unconfirmed. Check the matching status tool before resuming and avoid repeating completed jobs.
 
 Grok and Muse Code use their own CLI session IDs for follow-ups. Hub launches each turn from a private directory with a fresh tool connection. If a session cannot be verified, start a new session after checking the previous receipts. Selecting `workspace` enables sandboxed commands, so it cannot satisfy a `llm_chat` request that forbids commands.
 
@@ -132,16 +137,18 @@ Each agent connects to a private MCP with the following tools.
 | Purpose | Tools |
 | --- | --- |
 | Read a released Hub skill or reference | `workspace_skill` |
-| Work in the assigned directory | `workspace_read`, `workspace_write`, `workspace_run` |
+| Work in the assigned directory | `workspace_list`, `workspace_read`, `workspace_write`, `workspace_run` |
 | Check available routes | `hub_accounts` |
 | Sound | `sound_generate`, `sound_extend`, `sound_status` |
 | Images | `image_generate`, `image_edit`, `image_status` |
-| Video analysis | `video_understand`, `analysis_status` |
+| Video and audio analysis | `video_understand`, `audio_understand`, `analysis_status` |
 | Video generation | `video_generate`, `video_status` |
 
-Use project-relative paths for UTF-8 file operations. Read up to 512 KiB per file and follow `nextOffset` through the last page. Writes replace the file and require an existing parent directory. Protected files such as `.env`, authentication data and repository settings are excluded. For media, use absolute paths. If a source is outside the permitted directories, copy only the intended input into the working folder or the Hub exchange folder on that host. Use the project folder for text and commands.
+Use `workspace_list` without arguments for the project root, then pass a project-relative directory to inspect a subfolder. Follow `nextOffset` for lists, skills and text. Use `workspace_read` for UTF-8 text up to 512 KiB. Writes replace a file and require an existing parent directory. Links, shared hard links, credentials and repository settings are excluded. For media, use a path from the listing or an absolute path to a project file or published Hub media output. Stage other source files inside this project, including when it is a subfolder of the exchange.
 
-`workspace_run` takes an argument array such as `["node", "--test"]`. It uses the installed Codex CLI sandbox for all five providers, without making a model request. The host needs compatible Linux isolation or Windows MXC. The sandbox limits writes to the project, allows the runtime and essential system files, and disables network access. Hub probes the boundary before running a command. If isolation is unavailable the command is refused. There is no fallback to the host shell. Command output is limited to 128 KiB, with a two-minute default timeout and a ten-minute maximum.
+Native CLI tools such as `read_file` can be denied even when the workspace tools work. Use the corresponding workspace tool directly. The host's installed applications may be unavailable inside the sandbox. Report which checks actually ran.
+
+`workspace_run` takes an argument array such as `["node", "--test"]`. It uses the installed Codex CLI sandbox for all project agents, without making a model request. The host needs compatible Linux isolation or Windows MXC. The sandbox limits writes to the project, allows the runtime and essential system files, and disables network access. Hub probes the boundary before running a command. If isolation is unavailable the command is refused. There is no fallback to the host shell. Command output is limited to 128 KiB, with a two-minute default timeout and a ten-minute maximum.
 
 The audit records tool names and outcomes without tool arguments. It cannot infer permission errors swallowed by a program or omitted by the CLI. In `scoped` headless mode Hub also recognizes Grok’s explicit approval diagnostic and Muse’s structured permission outcomes. A missing file or a model’s claim alone does not establish a denial. Legacy interactive `scoped` sessions may only show a terminal prompt. Never assume a file was written just because an agent replied. Direct project agents may call Hub media tools. Only Hub’s internal generation and analysis workers must avoid calling Hub again.
 
