@@ -55,6 +55,24 @@ export function unresolvedTools(calls) {
   return unresolved;
 }
 
+// Commands can create project output without workspace_write. Count only
+// the last confirmed exit per command, without claiming a file was created.
+export function mixedCommandResults(calls) {
+  const last = new Map();
+  for (const call of calls) {
+    if (call.tool !== "workspace_run") continue;
+    if (!call.targetId || call.status === "started") return false;
+    last.set(call.targetId, call);
+  }
+  let passed = 0, failed = 0;
+  for (const { status, exitCode } of last.values()) {
+    if (status === "completed" && exitCode === 0) passed++;
+    else if (status === "failed" && Number.isInteger(exitCode) && exitCode !== 0) failed++;
+    else return false;
+  }
+  return passed > 0 && failed > 0;
+}
+
 export function hasCompletedWork(calls) {
   const submitted = new Map();
   for (const { tool, status, nonce } of calls) {

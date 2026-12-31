@@ -165,6 +165,8 @@ Run `node bin/ai-account-hub.js workspace-execution host` once on the machine th
 
 ### Interpreting results
 
+If an agent finishes its reply and some distinct commands succeed while others exit with errors, Hub reports `partial` with `ok: false` and `retryable: false`. Check `toolCalls` for exit codes and `toolSummary` for attempt counts. Only the last result of an identical command counts toward that decision. An exit code of zero confirms the command ran successfully. Verify any expected files separately. Permission violations, interruptions and unconfirmed commands keep their stricter handling.
+
 The audit records tool names and outcomes without tool arguments. It cannot infer permission errors swallowed by a program or omitted by the CLI. In `scoped` headless mode Hub also recognizes Grok’s explicit approval diagnostic and Muse’s structured permission outcomes. A missing file or a model’s claim alone does not establish a denial. Legacy interactive `scoped` sessions may only show a terminal prompt. Never assume a file was written just because an agent replied. Direct project agents may call Hub media tools. Only Hub’s internal generation and analysis workers must avoid calling Hub again.
 
 ## Execution and recovery

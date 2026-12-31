@@ -61,6 +61,32 @@ test("host execution applies to project agents only, including on the same local
   assert.equal(posts[1].tools.some((entry) => entry.function.name.startsWith("llm_")), false);
 });
 
+test("local project reports mixed command exits without losing files or replaying jobs", async (t) => {
+  const { hub, client, add, call } = await fixture(t, { host: true });
+  const cwd = await fs.mkdtemp(path.join(hub.exchange, "project "));
+  const { posts } = await add("mixed-local", "text-model", {
+    response: (_, n) => n === 1
+      ? tools(
+          tool("workspace_run", { argv: ["node", "-e", "process.exit(1)"] }, "probe"),
+          tool("workspace_run", { argv: ["node", "-e", "require('node:fs').writeFileSync('frame.txt', 'ok')"] }, "render"),
+        )
+      : done,
+  });
+  const r = await client.callTool({
+    name: "llm_chat", arguments: { ...base, cwd, permissions: "workspace", keepAlive: false },
+  });
+  const result = JSON.parse(r.content[0].text);
+  assert.equal(result.status, "partial");
+  assert.equal(result.ok, false);
+  assert.equal(result.retryable, false);
+  assert.deepEqual(result.toolCalls.map((x) => x.exitCode), [1, 0]);
+  assert.equal(await fs.readFile(path.join(cwd, "frame.txt"), "utf8"), "ok");
+  assert.equal(posts.length, 2);
+  const history = await call("llm_requests", { provider: "local", nonce: result.nonce });
+  assert.equal(history.requests[0].status, "partial");
+  assert.doesNotMatch(JSON.stringify(history), /writeFileSync|frame\.txt/);
+});
+
 test("local workspace executes real MCP calls, preserves reasoning only within a turn and pins privileges", async (t) => {
   const { call, posts, args, cwd, hub } = await setup(
     t,

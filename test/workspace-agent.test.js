@@ -560,6 +560,33 @@ test("interleaved calls keep an unfinished tool visible after another job comple
   );
 });
 
+test("different command exits retain partial results only on a finished, verified turn", () => {
+  const good = { tool: "workspace_run", targetId: "render", status: "completed", exitCode: 0 };
+  const bad = { tool: "workspace_run", targetId: "check", status: "failed", exitCode: 1 };
+  const run = { code: 0, finishedResponse: true, toolCalls: [bad, good] };
+  const result = workspaceOutcome(run);
+  assert.equal(result.status, "partial");
+  assert.equal(result.code, "WORKSPACE_PARTIAL");
+  assert.equal(result.ok, false);
+  assert.equal(result.retryable, false);
+  assert.match(result.error, /exit codes/);
+  assert.deepEqual(result.toolSummary.workspace_run, { completed: 1, failed: 1 });
+  assert.equal(workspaceOutcome(result).status, "partial");
+  assert.equal(workspaceOutcome({ ...run, timedOut: true }).status, "timed_out");
+  assert.equal(workspaceOutcome({ ...run, cancelled: true }).status, "cancelled");
+  assert.equal(workspaceOutcome({ ...run, finishedResponse: false }).status, "failed");
+  assert.equal(workspaceOutcome({ ...run, sessionLost: true }).status, "failed");
+  assert.equal(workspaceOutcome({ ...run, toolCalls: [bad, good, { ...bad, status: "denied" }] }).status, "blocked");
+  for (const toolCalls of [
+    [bad], [bad, { ...good, exitCode: undefined }], [bad, { ...good, targetId: undefined }],
+    [bad, good, { ...bad, targetId: "render" }], [bad, good, { ...good, status: "started" }],
+    [bad, good, { tool: "image_generate", status: "failed" }],
+    [bad, { tool: "workspace_read", status: "completed" }],
+  ]) assert.equal(workspaceOutcome({ ...run, toolCalls }).status, "failed");
+  const resolved = workspaceOutcome({ ...run, toolCalls: [bad, good, { ...good, targetId: "check" }] });
+  assert.equal(resolved.success, true);
+});
+
 test("native read denials preserve evidence of completed work without reporting success", () => {
   const run = {
     code: 0,
