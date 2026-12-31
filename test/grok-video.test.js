@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
+import { withHub } from "../src/hub/context.js";
 import { generateGrokVideo } from "../src/grok-video.js";
 import { saveGrokVideo } from "../src/video-files.js";
 import { videoStatus } from "../src/video-jobs.js";
@@ -252,6 +253,24 @@ test("only a proven launch failure frees a video key for an explicit retry", asy
   assert.equal(result.success, true);
   assert.equal((await videoStatus({ stateDir, nonce: failed })).status, "failed_not_submitted");
   assert.equal((await generateGrokVideo(options, assert.fail)).nonce, result.nonce);
+});
+
+test("standalone Grok media honors GROK_HOME without lending it to managed accounts", async (t) => {
+  const { stateDir } = await setup(t);
+  const home = path.join(stateDir, "custom-home");
+  const assets = path.join(home, "agent-host", "projects", "first", "assets");
+  await fs.mkdir(assets, { recursive: true });
+  const media = { path: path.join(assets, "native.mp4"), filename: "native.mp4" };
+  await fs.writeFile(media.path, clip);
+  const previous = process.env.GROK_HOME;
+  process.env.GROK_HOME = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GROK_HOME;
+    else process.env.GROK_HOME = previous;
+  });
+  await assert.rejects(withHub({}, () => saveGrokVideo(media, stateDir, 0)), /unexpected MP4 asset/);
+  const copy = await saveGrokVideo(media, stateDir, 0);
+  assert.deepEqual(await fs.readFile(copy.videoPath), clip);
 });
 
 test("only an interrupted private Grok publication link can be removed during recovery", async (t) => {

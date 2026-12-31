@@ -294,8 +294,13 @@ export async function route(
   signal?.throwIfAborted();
   const reasons = [];
   let localSelection;
-  let candidates = hub.candidates(provider, purpose, account, {
-    grokFallback,
+  // A pending candidate can be removed or replaced while an earlier
+  // account is being probed. Pin the same registration through queueing.
+  const registrations = new Map();
+  let candidates = hub.transaction(() => {
+    const list = hub.candidates(provider, purpose, account, { grokFallback });
+    for (const a of list) registrations.set(a.id, hub.registration(a.id));
+    return list;
   });
   if (provider === "local" && model !== undefined) {
     candidates = candidates.filter((a) => a.model === model);
@@ -323,6 +328,10 @@ export async function route(
       releaseUse = acquire(hub, "use:" + candidate.id + ":" + randomUUID(), {
         excludes: "auth:" + candidate.id,
       });
+      if (hub.registration(candidate.id) !== registrations.get(candidate.id)) {
+        reasons.push("registration-changed");
+        continue;
+      }
       if (!releaseUse) {
         hub.event(candidate.id, purpose, "skipped");
         reasons.push(hub.callId(candidate.id) + "=signing-in");

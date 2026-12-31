@@ -1,13 +1,44 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 const secured = new Set();
-// /grant:r replaces rules only for the named principals. An existing home
-// can also have explicit grants to other users. Replace just the dedicated
-// root's DACL, never reset to the parent ACL or recurse through profiles.
+let sid;
 function secureWindowsHome(dir) {
+  const system = path.join(process.env.SystemRoot, "System32");
+  const run = (command, args) => execFileSync(path.join(system, command), args, {
+    windowsHide: true, encoding: "utf8", stdio: "pipe",
+  });
+  sid ??= run("whoami.exe", ["/user", "/fo", "csv", "/nh"]).match(/S-1-[0-9-]+/)?.[0];
+  if (!sid) throw Error("Unable to determine Windows user SID");
+
+  // The common path works with just the native utilities, including when
+  // PowerShell is restricted. Check the actual DACL, not localized stdout.
+  const work = mkdtempSync(path.join(tmpdir(), "hub-acl-"));
+  const file = path.join(work, "rules");
+  try {
+    const restricted = () => {
+      run("icacls.exe", [dir, "/save", file, "/q"]);
+      const dacl = readFileSync(file, "utf16le").split(/\r?\n/)[1]?.replace(/^D:PAI/, "D:P");
+      const user = "(A;OICI;FA;;;" + sid + ")";
+      const systemRule = "(A;OICI;FA;;;SY)";
+      return dacl === "D:P" + user + systemRule || dacl === "D:P" + systemRule + user;
+    };
+    if (restricted()) return;
+    run("icacls.exe", [dir, "/inheritance:r", "/grant:r", "*" + sid + ":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"]);
+    if (restricted()) return;
+    // /grant:r cannot remove explicit rules for unrelated principals.
+    // Replace only the root DACL, without walking existing profiles.
+    replaceWindowsAcl(dir);
+    if (!restricted()) throw Error("Cannot verify the private Hub home permissions");
+  } finally {
+    if (existsSync(file)) unlinkSync(file);
+    rmdirSync(work);
+  }
+}
+
+function replaceWindowsAcl(dir) {
   const script = `
     $ErrorActionPreference = 'Stop'
     $homeDir = $env:AI_HUB_ACL_DIR
@@ -16,11 +47,8 @@ function secureWindowsHome(dir) {
     $acl = [IO.Directory]::GetAccessControl($homeDir, $access)
     $ownerRule = '(A;OICI;FA;;;' + $user + ')'
     $systemRule = '(A;OICI;FA;;;SY)'
-    $existing = $acl.GetSecurityDescriptorSddlForm($access) -replace '^D:PAI', 'D:P'
-    if ($existing -ne ('D:P' + $ownerRule + $systemRule) -and $existing -ne ('D:P' + $systemRule + $ownerRule)) {
-      $acl.SetSecurityDescriptorSddlForm(('D:P' + $ownerRule + $systemRule), $access)
-      [IO.Directory]::SetAccessControl($homeDir, $acl)
-    }
+    $acl.SetSecurityDescriptorSddlForm(('D:P' + $ownerRule + $systemRule), $access)
+    [IO.Directory]::SetAccessControl($homeDir, $acl)
   `;
   execFileSync(path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {

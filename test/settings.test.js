@@ -174,6 +174,22 @@ test("Nano Banana uses its own Gemini coordinator and validates the agy catalog 
   assert.deepEqual(readSettings(hub, "codex").defaults, {});
 });
 
+test("audio choices use the refreshed catalog and exclude minimal reasoning", async (t) => {
+  const { hub } = await fixture(t);
+  for (const [provider, model, efforts] of [
+    ["antigravity", "gemini-4-neon-high", ["high"]],
+    ["codex", "gpt-6.3-astra", ["minimal", "high"]],
+  ]) {
+    hub.db.prepare("INSERT INTO model_catalog VALUES (?,?)").run(
+      provider, JSON.stringify({ checkedAt: Date.now(), models: [{ id: model, efforts }] }),
+    );
+    const { features, revision } = readSettings(hub, provider);
+    const choices = features.find((f) => f.purpose === "audio").efforts;
+    assert.deepEqual(choices, ["high"]);
+    saveDefaults(hub, { provider, defaults: { audio: { effort: choices[0] } }, expectedRevision: revision });
+  }
+});
+
 test("saved choices follow the CLI's refreshed effort set across processes", async (t) => {
   const { call, peer } = await fixture(t);
   peer.db.prepare("INSERT INTO model_catalog VALUES (?,?)").run(

@@ -186,6 +186,9 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
     name: hub ? "ai-account-hub" : "llm-router-mcp",
     version,
   });
+  const commandHelp = hub?.workspaceExecution === "host"
+    ? "Workspace commands run directly on this Hub host as its user, including network and files outside cwd. Use only with trusted projects."
+    : "Workspace commands use the local Codex sandbox. Installed applications and networking may be unavailable.";
   const headlessProvider = hub
     ? z
         .enum([...providerSchema.options, "local"])
@@ -213,11 +216,11 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
     // A silently stripped mask, reference or interval could change a paid request.
     if (hub && ["llm_tmux_start", "llm_tmux_send", "llm_tmux_ask", "llm_headless_ask"].includes(name)) {
       managed.inputSchema.permissions = z.enum(["scoped", "workspace"]).optional().describe(
-        "Default scoped. Use workspace with a specific absolute cwd on every call for project files, Hub skills and requested media tools. Media can send files to configured providers and use quota. Commands run in the local Codex sandbox. No direct shell or automatic folder trust.",
+        "Default scoped. Use workspace with a specific absolute cwd on every call for project files, Hub skills and requested media tools. Media can send files to configured providers and use quota. " + commandHelp,
       );
       managed.description =
         "Prefer llm_chat for conversation, review and no-shell edits on all providers. CLI agent tools may run commands even if the prompt forbids it. " +
-        "For project work set permissions=workspace and an absolute cwd. Give the task in markdown. The agent can list files and choose Hub skills and tools itself. Inspect toolCalls and deniedTools. " +
+        commandHelp + " For project work set permissions=workspace and an absolute cwd. Give the task in markdown. The agent can list files and choose Hub skills and tools itself. Inspect toolCalls and deniedTools. " +
         managed.description;
     }
     if (hub && (mediaRequest || name === "video_status" || name === "sound_status" || name === "llm_chat"))
@@ -242,7 +245,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
             if (unsupported.length) return ctx.addIssue({ code: "unrecognized_keys", keys: unsupported });
             // These options must never disappear into the legacy extra-key filter.
             if (Object.keys(args).some((key) => !Object.hasOwn(shape, key) &&
-              /^(?:mode|(?:allow|deny|disable|no)?shell|permissions?|permissionmode|(?:allowed|disallowed|allow|deny|disable|no)?tools|toolchoice|toolpolicy|allowcommands|readonly|editpath|files|sessionid|sandbox)$/i
+              /^(?:mode|(?:allow|deny|disable|no)?shell|permissions?|permissionmode|(?:allowed|disallowed|allow|deny|disable|no)?tools|toolchoice|toolpolicy|allowcommands|readonly|editpath|files|sessionid|sandbox|execution|workspaceexecution)$/i
                 .test(key.replace(/[-_]/g, ""))))
               ctx.addIssue({ code: "custom", message: "Use llm_chat for restricted chat, review or edits. This tool cannot enforce those options." });
             return;
@@ -302,6 +305,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
     },
     async ({ check }) => ({
       routerVersion: version,
+      ...(hub ? { workspaceExecution: hub.workspaceExecution } : {}),
       providers: listProviders(hub ? (id) => readDefaults(hub, id) : undefined, hub),
       ...(check ? { check: await checkProviders() } : {}),
     }),
@@ -360,7 +364,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
         ),
         images: chatImages,
         hubMedia,
-        permissions: z.enum(["scoped", "workspace"]).optional().describe("Local only. Default scoped, no tools. Workspace enables project tools, sandboxed commands and requested Hub media in chat mode. Repeat permissions, cwd and any media opt-out each turn."),
+        permissions: z.enum(["scoped", "workspace"]).optional().describe("Local only. Default scoped, no tools. Workspace enables project tools, commands and requested Hub media in chat mode. Repeat permissions, cwd and any media opt-out each turn. " + commandHelp),
         cwd: z.string().min(1).optional().describe("Absolute permitted project directory for a local workspace agent only."),
         markdown: promptInput.markdown, inputPath: promptInput.inputPath,
         model: managedModel, effort, nonce: nonceSchema, timeoutMs: optionalCommon.timeoutMs,

@@ -128,7 +128,12 @@ export async function serveTransfer(
   try {
     const target = await inventory(hub, false, keyEnvironment, includeSettings);
     await send(output, target);
-    const packet = await next(frames(input));
+    // A suspended stream iterator keeps stdin in readable mode and can
+    // hide a later SSH EOF from the disconnect listener. Release the
+    // iterator without destroying the peer's still-open input pipe.
+    const packets = frames(input.iterator({ destroyOnReturn: false }));
+    const packet = await next(packets);
+    await packets.return();
     if (packet.action === "close") return;
     // stdin remains open until the desktop has received its report. Without a
     // PTY a dead SSH connection can deliver only EOF, not a hangup signal.
@@ -166,7 +171,10 @@ const reportSchema = z.strictObject({
 export async function exchange(hub, message, input, output) {
   const { host, port, request } = messageSchema.parse(message);
   const remote = frames(input);
-  const [source, target] = await Promise.all([inventory(hub, true, process.env, true), next(remote)]);
+  // The remote can reject immediately. Do not start local identity probes
+  // until it is ready, or they can outlive the one-shot helper's database.
+  const target = await next(remote);
+  const source = await inventory(hub, true, process.env, true);
   const destination = { host, port };
   if (request.action === "preview") {
     await send(output, { action: "close" });

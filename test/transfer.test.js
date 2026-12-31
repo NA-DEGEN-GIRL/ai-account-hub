@@ -15,6 +15,18 @@ import { IS_WINDOWS, tempDir, installFakeClis, npmShim, shellQuote } from "./hel
 const destination = { host: "hub-test", port: 4766 };
 const opts = { names: true, credentials: true, routes: false, defaults: false };
 const fake = "fake-login-not-for-display";
+test("remote rejection cannot leave local identity probes holding a lease", async (t) => {
+  const { from } = await setup(t);
+  add(from, "first", "claude");
+  const input = new PassThrough(), output = new PassThrough();
+  const result = exchange(from, { ...destination, request: { action: "preview" } }, input, output);
+  input.end('{"error":"busy"}\n');
+  await assert.rejects(result, /busy/);
+  assert.equal(from.db.prepare("SELECT count(*) n FROM lease").get().n, 0);
+  input.destroy();
+  output.destroy();
+});
+
 test("an interrupted SSH stream cannot continue with the remaining profiles", async (t) => {
   const { from, to } = await setup(t);
   add(from, "first");

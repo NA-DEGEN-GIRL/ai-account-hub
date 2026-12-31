@@ -479,7 +479,7 @@ export function resolveLaunch(provider, { command, model, effort, stateDir, perm
   if (permissions === "workspace") {
     const selected = resolveModel(config.id, model);
     const policy = {provider:config.id,model:selected,effort:resolveEffort(config.id, effort, selected),
-      cwd,sessionName,home:current().hub.home,userHome:homedir()};
+      cwd,sessionName,home:current().hub.home,userHome:homedir(),execution:current().hub.workspaceExecution};
     if(custom || !cwd || !sessionName) throw new LlmRouterError("Invalid workspace launch");
     return {argv:[process.execPath, fileURLToPath(new URL("../bin/workspace-agent.js",import.meta.url)),
       Buffer.from(JSON.stringify(policy)).toString("base64url")],display:config.executable+" (workspace)",custom:false};

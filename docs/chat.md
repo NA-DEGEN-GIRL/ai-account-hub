@@ -120,7 +120,7 @@ Hub runs tools sequentially. Each turn permits 32 model rounds, 64 tool calls an
 
 ## Project agents
 
-For the managed CLIs `codex`, `claude`, `antigravity`, `grok` and `muse`, call `llm_headless_ask` once or use a named tmux session. All five default to `scoped`, which follows the CLI’s own permissions. File access can extend beyond the current folder in that mode. Choose `workspace` to use Hub’s project file tools and command sandbox. CLI providers keep `llm_chat` restricted. The local model uses the same project boundary through the entry points above.
+For the managed CLIs `codex`, `claude`, `antigravity`, `grok` and `muse`, call `llm_headless_ask` once or use a named tmux session. All five default to `scoped`, which follows the CLI’s own permissions. File access can extend beyond the current folder in that mode. Choose `workspace` to use Hub’s project file tools and the [command execution setting on this machine](#where-commands-run). CLI providers keep `llm_chat` restricted. The local model uses the same project boundary through the entry points above.
 
 1. Set `permissions` to `workspace` and `cwd` to an existing, absolute project directory on the Hub host. Choose a permitted folder under `AI_HUB_WORKSPACES`, the stdio working directory or a project subfolder in the Hub exchange. Never select a drive, user home or the shared exchange root.
 2. For tmux, repeat the provider, session name, permission and folder on each start, ask or send. The pane runs a managed turn handler that resumes the provider conversation. A different project or permission requires a fresh session. A wait uses the existing nonce.
@@ -148,7 +148,22 @@ Use `workspace_list` without arguments for the project root, then pass a project
 
 Native CLI tools such as `read_file` can be denied even when the workspace tools work. Use the corresponding workspace tool directly. The host's installed applications may be unavailable inside the sandbox. Report which checks actually ran.
 
-`workspace_run` takes an argument array such as `["node", "--test"]`. It uses the installed Codex CLI sandbox for all project agents, without making a model request. The host needs compatible Linux isolation or Windows MXC. The sandbox limits writes to the project, allows the runtime and essential system files, and disables network access. Hub probes the boundary before running a command. If isolation is unavailable the command is refused. There is no fallback to the host shell. On Linux, temporary files for the command use a private directory inside the project that Hub removes after the command. Command output is limited to 128 KiB, with a two-minute default timeout and a ten-minute maximum.
+### Where commands run
+
+`workspace_run` starts an argument array such as `["node", "--test"]` in the assigned project directory **on the Hub host**. A Windows client using an Ubuntu Hub runs programs on Ubuntu. Use that machine's paths and installed tools. Keep a temporary server and its browser client in the same test script, use an ephemeral loopback port and close both on exit. Command output is limited to 128 KiB. The timeout defaults to two minutes and can be raised to ten.
+
+| Owner setting | What a project agent can do |
+| --- | --- |
+| `sandbox` (installation default) | Hub runs commands through the local Codex CLI sandbox without a model call. The host needs Linux isolation or Windows MXC. The workspace allows essential system files, the runtime, project access and on Linux a separate temporary directory. Hub removes this directory after each command. Networking is restricted and even a loopback listener or a host application can be unavailable. Hub checks the boundary before execution. Failure stops the command. |
+| `host` (trusted machines only) | Hub runs the specified program as the Hub OS user, with the normal filesystem and network access of that user. A project can use browsers, WebGL, Blender or API tests without a special MCP tool. Use an executable on the service PATH or supply its installed path. Headless services may lack a display. Install the project's dependencies on that host. |
+
+**Trust every client, agent, script and dependency before enabling host execution.** The project directory is the working directory. It does not confine host commands. They can change files outside it, access stored credentials and contact services. Hub filters inherited provider secrets and keeps the file tools' path checks, but neither prevents a command reading a file as the same OS user. Disabling Hub media tools does not disable networking.
+
+Run `node bin/ai-account-hub.js workspace-execution host` once on the machine that should allow this. Use `workspace-execution sandbox` to restore isolation or omit the value to check the stored setting. Restart the Hub service or stdio process and open a new project session after a change. This setting stays in that Hub's database, outside account and settings transfers. It cannot be selected in MCP request arguments. Running commands do not stop when the owner changes the setting.
+
+`llm_list_providers` reports the active `workspaceExecution`. Each command receipt includes `execution` and a random identifier for the argument list within that turn. A successful rerun of the same command can resolve its earlier failure. Success from an unrelated command leaves the failed check visible. Ordinary restricted chat, `scoped` calls and internal media workers keep their existing permissions.
+
+### Interpreting results
 
 The audit records tool names and outcomes without tool arguments. It cannot infer permission errors swallowed by a program or omitted by the CLI. In `scoped` headless mode Hub also recognizes Grok’s explicit approval diagnostic and Muse’s structured permission outcomes. A missing file or a model’s claim alone does not establish a denial. Legacy interactive `scoped` sessions may only show a terminal prompt. Never assume a file was written just because an agent replied. Direct project agents may call Hub media tools. Only Hub’s internal generation and analysis workers must avoid calling Hub again.
 

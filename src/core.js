@@ -327,9 +327,32 @@ async function openSession(options) {
   throwIfAborted(options.signal);
   const version = await tmuxVersion();
 
+  const permissions = resolvePermissions(provider, options.permissions);
+  const customCommand = options.command ?? process.env[`LLM_ROUTER_MCP_${config.envName}_CMD`];
+  if (permissions === "workspace" && (!options.cwd || customCommand))
+    throw new LlmRouterError("Agent workspace requires cwd and the built-in launcher", { sent: false });
+  function verifyPane(info) {
+    // A managed client may not inherit an old full-access shell, an
+    // unmarked pane, or a session from another Hub state directory.
+    if (current()?.hub && (!info.provider || !info.requestDir ||
+        path.relative(path.resolve(info.requestDir), requestDirFor(provider, stateDir)) !== "" ||
+        (info.custom !== "1" && info.permissions !== permissions) ||
+        (permissions === "workspace" && (info.custom === "1" || !info.cwd || path.relative(info.cwd, options.cwd) !== "")) ||
+        (info.custom === "1" && options.allowCustom === false))) {
+      throw new LlmRouterError("Incompatible tmux permissions or ownership. Start a new sessionName. Nothing sent.", {
+        code: "SESSION_POLICY_MISMATCH", sessionName, sent: false, retryable: false,
+      });
+    }
+    if (info.provider && info.provider !== provider) {
+      throw new LlmRouterError("This session belongs to a different provider", { sessionName, provider: info.provider });
+    }
+  }
+
   let info = await paneInfo(sessionName);
   let replacedDeadSession = null;
   if (info?.dead) {
+    // An exited pane still belongs to its original provider and policy.
+    verifyPane(info);
     replacedDeadSession = {
       exitStatus: info.deadStatus,
       paneTail: tailLines(bottomLines(await safeCapture(sessionName, 200), 200), 60)
@@ -341,10 +364,6 @@ async function openSession(options) {
   let created = false;
   let launch = null;
   let modelMismatch = null;
-  const permissions = resolvePermissions(provider, options.permissions);
-  const customCommand = options.command ?? process.env[`LLM_ROUTER_MCP_${config.envName}_CMD`];
-  if (permissions === "workspace" && (!options.cwd || customCommand))
-    throw new LlmRouterError("Agent workspace requires cwd and the built-in launcher", { sent: false });
   if (!info && customCommand && options.allowCustom === false)
     throw new LlmRouterError("Custom command is disabled for this Hub connection", { sent: false });
   const launchOptions = !info && !customCommand && options.launchDefaults
@@ -477,20 +496,7 @@ async function openSession(options) {
       });
     }
   }
-  // A managed client may not inherit an old full-access shell, an
-  // unmarked pane, or a session from another Hub state directory.
-  if (current()?.hub && (!info.provider || !info.requestDir ||
-      path.relative(path.resolve(info.requestDir), requestDirFor(provider, stateDir)) !== "" ||
-      (info.custom !== "1" && info.permissions !== permissions) ||
-      (permissions === "workspace" && (info.custom === "1" || !info.cwd || path.relative(info.cwd, options.cwd) !== "")) ||
-      (info.custom === "1" && options.allowCustom === false))) {
-    throw new LlmRouterError("Incompatible tmux permissions or ownership. Start a new sessionName. Nothing sent.", {
-      code: "SESSION_POLICY_MISMATCH", sessionName, sent: false, retryable: false,
-    });
-  }
-  if (info.provider && info.provider !== provider) {
-    throw new LlmRouterError("This session belongs to a different provider", { sessionName, provider: info.provider });
-  }
+  verifyPane(info);
   if (requested !== null && requested !== info.model) {
     modelMismatch = { requested: requested || "CLI default/latest", running: info.model || "unknown/default" };
   }
@@ -1121,28 +1127,12 @@ export async function waitForResponse(options = {}) {
       });
     }
 
-    // A question on the screen would hold the request until the timeout; hand
-    // it back to the caller instead. Streaming text keeps changing, a question
-    // waits.
-    if (promptIsStable(pane, quietMs)) {
-      return await incomplete(
-        pendingTurn(sessionName),
-        "is waiting for an answer on its screen before done marker"
-      );
-    }
-
-    // A working TUI animates a spinner or a timer; a screen frozen this long
-    // belongs to a CLI that is stuck, not busy.
-    if (quietMs >= stallMs) {
-      return await incomplete(
-        { stalled: true, attachCommand: attachCommand(sessionName) },
-        `showed no activity for ${Math.round(quietMs / 1000)}s before done marker`
-      );
-    }
-
-    if (Date.now() >= nextPaneCheckAt) {
+    const pending = promptIsStable(pane, quietMs);
+    if (sessionInfo?.dead || pending || quietMs >= stallMs || Date.now() >= nextPaneCheckAt || Date.now() >= hardDeadline) {
       nextPaneCheckAt = Date.now() + PROGRESS_INTERVAL_MS;
-      const { value: info, failure } = await observe(() => paneInfo(sessionName));
+      const { value: info, failure } = sessionInfo?.dead
+        ? { value: sessionInfo }
+        : await observe(() => paneInfo(sessionName));
       if (failure) return inspectionFailed(failure);
       if (info.dead) {
         return await incomplete(
@@ -1156,6 +1146,25 @@ export async function waitForResponse(options = {}) {
         started
           ? `${config.displayName} is answering`
           : `waiting for ${config.displayName} to start`
+      );
+    }
+
+    // A question on the screen would hold the request until the timeout; hand
+    // it back to the caller instead. Streaming text keeps changing, a question
+    // waits.
+    if (pending) {
+      return await incomplete(
+        pendingTurn(sessionName),
+        "is waiting for an answer on its screen before done marker"
+      );
+    }
+
+    // A working TUI animates a spinner or a timer; a screen frozen this long
+    // belongs to a CLI that is stuck, not busy.
+    if (quietMs >= stallMs) {
+      return await incomplete(
+        { stalled: true, attachCommand: attachCommand(sessionName) },
+        `showed no activity for ${Math.round(quietMs / 1000)}s before done marker`
       );
     }
 
@@ -1196,6 +1205,8 @@ export async function waitForStart(options = {}) {
   const config = providerConfig(provider);
   const observe = waitObserver(provider, sessionName, deadline, pollMs, options.signal);
   const info = await initialWaitPane(sessionName);
+  if (info?.provider && info.provider !== provider)
+    throw new LlmRouterError("This session belongs to a different provider", { sessionName, provider: info.provider });
   const dir = info?.requestDir || requestDirFor(provider, options.stateDir || defaultStateDir());
   const record = current()?.account && await sessionRequest(dir, nonce, provider, sessionName);
   const readyPattern = readyPatternFor(config, isCustomSession(info, config), info?.permissions);
@@ -1216,7 +1227,7 @@ export async function waitForStart(options = {}) {
     ...state
   });
 
-  while (Date.now() <= deadline) {
+  while (info?.dead || Date.now() <= deadline) {
     if (options.signal?.aborted) {
       return result({ cancelled: true });
     }
@@ -1227,7 +1238,7 @@ export async function waitForStart(options = {}) {
     lastPane = pane;
     const found = locateMarkers(lastPane, startMarker, doneMarker);
 
-    if (found.started || found.completed || found.doneWithoutStart) {
+    if ((found.started && !info?.dead) || found.completed || found.doneWithoutStart) {
       return result({
         started: found.started,
         completed: found.completed || found.doneWithoutStart,
@@ -1239,18 +1250,21 @@ export async function waitForStart(options = {}) {
       previousPane = lastPane;
       changedAt = Date.now();
     }
-    // A question before the start marker would hold the wait until the timeout.
-    if ((Date.now() - changedAt >= 3000 || permissionMenu(lastPane)) && hasPendingPrompt(lastPane, readyPattern)) {
+    const question = (Date.now() - changedAt >= 3000 || permissionMenu(lastPane)) && hasPendingPrompt(lastPane, readyPattern);
+    if (info?.dead || question || Date.now() >= nextPaneCheckAt || Date.now() + pollMs >= deadline) {
+      nextPaneCheckAt = Date.now() + PROGRESS_INTERVAL_MS;
+      const check = info?.dead ? { value: info } : await observe(() => paneInfo(sessionName));
+      if (check.failure) return result(check.failure);
+      if (check.value.dead) {
+        const ended = result({ sessionEnded: true, exitStatus: check.value.deadStatus, started: found.started });
+        if (record && isOpenTurn(record)) await finishRequest(dir, record, ended);
+        return ended;
+      }
+    }
+    if (question) {
       const pending = result(pendingTurn(sessionName));
       if (record && isOpenTurn(record)) await finishRequest(dir, record, pending);
       return pending;
-    }
-
-    if (Date.now() >= nextPaneCheckAt) {
-      nextPaneCheckAt = Date.now() + PROGRESS_INTERVAL_MS;
-      const { value: info, failure } = await observe(() => paneInfo(sessionName));
-      if (failure) return result(failure);
-      if (info.dead) return result({ sessionEnded: true, exitStatus: info.deadStatus });
     }
 
     await sleep(Math.min(pollMs, Math.max(1, deadline - Date.now())));
@@ -1390,7 +1404,8 @@ export async function headlessAsk(options = {}) {
     options.onPrepared?.();
     const run = await withHeadlessProgress(config, options.onProgress, () =>
       metadata.permissions === "workspace" ? workspaceTurn({
-        provider, model, effort, home: current().hub.home, cwd, prompt:markdown, timeoutMs, signal:options.signal
+        provider, model, effort, home: current().hub.home, execution: current().hub.workspaceExecution,
+        cwd, prompt:markdown, timeoutMs, signal:options.signal
       }) : runHeadlessProvider({
         provider, model, effort, inputMode, checkEnd,
         permissions: metadata.permissions,

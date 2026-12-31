@@ -13,7 +13,7 @@ import { listen, serviceToken } from "../src/hub/web.js";
 import { terminateChildren } from "../src/process.js";
 
 const usage =
-  "ai-account-hub [--home DIR] init [--adopt] | accounts | add PROVIDER ID [--system | --key-ref HUB_KEY_NAME] [--priority N] | add local ID --base-url URL --model MODEL_ID [--model-alias NAME] [--effort LEVEL] [--priority N] | login ID [--device] | relogin ID [--device] | logout ID | probe [ID] | limits ID | enable-video ID | enable ID | disable ID | priority ID N | route PROVIDER PURPOSE [ID ...] | status | web [--port 4765] | token [admin|mcp] | call TOOL < input.json | mcp | serve";
+  "ai-account-hub [--home DIR] init [--adopt] | accounts | add PROVIDER ID [--system | --key-ref HUB_KEY_NAME] [--priority N] | add local ID --base-url URL --model MODEL_ID [--model-alias NAME] [--effort LEVEL] [--priority N] | login ID [--device] | relogin ID [--device] | logout ID | probe [ID] | limits ID | enable-video ID | enable ID | disable ID | priority ID N | route PROVIDER PURPOSE [ID ...] | workspace-execution [host|sandbox] | status | web [--port 4765] | token [admin|mcp] | call TOOL < input.json | mcp | serve";
 const print = (data) => console.log(JSON.stringify(data, null, 2));
 async function start() {
   const {
@@ -75,6 +75,11 @@ async function start() {
         break;
       case "accounts":
         print(h.list().map(callIdView(h).account));
+        break;
+      case "workspace-execution":
+        if (args.length > 1) throw Error("Use workspace-execution [host|sandbox]");
+        if (first !== undefined) h.setWorkspaceExecution(first);
+        print({ workspaceExecution: h.readWorkspaceExecution(), ...(first ? { restartServices: true } : {}) });
         break;
       case "status": {
         const data = h.snapshot();

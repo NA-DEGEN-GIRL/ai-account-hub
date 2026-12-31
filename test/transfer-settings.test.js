@@ -242,7 +242,7 @@ test("destination validation rejects incompatible model choices and malformed ro
   target.add({ provider, id: "b" });
   const ids = new Map([["a", "b"]]);
   saveDefaults(source, { provider, defaults: { chat }, expectedRevision: 0 });
-  const original = saveDefaults(target, {
+  saveDefaults(target, {
     provider,
     defaults: { image: { effort: "high" } },
     expectedRevision: 0,
@@ -254,6 +254,9 @@ test("destination validation rejects incompatible model choices and malformed ro
       models: [{ id: chat.model, efforts: ["high"] }],
     }),
   );
+  // Refreshing the catalog also refreshes offered efforts. Compare the
+  // complete destination state immediately before and after the import.
+  const original = readSettings(target, provider);
   const data = snapshot(source);
   for (const defaults of [{ chat }, { analysis: { model: "--flag" } }, { search: { effort: "high" } }]) {
     data[0].defaults = defaults;

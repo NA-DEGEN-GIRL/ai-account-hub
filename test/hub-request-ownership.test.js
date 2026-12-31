@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   waitForResponse,
   waitForStart,
+  ensureSession,
   status,
   requestDirFor,
   sendInput,
@@ -45,6 +46,16 @@ if (has("=asklost:")) {
   else if (has("paste-buffer")) fs.appendFileSync(log, "paste\\n");
   else if (has("send-keys")) fs.appendFileSync(log, "send\\n");
   else if (has("capture-pane")) console.log(events.includes("send") ? "CLAUDE_TMUX_STARTED:asklost-001" : events || "idle");
+  process.exit(0);
+}
+if (has("=deadmenu:")) {
+  if (has("display-message")) console.log([
+    "deadmenu", "1", "7", "fake", "", "0", "", "", "", "1", ${JSON.stringify(requestDirFor("claude", hub.state))}, "scoped", "claude", "", "", "$2"
+  ].join("\\t"));
+  if (has("capture-pane")) {
+    fs.appendFileSync(log, "read-dead\\n");
+    console.log("❯ 1. Yes\\n  2. No");
+  }
   process.exit(0);
 }
 if (has("=expired:")) {
@@ -284,6 +295,32 @@ test("a lost tmux connection is retried without finalizing or resending either w
     JSON.parse(await fs.readFile(path.join(dir, args.nonce + ".meta.json"), "utf8")).status,
     "running",
   );
+});
+
+test("an exited pane is checked before reuse, prompt detection or a short wait", async (t) => {
+  const hub = await setup(t);
+  const a = hub.add({ id: "owner", provider: "claude" });
+  const sessionName = "deadmenu", provider = "claude";
+  const options = { provider, sessionName, stateDir: hub.state, timeoutMs: 4000, maxWaitMs: 4000 };
+  const log = path.join(process.env.LLM_ROUTER_MCP_PATH_PREFIX, "inspection.log");
+  await assert.rejects(ensureSession({ ...options, provider: "codex" }), /different provider/);
+  await withAccount(hub, a, async () => {
+    await assert.rejects(
+      ensureSession({ ...options, permissions: "workspace", cwd: hub.exchange }),
+      (e) => e.details?.code === "SESSION_POLICY_MISMATCH",
+    );
+    await assert.rejects(fs.stat(log), { code: "ENOENT" });
+    const dir = requestDirFor(provider, hub.state);
+    for (const [nonce, wait] of [["dead-menu-start", waitForStart], ["dead-menu-finish", waitForResponse]]) {
+      await reserveRequest(dir, { provider, sessionName, nonce, mode: "tmux", outputMode: "pane" });
+      const result = await wait({ ...options, nonce });
+      assert.equal(result.sessionEnded, true);
+      assert.equal(result.exitStatus, 7);
+      assert.equal(result.timedOut, false);
+      const record = JSON.parse(await fs.readFile(path.join(dir, nonce + ".meta.json"), "utf8"));
+      assert.equal(record.status, "session_ended");
+    }
+  });
 });
 
 test("an expired active nonce is never collected or released automatically", async (t) => {

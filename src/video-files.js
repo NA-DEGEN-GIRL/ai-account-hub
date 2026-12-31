@@ -190,7 +190,10 @@ export async function saveGrokVideo(media, cwd, startedAt, grokHome) {
   if (typeof source !== "string" || !path.isAbsolute(source) || path.basename(source) !== media.filename ||
       !/\.mp4$/i.test(source)) throw new LlmRouterError("Grok returned no local MP4 asset");
   const dir = path.dirname(await fs.realpath(source));
-  const root = path.join(grokHome || current()?.env.GROK_HOME || path.join(os.homedir(), ".grok"), "agent-host", "projects");
+  const ctx = current();
+  // Only the standalone CLI inherits the host's custom Grok directory.
+  const home = grokHome || ctx?.env?.GROK_HOME || (!ctx && process.env.GROK_HOME) || path.join(os.homedir(), ".grok");
+  const root = path.join(home, "agent-host", "projects");
   const projects = await fs.realpath(root).catch(() => root);
   const inAssets = path.basename(dir) === "assets" && path.relative(projects, path.dirname(path.dirname(dir))) === "";
   if ((!inAssets && path.relative(await fs.realpath(cwd), dir) !== "") ||

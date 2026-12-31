@@ -76,7 +76,7 @@ tool_timeout_sec = 1800
 
 For Streamable HTTP, `node bin/ai-account-hub.js serve` starts the dashboard and `http://127.0.0.1:4765/mcp`. Run `node bin/ai-account-hub.js token mcp` to obtain the Bearer token. The Ubuntu installer defaults to port 4766. Replace `hub-host` with your SSH alias in `ssh -N -L 127.0.0.1:4766:127.0.0.1:4766 hub-host` to forward it locally.
 
-Hub reads local files from the `exchange` directory in its data folder and from `AI_HUB_WORKSPACES`. Separate roots with a semicolon on Windows or a colon on Linux. Stdio also includes the working directory. HTTP disallows arbitrary commands and workspace trust approvals. The managed server uses one state directory. Only trusted stdio clients can opt into custom tmux commands with `AI_HUB_ALLOW_COMMANDS=1`.
+Hub reads local files from the `exchange` directory in its data folder and from `AI_HUB_WORKSPACES`. Separate roots with a semicolon on Windows or a colon on Linux. Stdio also includes the working directory. HTTP rejects custom tmux launch commands and folder trust approvals. Project agents follow the [command setting on the Hub host](docs/chat.md#where-commands-run). The managed server uses one state directory. Only trusted stdio clients can opt into custom tmux commands with `AI_HUB_ALLOW_COMMANDS=1`.
 
 Use `hub_accounts` to see account IDs and explicit routing orders. The [17 compatible router tools](docs/router.md) are also available. The standalone executable and its default permissions apply to compatibility mode only. Managed Hub restricts execution per provider. To call a tool once with the MCP schema, pipe one JSON object to `node bin/ai-account-hub.js call TOOL`.
 
@@ -130,7 +130,9 @@ Ask Claude, Codex, Gemini, Grok, Muse Code or a local model with tool calling to
 }
 ```
 
-The agent can list the project, read and write text files, run sandboxed commands, consult the Hub skills, check accounts and use media and status tools. Workspace agents cannot call `llm_*` tools. Run [X search](docs/router.md#x-search) from the parent client. Requested media uses your configured routes and can incur charges.
+The agent can list the project, read and write text files, run commands, consult the Hub skills, check accounts and use media and status tools. Workspace agents cannot call `llm_*` tools. Run [X search](docs/router.md#x-search) from the parent client. Requested media uses your configured routes and can incur charges.
+
+**Project commands run on the computer serving Hub.** New installations use a sandbox. On a trusted machine the owner can [enable host execution once](docs/chat.md#where-commands-run) for browser, Blender and network tests. This gives project commands access to that user's other files, credentials and network. Restricted chat and internal media jobs keep their permissions.
 
 For a continuing local session, use `llm_chat` with the same workspace settings. For CLI sessions, repeat the same `permissions` and `cwd` on `llm_tmux_start`, `llm_tmux_send` and `llm_tmux_ask`. The default `scoped` follows each CLI's own access rules. For a review without shell access, choose a provider that supports `llm_chat`. [See command requirements and how to recover a blocked turn](docs/chat.md#project-agents).
 
@@ -402,7 +404,9 @@ Claude, Codex, Gemini, Grok, Muse Code와 도구 호출을 지원하는 로컬 �
 }
 ```
 
-모든 에이전트가 프로젝트의 폴더 목록을 확인하고 텍스트 파일을 읽고 쓰며 격리된 환경에서 명령을 실행할 수 있습니다. Hub 스킬을 읽고 계정 조회, 미디어 생성·분석, 상태 조회를 직접 사용합니다. 작업공간 에이전트에는 `llm_*` 도구가 없으므로 [X 검색](docs/router.md#x-search)은 상위 클라이언트에서 실행하세요. 미디어 작업에는 설정된 계정이 쓰이며 비용이 발생할 수 있습니다.
+모든 에이전트가 프로젝트의 폴더 목록을 확인하고 텍스트 파일을 읽고 쓰며 명령을 실행할 수 있습니다. Hub 스킬을 읽고 계정 조회, 미디어 생성·분석, 상태 조회를 직접 사용합니다. 작업공간 에이전트에는 `llm_*` 도구가 없으므로 [X 검색](docs/router.md#x-search)은 상위 클라이언트에서 실행하세요. 미디어 작업에는 설정된 계정이 쓰이며 비용이 발생할 수 있습니다.
+
+**명령은 Hub가 실행되는 컴퓨터에서 돌아갑니다.** 처음 설치하면 명령을 격리합니다. 신뢰하는 개인용 컴퓨터는 [호스트에서 직접 실행하도록 한 번 설정](docs/chat.md#where-commands-run)하면 브라우저, Blender, 네트워크 테스트에 설치된 프로그램을 쓸 수 있습니다. 프로젝트 명령이 같은 사용자의 다른 파일, 저장된 로그인 정보와 네트워크에도 접근할 수 있습니다. 제한 대화와 내부 미디어 작업 권한은 그대로입니다.
 
 로컬 모델과 대화를 이어갈 때는 같은 작업 권한과 폴더를 지정해 `llm_chat`을 씁니다. CLI 모델의 경우 `llm_tmux_start`, `llm_tmux_send`, `llm_tmux_ask`에 같은 `permissions`와 `cwd`를 계속 넣습니다. 기본값 `scoped`에서는 각 CLI의 접근 규칙이 적용됩니다. 셸을 금지한 검토에는 `llm_chat`을 지원하는 프로바이더를 선택하세요. [명령 실행 조건과 거부된 작업 확인 방법](docs/chat.md#project-agents)을 참고하세요.
 
@@ -503,7 +507,7 @@ tool_timeout_sec = 1800
 
 `node bin/ai-account-hub.js serve`는 관리 웹과 `http://127.0.0.1:4765/mcp`를 함께 제공합니다. HTTP MCP는 `token mcp`에서 얻은 별도 Bearer 키를 씁니다. 외부에 포트를 공개하지 않고 `ssh -N -L 127.0.0.1:4766:127.0.0.1:4766 hub-host`로 연결할 수 있습니다. `hub-host`는 자신의 SSH 별칭으로 바꾸세요. Ubuntu용 설치 스크립트는 기본 4766 포트를 사용합니다.
 
-로컬 파일은 계정 저장소의 `exchange` 폴더나 운영자가 `AI_HUB_WORKSPACES`에 설정한 경로에서 읽습니다. Windows는 세미콜론, Linux는 콜론으로 여러 루트를 구분합니다. stdio는 현재 작업 디렉터리도 포함합니다. HTTP에서 임의 명령과 작업 폴더 신뢰 승인은 허용되지 않습니다. 관리형 서버는 하나의 상태 경로를 사용합니다. 신뢰된 stdio에서만 `AI_HUB_ALLOW_COMMANDS=1`로 사용자 지정 tmux 실행 명령을 허용할 수 있습니다.
+로컬 파일은 계정 저장소의 `exchange` 폴더나 운영자가 `AI_HUB_WORKSPACES`에 설정한 경로에서 읽습니다. Windows는 세미콜론, Linux는 콜론으로 여러 루트를 구분합니다. stdio는 현재 작업 디렉터리도 포함합니다. HTTP에서는 사용자 지정 tmux 시작 명령과 작업 폴더 신뢰 승인을 허용하지 않습니다. 프로젝트 명령은 [Hub가 실행되는 기기의 설정](docs/chat.md#where-commands-run)을 따릅니다. 관리형 서버는 하나의 상태 경로를 사용합니다. 신뢰된 stdio에서만 `AI_HUB_ALLOW_COMMANDS=1`로 사용자 지정 tmux 실행 명령을 허용할 수 있습니다.
 
 `hub_accounts`는 현재 호출 ID와 기능별로 직접 지정한 순서를 보여 줍니다. [기존 17개 도구와 인수](docs/router.md)의 사용 예시도 참고하세요. 해당 문서에서 기존 실행 파일과 기본 권한을 설명하는 부분은 호환 모드 전용입니다. 관리형 서버는 공급자별 제한된 실행 모드를 사용합니다. `node bin/ai-account-hub.js call TOOL`에 표준 입력으로 JSON 객체 하나를 전달하면 실제 MCP와 같은 스키마로 단건 호출합니다.
 

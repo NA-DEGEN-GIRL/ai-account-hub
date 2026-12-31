@@ -6,6 +6,7 @@ import { Hub } from "../src/hub/store.js";
 import { environment } from "../src/hub/context.js";
 import { probe, route } from "../src/hub/accounts.js";
 import { changeLogin } from "../src/hub/auth.js";
+import { removeAccount } from "../src/hub/remove-account.js";
 import { acquire } from "../src/hub/locks.js";
 import { IS_WINDOWS, installFakeClis, shellQuote, tempDir } from "./helpers.js";
 
@@ -14,6 +15,26 @@ async function fixture(t) {
   t.after(() => hub?.close());
   hub = new Hub(await tempDir(t, "hub-probe-routing-"));
   return hub;
+}
+
+for (const replace of [false, true]) {
+  test("routing skips a queued account " + (replace ? "replaced under the same ID" : "removed before probing"), async (t) => {
+    const hub = await fixture(t);
+    const provider = "codex";
+    const order = ["first", "second", "third"];
+    for (const id of order) hub.add({ provider, id });
+    hub.setRoute({ provider, purpose: "chat", order });
+    const seen = [];
+    const check = async (_, a) => {
+      seen.push(a.id);
+      if (a.id !== "first") return "ready";
+      await removeAccount(hub, { id: "second", expectedCallId: "second", confirm: true });
+      if (replace) hub.add({ provider, id: "second" });
+      return "quota-exhausted";
+    };
+    assert.equal(await route(hub, { provider, check }, (a) => a.id), "third");
+    assert.deepEqual(seen, ["first", "third"]);
+  });
 }
 
 async function mockProbes(t, hub) {

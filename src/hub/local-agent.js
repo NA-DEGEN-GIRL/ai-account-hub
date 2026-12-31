@@ -94,7 +94,7 @@ async function runLoop(client, live, input, signal, state) {
   )
     throw error("WORKSPACE_UNAVAILABLE", "Local agent could not connect to the required workspace tools.");
   const messages = [
-    { role: "system", content: workspaceInstructions(cwd, hubMedia) },
+    { role: "system", content: workspaceInstructions(cwd, hubMedia, state.execution) },
     ...history,
     localUserMessage(live(), {
       ...input,
@@ -214,7 +214,7 @@ export async function localWorkspace(hub, account, input, parent) {
   const base = await createAgentDirectory(path.join(hub.state, "workspace-agents"));
   const audit = path.join(base, "calls.jsonl");
   const client = new Client({ name: "hub-local-agent", version: "1" });
-  const state = { deadline: Date.now() + input.timeoutMs, denied: new Set(), errors: [], usage: {} };
+  const state = { execution: hub.workspaceExecution, deadline: Date.now() + input.timeoutMs, denied: new Set(), errors: [], usage: {} };
   let answer,
     failure,
     ready = false,
@@ -223,7 +223,7 @@ export async function localWorkspace(hub, account, input, parent) {
   let calls = [];
   try {
     const transport = new StdioClientTransport({
-      ...workspaceServer(hub.home, input.cwd, audit),
+      ...workspaceServer(hub.home, input.cwd, audit, undefined, hub.workspaceExecution),
       cwd: base,
       stderr: "ignore",
       env: environment(hub, { mode: "system", provider: "none" }),
@@ -262,6 +262,7 @@ export async function localWorkspace(hub, account, input, parent) {
     failure?.code === ErrorCode.RequestTimeout ||
     (!!failure && !signal.aborted && Date.now() >= state.deadline);
   const outcome = workspaceOutcome({
+    execution: hub.workspaceExecution,
     code: failure ? 1 : 0,
     workspaceUnavailable: !ready,
     finishedResponse: ready && !invalid && !failure && !!answer,

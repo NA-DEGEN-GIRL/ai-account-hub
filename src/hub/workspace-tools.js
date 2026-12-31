@@ -206,12 +206,19 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit }) {
   // Link retries within this private MCP instance without writing paths or
   // a stable path fingerprint to the audit or to request history.
   const writeTargets = new Map();
+  const commands = new Map();
   const registerTool = (name, spec, handler) => {
     if (!workspaceTools.includes(name)) return;
     return server.registerTool(name, spec, async (args, extra) => {
       const receipt = { id: randomUUID(), tool: name, status: "failed" };
       appendFileSync(audit, JSON.stringify({ ...receipt, status: "started" }) + "\n", { mode: 0o600 });
       try {
+        if (name === "workspace_run") {
+          const key = JSON.stringify(args.argv);
+          if (!commands.has(key)) commands.set(key, randomUUID());
+          receipt.targetId = commands.get(key);
+          receipt.execution = hub.workspaceExecution;
+        }
         if (name === "workspace_write") {
           const file = projectPath(cwd, args.path);
           if (!writeTargets.has(file)) writeTargets.set(file, randomUUID());
@@ -311,6 +318,6 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit }) {
       });
     },
   );
-  registerWorkspaceRun({ registerTool }, cwd);
+  registerWorkspaceRun({ registerTool }, cwd, hub);
   return registerTool;
 }

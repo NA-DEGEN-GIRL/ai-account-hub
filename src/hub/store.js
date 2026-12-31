@@ -192,6 +192,16 @@ export class Hub {
     );
     this.db.exec(ddl);
     createJournal(this.db);
+    // Pin the owner setting for the lifetime of this service. Changing it
+    // cannot silently grant a live chat broader access on its next turn.
+    this.workspaceExecution = this.readWorkspaceExecution();
+  }
+  readWorkspaceExecution() {
+    return this.db.prepare("SELECT mode FROM workspace_execution WHERE id=1").get()?.mode ?? "sandbox";
+  }
+  setWorkspaceExecution(mode) {
+    if (!["sandbox", "host"].includes(mode)) throw Error("Choose sandbox or host");
+    this.db.prepare("INSERT OR REPLACE INTO workspace_execution VALUES (1,?)").run(mode);
   }
   closeChats() {
     for (const session of this.chats.values()) session.stream.close();
@@ -536,6 +546,7 @@ export class Hub {
       jobs,
       home: this.home,
       platform: process.platform,
+      workspaceExecution: this.workspaceExecution,
       accounts: accounts.map((a) => ({
         ...a,
         limits: this.limits(a.id),
@@ -602,6 +613,9 @@ UPDATE route SET ids = (
 ) WHERE provider='codex' AND purpose='analysis' AND EXISTS (
   SELECT 1 FROM json_each(route.ids) AS entry JOIN account AS a ON a.id=entry.value WHERE a.mode='key'
 );
+CREATE TABLE IF NOT EXISTS workspace_execution(
+  id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('sandbox','host'))
+) STRICT;
 CREATE TABLE IF NOT EXISTS model_defaults(provider TEXT PRIMARY KEY, revision INTEGER NOT NULL, settings TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS model_catalog(provider TEXT PRIMARY KEY, catalog TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS activity(sequence INTEGER PRIMARY KEY,accountId TEXT REFERENCES account(id),

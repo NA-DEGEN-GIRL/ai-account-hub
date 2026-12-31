@@ -41,6 +41,26 @@ async function setup(t, ...steps) {
   return { ...ctx, cwd, posts, args, run };
 }
 
+test("host execution applies to project agents only, including on the same local model", async (t) => {
+  const { hub, call, add } = await fixture(t, { host: true });
+  const cwd = await fs.mkdtemp(path.join(hub.exchange, "project "));
+  const { posts } = await add("host-local", "text-model", {
+    response: (_, n) => n === 2
+      ? tools(tool("workspace_run", { argv: ["node", "-e", 'console.log("host proof")'] }))
+      : done,
+  });
+  const restricted = await call("llm_chat", { ...base, keepAlive: false });
+  assert.equal(restricted.shell, "denied");
+  assert.equal(posts[0].tools, undefined);
+  const result = await call("llm_chat", { ...base, cwd, permissions: "workspace", keepAlive: false });
+  assert.equal(result.shell, "host");
+  assert.equal(result.toolCalls[0].execution, "host");
+  assert.equal(result.toolCalls[0].exitCode, 0);
+  assert.match(posts[1].messages[0].content, /directly on this Hub host/);
+  assert.match(posts[2].messages.at(-1).content, /host proof/);
+  assert.equal(posts[1].tools.some((entry) => entry.function.name.startsWith("llm_")), false);
+});
+
 test("local workspace executes real MCP calls, preserves reasoning only within a turn and pins privileges", async (t) => {
   const { call, posts, args, cwd, hub } = await setup(
     t,

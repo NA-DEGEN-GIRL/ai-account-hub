@@ -139,7 +139,8 @@ export function readSettings(hub, provider) {
         purpose === "imageApi"
           ? []
           : purpose === "audio"
-            ? modelEfforts(provider, audioModels[provider])
+            ? (modelEfforts(provider, audioModels[provider], hub) ?? EFFORT_LEVELS[provider])
+                .filter((e) => e !== "minimal" && EFFORT_LEVELS[provider].includes(e))
             : EFFORT_LEVELS[provider].filter((e) => purpose !== "analysis" || e !== "minimal"),
     })),
   };

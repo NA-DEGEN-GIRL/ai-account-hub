@@ -260,7 +260,7 @@ export async function chat(hub, args, { signal }, http, oneShot) {
       ...result,
       ...reply,
       responsePath: saved.responsePath,
-      shell: agent ? "sandboxed" : "denied",
+      shell: agent ? (hub.workspaceExecution === "host" ? "host" : "sandboxed") : "denied",
       ...settle(),
     };
   });

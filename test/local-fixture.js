@@ -9,8 +9,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Hub } from "../src/hub/store.js";
 import { createServer } from "../src/server.js";
 
-export async function fixture(t) {
+export async function fixture(t, { host = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "hub-local-routing-"));
+  if (host) {
+    const owner = new Hub(root);
+    owner.setWorkspaceExecution("host");
+    owner.close();
+  }
   const hub = new Hub(root);
   const server = createServer(hub, { http: true });
   const client = new Client({ name: "local-test", version: "1" });

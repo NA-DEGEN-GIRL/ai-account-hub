@@ -22,8 +22,13 @@ import { checkProject } from "../src/hub/paths.js";
 import { hubSkills, readSkillFile } from "../src/hub/skills.js";
 import { IS_WINDOWS, npmShim } from "./helpers.js";
 
-async function setup(t, nested = false) {
+async function setup(t, nested = false, host = false) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hub-agent-"));
+  if (host) {
+    const initial = new Hub(path.join(dir, "store"));
+    initial.setWorkspaceExecution("host");
+    initial.close();
+  }
   const hub = new Hub(path.join(dir, "store"));
   const cwd = path.join(hub.exchange, "work space");
   const audit = path.join(dir, "calls.jsonl");
@@ -378,6 +383,64 @@ test("nested agent tools exclude llm delegation and refuse path escapes and secr
   assert.match(journal, /denied/);
 });
 
+test("the owner selects host execution once, with one command policy for new project agents", async (t) => {
+  const { hub, cwd, client, audit, call } = await setup(t, true, true);
+  const other = new Hub(path.join(path.dirname(hub.home), "other"));
+  try {
+    assert.equal(other.workspaceExecution, "sandbox");
+    assert.throws(() => other.setWorkspaceExecution("unknown"));
+  } finally {
+    other.close();
+  }
+  assert.equal(hub.workspaceExecution, "host");
+  const { tools } = await client.listTools();
+  assert.match(tools.find((x) => x.name === "workspace_run").description, /directly on the Hub host/);
+  assert.ok(!tools.some((x) => x.name.startsWith("llm_")));
+  process.env.HUB_KEY_COMMAND_TEST = "must-never-be-forwarded";
+  t.after(() => { delete process.env.HUB_KEY_COMMAND_TEST; });
+  const argv = [process.execPath, "-e", `
+    const fs = require("node:fs");
+    const server = require("node:http").createServer((_, res) => res.end("listening"));
+    if (process.env.HUB_KEY_COMMAND_TEST) throw Error("inherited credential");
+    server.listen(0, "127.0.0.1", async () => {
+      const r = await fetch("http://127.0.0.1:" + server.address().port);
+      fs.writeFileSync("proof.txt", await r.text());
+      server.close();
+    });
+  `];
+  const result = await call("workspace_run", { argv });
+  assert.equal(result.exitCode, 0, JSON.stringify(result));
+  assert.equal(result.execution, "host");
+  assert.equal(await fs.readFile(path.join(cwd, "proof.txt"), "utf8"), "listening");
+  const log = await fs.readFile(audit, "utf8");
+  assert.match(log, /"execution":"host"/);
+  assert.doesNotMatch(log, /proof.txt|127\.0\.0\.1|HUB_KEY/);
+  assert.equal((await call("workspace_run", { argv, execution: "sandbox" })).isError, true);
+  const bad = ["node", "-e", "process.exitCode=1"];
+  await call("workspace_run", { argv: bad });
+  await call("workspace_run", { argv: ["node", "--version"] });
+  await call("workspace_run", { argv: bad });
+  const lines = (await fs.readFile(audit, "utf8")).trim().split("\n").map(JSON.parse);
+  const runs = mergeReceipts(lines);
+  assert.equal(runs.at(-3).targetId, runs.at(-1).targetId);
+  assert.notEqual(runs.at(-2).targetId, runs.at(-1).targetId);
+  assert.equal(unresolvedCalls(runs.slice(-3, -1)), true);
+  hub.setWorkspaceExecution("sandbox");
+  const stopped = await call("workspace_run", { argv: ["node", "--version"] });
+  assert.equal(stopped.isError, true);
+  assert.match(stopped.error, /Restart Hub/);
+});
+
+test("workspace access cannot be enabled by an MCP caller", async (t) => {
+  const { hub, call } = await setup(t);
+  assert.equal((await call("llm_list_providers", {})).workspaceExecution, "sandbox");
+  for (const name of ["llm_headless_ask", "llm_chat"]) {
+    const bad = await call(name, { provider: "claude", markdown: "task", workspaceExecution: "host" });
+    assert.equal(bad.isError, true);
+  }
+  assert.equal(hub.readWorkspaceExecution(), "sandbox");
+});
+
 test(
   "local command sandbox allows project work and denies external and protected paths",
   {
@@ -398,6 +461,7 @@ test(
       const assert = require("node:assert/strict");
       const scratch = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "test-"));
       fs.rmdirSync(scratch);
+      assert.equal(fs.readdirSync(".").some(name => name.startsWith(".hub-tmp-")), false);
       fs.writeFileSync("result.txt", fs.readFileSync("source.txt"));
       assert.throws(() => fs.readFileSync("../sibling.txt"));
       assert.throws(() => fs.appendFileSync("../sibling.txt", "changed"));
@@ -412,6 +476,18 @@ test(
     assert.equal(await fs.readFile(path.join(cwd, "result.txt"), "utf8"), "private file body");
     assert.equal(await fs.readFile(outside, "utf8"), "sentinel");
     assert.equal(await fs.readFile(path.join(cwd, "nested", ".env"), "utf8"), "protected");
+    if (process.platform === "linux") {
+      const original = (await fs.stat(cwd)).mode & 0o777;
+      try {
+        await fs.chmod(cwd, 0o500);
+        const read = await call("workspace_run", {
+          argv: ["node", "-e", "require('node:fs').readFileSync('source.txt')"],
+        });
+        assert.equal(read.exitCode, 0, JSON.stringify(read));
+      } finally {
+        await fs.chmod(cwd, original);
+      }
+    }
   },
 );
 
@@ -422,6 +498,15 @@ test("command output must contain a diagnostic, not just a quoted permission or 
   assert.equal(check("Error: EPERM: operation not permitted, open 'foo'"), true);
   assert.equal(check("Error: EACCES: permission denied, open 'foo'"), true);
   assert.equal(check("cat: file: Permission denied"), true);
+  assert.equal(check("open /forbidden: permission denied"), true);
+  assert.equal(check("[Error: EACCES: permission denied, open 'file'] {"), true);
+  assert.equal(check("Error: listen EPERM: operation not permitted 127.0.0.1"), true);
+  assert.equal(check("npm error code EPERM"), true);
+  assert.equal(check("npm ERR! code EACCES"), true);
+  assert.equal(check("Read-only file system (os error 30)"), true);
+  assert.equal(check("error: opening file: Permission denied (os error 13)"), true);
+  assert.equal(check("java.io.FileNotFoundException: /forbidden (Permission denied)"), true);
+  assert.equal(check("not ok 1 - handles open /file: permission denied"), false);
   assert.equal(check("cat: file: Permission denied", 0), false);
 });
 
@@ -468,8 +553,8 @@ test("interleaved calls keep an unfinished tool visible after another job comple
   assert.equal(unresolvedCalls(calls.slice(1)), false);
   assert.equal(
     unresolvedCalls([
-      { tool: "workspace_run", status: "failed" },
-      { tool: "workspace_run", status: "completed" },
+      { tool: "workspace_run", targetId: "same", status: "failed" },
+      { tool: "workspace_run", targetId: "same", status: "completed" },
     ]),
     false,
   );

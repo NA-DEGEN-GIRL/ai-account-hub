@@ -347,7 +347,7 @@ test("a service environment key registered during transfer blocks a duplicate pr
   noSecrets(env, report, retry.rows);
 });
 
-test("SSH disconnect with the final packet cancels queued API key writes", async (t) => {
+for (const late of [false, true]) test("SSH disconnect cancels queued key writes " + (late ? "after reading" : "with the final packet"), async (t) => {
   const { from, to } = pair(t);
   await add(from, "one", first);
   await add(from, "two", second);
@@ -364,7 +364,10 @@ test("SSH disconnect with the final packet cancels queued API key writes", async
       stamp,
       options,
     });
-    input.end(JSON.stringify(packet) + "\n");
+    if (late) {
+      input.once("resume", () => input.end());
+      input.write(JSON.stringify(packet) + "\n");
+    } else input.end(JSON.stringify(packet) + "\n");
     await assert.rejects(done, { name: "AbortError" });
     assert.deepEqual(to.list(), []);
     assert.equal(existsSync(path.join(to.home, ".private")), false);

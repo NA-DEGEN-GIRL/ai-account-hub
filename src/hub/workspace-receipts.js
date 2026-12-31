@@ -32,7 +32,7 @@ function statusTool(tool) {
 }
 
 // A confirmed job or a retry of a particular write can resolve that operation.
-// A later test run can supersede a failed run. Never match anonymous writes,
+// Only rerunning the same command can clear its failure. Never match anonymous writes,
 // media submissions or unfinished calls just because they use the same tool.
 export function unresolvedTools(calls) {
   const unresolved = new Set();
@@ -45,7 +45,7 @@ export function unresolvedTools(calls) {
     }
     const key = nonce
       ? statusTool(tool) + ":" + nonce
-      : outputs.has(tool)
+      : outputs.has(tool) || tool === "workspace_run"
         ? targetId || Symbol()
         : tool;
     last.set(key, call);
