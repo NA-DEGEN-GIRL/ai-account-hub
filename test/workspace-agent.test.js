@@ -16,13 +16,14 @@ import {
   mergeReceipts,
   unresolvedCalls,
 } from "../src/hub/workspace-agent.js";
-import { workspaceTools } from "../src/hub/workspace-tools.js";
+import { workspaceTools, workspaceRegistry } from "../src/hub/workspace-tools.js";
+import { performJob } from "../src/hub/jobs.js";
 import { commandDenied } from "../src/hub/workspace-run.js";
 import { checkProject } from "../src/hub/paths.js";
 import { hubSkills, readSkillFile } from "../src/hub/skills.js";
 import { IS_WINDOWS, npmShim } from "./helpers.js";
 
-async function setup(t, nested = false, host = false) {
+async function setup(t, nested = false, host = false, local = false) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hub-agent-"));
   if (host) {
     const initial = new Hub(path.join(dir, "store"));
@@ -50,7 +51,7 @@ async function setup(t, nested = false, host = false) {
   hub.add({ id: "fixture", provider: "claude" });
   const [l, r] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "workspace-test", version: "1" }),
-    server = createServer(hub, nested ? { workspace: { cwd, audit } } : {});
+    server = createServer(hub, nested ? { workspace: { cwd, audit, local } } : {});
   await server.connect(r);
   await client.connect(l);
   t.after(async () => {
@@ -317,6 +318,52 @@ test("workspace_list pages through regular project files, skips secrets and neve
     assert.match(result.error, /outside the permitted workspace/);
   }
   assert.doesNotMatch(await fs.readFile(audit, "utf8"), /assets\.bin|file 31|outside\.mp4/);
+});
+
+test("local paging covers 512 KiB with exact Unicode boundaries and detects mid-read edits", async (t) => {
+  const { call, cwd } = await setup(t, true, false, true);
+  const source = "A".repeat(65535) + "😀" + "Z".repeat(524288 - 65539);
+  const file = path.join(cwd, "long.txt");
+  await fs.writeFile(file, source);
+  const args = { path: "long.txt", maxChars: 65536 };
+  let offset = 0, read = "", revision, pages = 0;
+  do {
+    const page = await call("workspace_read", { ...args, revision, offset });
+    assert.ok(page.text.isWellFormed());
+    assert.equal(page.totalChars, source.length);
+    assert.ok(!page.nextOffset || page.nextOffset > offset);
+    read += page.text;
+    revision = page.revision;
+    offset = page.nextOffset;
+    pages++;
+  } while (offset);
+  assert.equal(pages, 8);
+  assert.equal(read, source);
+  assert.match((await call("workspace_read", { ...args, offset: 65536 })).error, /splits/);
+  for (const maxChars of [1, 65537]) assert.ok((await call("workspace_read", { ...args, maxChars })).isError);
+  await fs.writeFile(file, "B" + source.slice(1));
+  assert.match((await call("workspace_read", { ...args, offset: 65535, revision })).error, /changed/);
+});
+
+test("workspace media records its reserved job before provider work, without storing the key", async (t) => {
+  const { hub, cwd, audit } = await setup(t);
+  const handlers = new Map();
+  const register = workspaceRegistry({ registerTool: (name, _spec, handler) => handlers.set(name, handler) }, hub, { cwd, audit });
+  const events = async () => (await fs.readFile(audit, "utf8")).trim().split("\n").map(JSON.parse);
+  let during, reserved;
+  register("image_generate", {}, () => withAccount(hub, hub.get("fixture"), async () => {
+    const job = await performJob("image", "private-key-123", "fixture", 60000, async (nonce) => {
+      reserved = nonce;
+      during = mergeReceipts(await events());
+      return { path: "private-output" };
+    });
+    return { content: [{ type: "text", text: JSON.stringify(job) }] };
+  }));
+  await handlers.get("image_generate")({}, {});
+  assert.ok(reserved);
+  assert.deepEqual(during, [{ tool: "image_generate", status: "started", nonce: reserved }]);
+  assert.deepEqual(mergeReceipts(await events()), [{ tool: "image_generate", status: "completed", nonce: reserved }]);
+  assert.doesNotMatch(await fs.readFile(audit, "utf8"), /private-key|private-output/);
 });
 
 test("nested agent tools exclude llm delegation and refuse path escapes and secrets", async (t) => {

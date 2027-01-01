@@ -15,6 +15,7 @@ import {
 import { openSound } from "./sound-rpc.js";
 import { preflightSoundFiles, saveSoundFiles, soundFileState, exportSoundFiles } from "./sound-files.js";
 import { extensionPlan, hasSpeech } from "./sound-extension.js";
+import { soundDuration } from "./sound-duration.js";
 
 const defaults = {
   open: openSound,
@@ -38,12 +39,7 @@ export const soundSchema = {
     .describe(
       "Original instrumental, effect or ambience. Describe what to hear, timing, perspective and transitions.",
     ),
-  seconds: z
-    .number()
-    .min(0.1)
-    .max(180)
-    .multipleOf(0.1)
-    .describe("Duration in tenths of a second, from 0.1 to 180 seconds."),
+  seconds: soundDuration.describe("Duration from 0.1 to 180 seconds in 0.1-second increments."),
   idempotencyKey: requestKey.describe(
     "Unique stable key for this take. Use sound_status with this key to recover it.",
   ),

@@ -199,8 +199,8 @@ export async function chat(hub, args, { signal }, http, oneShot) {
       session.busy = true;
       clearTimeout(session.timer);
     }
-    function settle() {
-      if (!keep || active.aborted) session.stream.close();
+    function settle(preserveTimeout = false) {
+      if (!keep || (active.aborted && !preserveTimeout)) session.stream.close();
       if (session.closed) return { closed: true };
       session.busy = false;
       session.timer = setTimeout(() => session.stream.close(), IDLE).unref();
@@ -220,9 +220,13 @@ export async function chat(hub, args, { signal }, http, oneShot) {
       // Do not mutate a working file until the raw response is recoverable.
       saved = await writeResponseFile({ provider, stateDir: hub.state, nonce, answer: result.answer });
     } catch (error) {
-      const recover = usesReplayChat(provider) && sessionId && error.details?.notSubmitted && !active.aborted;
-      if (!recover) session.stream.close();
-      const state = recover ? settle() : { closed: true };
+      const unsent = (local || usesReplayChat(provider)) && sessionId && error.details?.notSubmitted && !active.aborted;
+      const interruptedTurn = agent && keep && error.details?.preserveTurn &&
+        (!active.aborted || active.reason?.name === "TimeoutError");
+      const recover = unsent || interruptedTurn;
+      if (recover) verify(hub, session, !!interruptedTurn);
+      else session.stream.close();
+      const state = recover ? settle(interruptedTurn) : { closed: true };
       throw new LlmRouterError(error.message, {
         ...(agent && result?.toolCalls
           ? { toolCalls: result.toolCalls, deniedTools: result.deniedTools }

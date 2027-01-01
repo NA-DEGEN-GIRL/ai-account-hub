@@ -17,8 +17,8 @@ import { createAgentDirectory, removeAgentDirectory } from "./workspace-lifecycl
 
 const bridge = fileURLToPath(new URL("../../bin/workspace-mcp.js", import.meta.url));
 
-export function workspaceServer(home, cwd, audit, userHome = homedir(), execution = "sandbox") {
-  return { command: process.execPath, args: [bridge, home, cwd, userHome, audit, execution] };
+export function workspaceServer(home, cwd, audit, userHome = homedir(), execution = "sandbox", client = "cli") {
+  return { command: process.execPath, args: [bridge, home, cwd, userHome, audit, execution, client] };
 }
 export function workspaceInstructions(cwd, media = true, execution = "sandbox") {
   return [

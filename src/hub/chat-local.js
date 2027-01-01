@@ -19,13 +19,17 @@ export function openLocalChat(hub, policy, onClose) {
   };
   return {
     close: closed,
-    async ask(prompt, signal, { images, mediaPaths, timeoutMs, beforeSubmit }) {
+    async ask(prompt, signal, { images, mediaPaths, timeoutMs, beforeSubmit, replay }) {
       const active = AbortSignal.any([signal, stop.signal]);
       throwIfAborted(active);
       const live = currentLocalAccount(hub, account);
-      const userText = prompt + (images?.length ? "\n[Images supplied on this turn only.]" : "");
+      // An edit's old file snapshot must not become a future edit target.
+      const userText =
+        (replay?.document
+          ? JSON.stringify({ request: replay.request, readOnlyReferences: replay.readOnlyReferences })
+          : prompt) + (images?.length ? "\n[Images supplied on this turn only.]" : "");
       const agent = policy.permissions === "workspace";
-      if (size + Buffer.byteLength(userText) > 8 * 1024 * 1024)
+      if (size + Buffer.byteLength(prompt) > 8 * 1024 * 1024)
         throw new LlmRouterError("Local chat history is full. Start a new chat. No message sent.", {
           code: "CHAT_HISTORY_FULL",
           notSubmitted: true,
@@ -40,24 +44,38 @@ export function openLocalChat(hub, policy, onClose) {
         effort: policy.effort,
         requireStop: true,
       };
-      const result = agent
-        ? await localWorkspace(
-            hub,
-            account,
-            { ...input, beforeSubmit, cwd: policy.cwd, hubMedia: policy.hubMedia },
-            active,
-          )
-        : await askLocal(live, input, active);
+      const remember = (answer, record) => {
+        const reply =
+          answer +
+          (record.toolCalls?.length
+            ? "\n[Hub execution receipts: " + JSON.stringify(record.toolCalls) + "]"
+            : "") +
+          (record.skippedTools?.length ? "\n[Not executed: " + record.skippedTools.join(", ") + "]" : "");
+        size += Buffer.byteLength(userText) + Buffer.byteLength(reply);
+        history.push({ role: "user", content: userText }, { role: "assistant", content: reply });
+      };
+      let result;
+      try {
+        result = agent
+          ? await localWorkspace(
+              hub,
+              account,
+              { ...input, beforeSubmit, cwd: policy.cwd, hubMedia: policy.hubMedia },
+              active,
+            )
+          : await askLocal(live, input, active);
+      } catch (error) {
+        if (error.details?.preserveTurn && !stop.signal.aborted)
+          remember(
+            "[Turn timed out. Check pending job status. Do not repeat completed work.]",
+            error.details,
+          );
+        throw error;
+      }
       throwIfAborted(active);
       // The shared post-submission check verifies the registration, login
       // revision (including endpoint changes) and enabled state before use.
-      const reply =
-        result.answer +
-        (result.toolCalls?.length
-          ? "\n[Hub execution receipts: " + JSON.stringify(result.toolCalls) + "]"
-          : "");
-      size += Buffer.byteLength(userText) + Buffer.byteLength(reply);
-      history.push({ role: "user", content: userText }, { role: "assistant", content: reply });
+      remember(result.answer, result);
       return agent ? result : { ...result, policy: "no_tools_http", deniedToolCalls: 0 };
     },
   };

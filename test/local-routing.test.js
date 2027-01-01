@@ -45,6 +45,25 @@ test("local restricted chat pins the model and effort and never replays image by
   assert.equal(posts.length, 2);
 });
 
+test("a rejected oversize local follow-up does not destroy the previous conversation", async (t) => {
+  const { add, client, call } = await fixture(t);
+  const long = "x".repeat(3 * 1024 * 1024);
+  const { posts } = await add("oversize", "model", {
+    response: (_, n) => ({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: n < 3 ? long : "ok" } }] }),
+  });
+  const input = { provider: "local", markdown: "hello" };
+  const first = await call("llm_chat", input);
+  const args = { ...input, sessionId: first.sessionId };
+  await call("llm_chat", args);
+  const r = await client.callTool({ name: "llm_chat", arguments: { ...args, markdown: "a".repeat(2 * 1024 * 1024 - 200) } });
+  const rejected = JSON.parse(r.content[0].text);
+  assert.equal(rejected.code, "CHAT_HISTORY_FULL");
+  assert.equal(rejected.details.sessionClosed, false);
+  assert.equal(posts.length, 2);
+  assert.equal((await call("llm_chat", { ...args, keepAlive: false })).answer, "ok");
+  assert.equal(posts[2].messages.length, 5);
+});
+
 test("disabling a local account during a submitted edit withholds the reply and prevents a write", async (t) => {
   const { add, client, hub } = await fixture(t);
   const file = path.join(hub.exchange, "check.txt");

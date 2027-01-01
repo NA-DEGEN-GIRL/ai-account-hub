@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { soundPlan } from "../src/hub/sound.js";
+import { extensionPlan } from "../src/hub/sound-extension.js";
+import { dispatch } from "../src/hub/dispatch.js";
+import { chat } from "../src/hub/chat.js";
 import { workspaceTools } from "../src/hub/workspace-tools.js";
 import { localReceipts } from "../src/hub/local-agent.js";
 import { fixture } from "./local-fixture.js";
@@ -29,6 +34,32 @@ const done = message("all done");
 const tools = (...calls) => message(null, calls);
 const base = { provider: "local", markdown: "task" };
 
+test("both published Sound schemas and server plans accept every tenth without submitting audio", async (t) => {
+  const { client } = await fixture(t);
+  const { tools } = await client.listTools();
+  const validator = new AjvJsonSchemaValidator();
+  for (const [name, plan, fields] of [
+    ["sound_generate", soundPlan, { kind: "sfx" }],
+    ["sound_extend", extensionPlan, { sourceNonce: "11111111-1111-4111-8111-111111111111" }],
+  ]) {
+    const spec = tools.find((tool) => tool.name === name);
+    const validate = validator.getValidator(spec.inputSchema);
+    const make = (seconds) => ({ ...fields, prompt: "short tap", seconds, idempotencyKey: "duration-check" });
+    for (let n = 1; n <= 1800; n++) {
+      const args = make(n / 10);
+      const result = validate(args);
+      assert.ok(result.valid, name + " " + args.seconds + ": " + result.errorMessage);
+      assert.equal(plan(args).seconds, args.seconds);
+    }
+    for (const value of [0, -0.1, 0.11, 0.15, 0.35, 179.99, 180.1, "1.2"]) {
+      assert.throws(() => plan(make(value)));
+      const response = await client.callTool({ name, arguments: make(value) });
+      assert.equal(response.isError, true);
+      assert.match(response.content[0].text, /seconds/);
+    }
+  }
+});
+
 async function setup(t, ...steps) {
   const ctx = await fixture(t);
   const cwd = await fs.mkdtemp(path.join(ctx.hub.exchange, "project "));
@@ -45,9 +76,8 @@ test("host execution applies to project agents only, including on the same local
   const { hub, call, add } = await fixture(t, { host: true });
   const cwd = await fs.mkdtemp(path.join(hub.exchange, "project "));
   const { posts } = await add("host-local", "text-model", {
-    response: (_, n) => n === 2
-      ? tools(tool("workspace_run", { argv: ["node", "-e", 'console.log("host proof")'] }))
-      : done,
+    response: (_, n) =>
+      n === 2 ? tools(tool("workspace_run", { argv: ["node", "-e", 'console.log("host proof")'] })) : done,
   });
   const restricted = await call("llm_chat", { ...base, keepAlive: false });
   assert.equal(restricted.shell, "denied");
@@ -58,28 +88,40 @@ test("host execution applies to project agents only, including on the same local
   assert.equal(result.toolCalls[0].exitCode, 0);
   assert.match(posts[1].messages[0].content, /directly on this Hub host/);
   assert.match(posts[2].messages.at(-1).content, /host proof/);
-  assert.equal(posts[1].tools.some((entry) => entry.function.name.startsWith("llm_")), false);
+  assert.equal(
+    posts[1].tools.some((entry) => entry.function.name.startsWith("llm_")),
+    false,
+  );
 });
 
 test("local project reports mixed command exits without losing files or replaying jobs", async (t) => {
   const { hub, client, add, call } = await fixture(t, { host: true });
   const cwd = await fs.mkdtemp(path.join(hub.exchange, "project "));
   const { posts } = await add("mixed-local", "text-model", {
-    response: (_, n) => n === 1
-      ? tools(
-          tool("workspace_run", { argv: ["node", "-e", "process.exit(1)"] }, "probe"),
-          tool("workspace_run", { argv: ["node", "-e", "require('node:fs').writeFileSync('frame.txt', 'ok')"] }, "render"),
-        )
-      : done,
+    response: (_, n) =>
+      n === 1
+        ? tools(
+            tool("workspace_run", { argv: ["node", "-e", "process.exit(1)"] }, "probe"),
+            tool(
+              "workspace_run",
+              { argv: ["node", "-e", "require('node:fs').writeFileSync('frame.txt', 'ok')"] },
+              "render",
+            ),
+          )
+        : done,
   });
   const r = await client.callTool({
-    name: "llm_chat", arguments: { ...base, cwd, permissions: "workspace", keepAlive: false },
+    name: "llm_chat",
+    arguments: { ...base, cwd, permissions: "workspace", keepAlive: false },
   });
   const result = JSON.parse(r.content[0].text);
   assert.equal(result.status, "partial");
   assert.equal(result.ok, false);
   assert.equal(result.retryable, false);
-  assert.deepEqual(result.toolCalls.map((x) => x.exitCode), [1, 0]);
+  assert.deepEqual(
+    result.toolCalls.map((x) => x.exitCode),
+    [1, 0],
+  );
   assert.equal(await fs.readFile(path.join(cwd, "frame.txt"), "utf8"), "ok");
   assert.equal(posts.length, 2);
   const history = await call("llm_requests", { provider: "local", nonce: result.nonce });
@@ -163,13 +205,11 @@ test("unexpected media, malformed calls and truncated replies never execute a pa
     t,
     tools(write(), tool("video_understand", {})),
     tools(write(), tool("workspace_read", { path: "output.txt" }, "workspace_write")),
-    tools(write(), { ...tool("workspace_read", {}), function: { name: "workspace_read", arguments: "{" } }),
     message(null, [write()], "length"),
     message("ok", [write()], "stop"),
   );
   for (const code of [
     "PERMISSION_DENIED",
-    "LOCAL_TOOL_INVALID",
     "LOCAL_TOOL_INVALID",
     "LOCAL_RESPONSE_TRUNCATED",
     "CHAT_INCOMPLETE",
@@ -179,7 +219,7 @@ test("unexpected media, malformed calls and truncated replies never execute a pa
     assert.equal(result.retryable, false);
     assert.deepEqual(result.details.toolCalls, []);
   }
-  assert.equal(posts.length, 5);
+  assert.equal(posts.length, 4);
   assert.deepEqual(await fs.readdir(cwd), []);
 });
 
@@ -202,7 +242,10 @@ test("local failure after a write retains receipts without retry or a misleading
 test("the first local workspace HTTP failure reports the status without the server body", async (t) => {
   const { hub, client, add } = await fixture(t);
   const cwd = await fs.mkdtemp(path.join(hub.exchange, "project "));
-  const { posts } = await add("test-local", "test-model", { status: 500, response: { error: "private body" } });
+  const { posts } = await add("test-local", "test-model", {
+    status: 500,
+    response: { error: "private body" },
+  });
   const response = await client.callTool({
     name: "llm_chat",
     arguments: { ...base, permissions: "workspace", cwd, keepAlive: false },
@@ -331,8 +374,243 @@ test("round-local IDs are paired correctly and an invalid argument type prevents
     log.filter((m) => m.role === "tool").map((m) => m.tool_call_id),
     ids,
   );
-  assert.equal((await run()).code, "LOCAL_TOOL_INVALID");
+  const incomplete = await run();
+  assert.equal(incomplete.code, "LOCAL_TOOL_INVALID");
+  assert.equal(incomplete.ok, false);
+  assert.equal(incomplete.status, "paused");
+  assert.deepEqual(incomplete.toolCalls, []);
+  assert.deepEqual(incomplete.skippedTools, ["workspace_write", "workspace_read"]);
+  assert.match(posts.at(-1).messages.at(-1).content, /path.*string/);
   assert.deepEqual(await fs.readdir(cwd), ["ok.txt"]);
+});
+
+test("invalid JSON, fields and skipped siblings get paired feedback, then run exactly once", async (t) => {
+  const { run, posts, cwd, call } = await setup(
+    t,
+    tools(write("skip.txt"), {
+      ...tool("workspace_read", {}),
+      function: { name: "workspace_read", arguments: "{" },
+    }),
+    tools(write("skip2.txt"), tool("workspace_read", { path: "ok.txt", typo: "sensitive" })),
+    tools(write("ok.txt"), tool("workspace_read", { path: "ok.txt" })),
+    done,
+  );
+  const r = await run();
+  assert.equal(r.ok, true);
+  assert.equal(r.invalidBatches, 2);
+  assert.equal(r.modelRounds, 4);
+  assert.equal(r.toolCalls.length, 2);
+  assert.deepEqual(await fs.readdir(cwd), ["ok.txt"]);
+  const previous = posts[1].messages.at(-3).tool_calls;
+  assert.equal(previous[1].function.arguments, "{}");
+  for (const post of posts.slice(1, 3)) {
+    const ids = post.messages.at(-3).tool_calls.map((call) => call.id);
+    const feedback = post.messages.slice(-2);
+    assert.deepEqual(
+      feedback.map((m) => m.tool_call_id),
+      ids,
+    );
+    assert.match(feedback[0].content, /LOCAL_TOOL_SKIPPED/);
+    assert.match(feedback[1].content, /LOCAL_TOOL_INVALID/);
+    assert.doesNotMatch(feedback[1].content, /sensitive/);
+  }
+  assert.match(posts[1].messages.at(-1).content, /JSON object/);
+  assert.match(posts[2].messages.at(-1).content, /typo/);
+  const history = await call("llm_requests", { provider: "local", nonce: r.nonce });
+  assert.equal(history.requests[0].invalidBatches, 2);
+  assert.doesNotMatch(JSON.stringify(history), /sensitive|skip\.txt|private reasoning/);
+});
+
+test("local project passes 32 rounds and 64 calls, then continues with compact receipts", async (t) => {
+  const rounds = Array.from({ length: 34 }, () =>
+    tools(tool("workspace_list", {}, "0"), tool("workspace_list", {}, "1")),
+  );
+  const { run, posts } = await setup(t, ...rounds, done, done);
+  const first = await run({}, "llm_chat");
+  assert.equal(first.ok, true);
+  assert.equal(first.modelRounds, 35);
+  assert.equal(first.toolSummary.workspace_list.completed, 68);
+  assert.equal(first.usage.total_tokens, 420);
+  const next = await run({ sessionId: first.sessionId, keepAlive: false, markdown: "continue" }, "llm_chat");
+  assert.equal(next.ok, true);
+  assert.match(posts.at(-1).messages.at(-2).content, /all done\n.*Hub execution receipts/);
+  assert.doesNotMatch(JSON.stringify(posts.at(-1).messages), /tool_call_id|private reasoning/);
+});
+
+test("a work checkpoint keeps the first chat, rejects the entire over-budget batch and never replays it", async (t) => {
+  const { run, posts, cwd, call } = await setup(
+    t,
+    tools(write()),
+    tools(...Array.from({ length: 256 }, (_, i) => write("skip.txt", "x" + i))),
+    tools(tool("workspace_read", { path: "output.txt" })),
+    done,
+  );
+  const first = await run({ markdown: "initial task" }, "llm_chat");
+  assert.equal(first.code, "LOCAL_AGENT_LIMIT");
+  assert.equal(first.status, "paused");
+  assert.equal(first.ok, false);
+  assert.equal(first.retryable, false);
+  assert.match(first.sessionId, /^[a-f0-9]{48}$/);
+  assert.equal(first.toolCalls.length, 1);
+  const history = await call("llm_requests", { provider: "local", nonce: first.nonce });
+  assert.equal(history.requests[0].status, "paused");
+  assert.ok(!JSON.stringify(history).includes(first.sessionId));
+  const next = await run({ sessionId: first.sessionId, markdown: "continue", keepAlive: false }, "llm_chat");
+  assert.equal(next.ok, true);
+  assert.deepEqual(await fs.readdir(cwd), ["output.txt"]);
+  assert.equal(posts[2].messages.at(-3).content, "initial task");
+  assert.match(posts[2].messages.at(-2).content, /workspace_write.*completed/);
+  assert.doesNotMatch(
+    JSON.stringify(posts[2].messages),
+    /skip\.txt|roundtrip|private reasoning|tool_call_id/,
+  );
+});
+
+test("repeated bad arguments pause, and a later truncated reply retains the pinned chat", async (t) => {
+  const bad = tools(tool("workspace_read", {}));
+  const { run, posts, cwd } = await setup(
+    t,
+    bad,
+    bad,
+    bad,
+    bad,
+    tools(write()),
+    message(null, [write("cut.txt")], "length"),
+    done,
+  );
+  const first = await run({}, "llm_chat");
+  assert.equal(first.code, "LOCAL_TOOL_INVALID");
+  assert.equal(first.invalidBatches, 4);
+  assert.equal(first.status, "paused");
+  assert.equal(posts.length, 4);
+  assert.match(posts[1].messages.at(-1).content, /required.*path/);
+  const next = await run({ sessionId: first.sessionId, markdown: "continue" }, "llm_chat");
+  assert.equal(next.status, "paused");
+  assert.equal(next.code, "LOCAL_RESPONSE_TRUNCATED");
+  assert.equal(next.finishReason, "length");
+  assert.equal(next.sessionId, first.sessionId);
+  assert.equal(next.toolCalls[0].status, "completed");
+  assert.deepEqual(await fs.readdir(cwd), ["output.txt"]);
+  assert.equal((await run({ sessionId: next.sessionId, keepAlive: false }, "llm_chat")).ok, true);
+  assert.doesNotMatch(JSON.stringify(posts.at(-1)), /cut\.txt|private reasoning/);
+});
+
+test("local file and skill pages use the direct client limit, preserving Unicode and revisions", async (t) => {
+  const source = "a".repeat(16383) + "🎆" + "한".repeat(21000);
+  const { run, posts, cwd } = await setup(
+    t,
+    tools(tool("workspace_read", { path: "file.txt" })),
+    tools(tool("workspace_read", { path: "file.txt", offset: 16383, maxChars: 65536 })),
+    tools(tool("workspace_skill", { name: "hub-video-understanding" })),
+    done,
+    tools(tool("workspace_read", { path: "file.txt", revision: "0000000000000000" })),
+    done,
+  );
+  await fs.writeFile(path.join(cwd, "file.txt"), source);
+  assert.equal((await run()).ok, true);
+  const [first, second, skill] = posts.slice(1).map((p) => JSON.parse(p.messages.at(-1).content));
+  assert.equal(first.nextOffset, 16383);
+  assert.equal(first.totalChars, source.length);
+  assert.equal(first.revision, second.revision);
+  assert.equal(first.text + second.text, source);
+  assert.equal(second.nextOffset, undefined);
+  assert.ok(skill.text.length > 3000);
+  assert.equal((await run()).ok, false);
+  assert.match(posts.at(-1).messages.at(-1).content, /File changed/);
+});
+
+test("an invalid duration prevents earlier writes and valid sound submissions in the same proposal", async (t) => {
+  const args = { kind: "sfx", seconds: 0.3, prompt: "tap", idempotencyKey: "batch-args" };
+  const { run, posts, cwd } = await setup(
+    t,
+    tools(
+      write(),
+      tool("sound_generate", args),
+      tool("sound_extend", {
+        sourceNonce: "11111111-1111-4111-8111-111111111111",
+        prompt: "tap",
+        seconds: 0.15,
+        idempotencyKey: "bad",
+      }),
+    ),
+    done,
+  );
+  const response = await run();
+  assert.equal(response.status, "paused");
+  assert.deepEqual(response.toolCalls, []);
+  assert.deepEqual(await fs.readdir(cwd), []);
+  assert.match(posts[1].messages.at(-2).content, /LOCAL_TOOL_SKIPPED/);
+  assert.match(posts[1].messages.at(-1).content, /seconds.*0.1-second/);
+  assert.ok(posts[0].tools.every((entry) => entry.function.parameters.additionalProperties === false));
+});
+
+test("server-only refinements are checked before any tool in a local batch", async (t) => {
+  const { run, posts, cwd } = await setup(
+    t,
+    tools(
+      write(),
+      tool("sound_generate", { kind: "sfx", seconds: 0.3, prompt: "  ", idempotencyKey: "skip" }),
+    ),
+    done,
+  );
+  const r = await run();
+  assert.deepEqual(r.toolCalls, []);
+  assert.equal(r.invalidBatches, 1);
+  assert.match(posts[1].messages.at(-1).content, /prompt/);
+  assert.deepEqual(await fs.readdir(cwd), []);
+});
+
+test("a deadline after a write preserves the chat and its receipt, not the raw transcript", async (t) => {
+  const { hub, call, add } = await fixture(t);
+  const cwd = await fs.mkdtemp(path.join(hub.exchange, "deadline-"));
+  const controller = new AbortController();
+  const { posts } = await add("deadline-local", "text-model", {
+    response: (_, n) => {
+      if (n === 1) return tools(write());
+      if (n === 2) controller.abort(new DOMException("deadline", "TimeoutError"));
+      return done;
+    },
+  });
+  const args = { ...base, permissions: "workspace", cwd };
+  let sessionId;
+  await assert.rejects(
+    dispatch(
+      hub,
+      "llm_chat",
+      args,
+      { signal: controller.signal },
+      (a, extra) => chat(hub, a, extra, true),
+      true,
+    ),
+    (e) => {
+      assert.equal(e.details.timedOut, true);
+      assert.equal(e.details.sessionClosed, false);
+      assert.equal(e.details.toolCalls[0].status, "completed");
+      sessionId = e.details.sessionId;
+      return !!sessionId;
+    },
+  );
+  const result = await call("llm_chat", { ...args, sessionId, keepAlive: false });
+  assert.equal(result.ok, true);
+  const prior = posts[2].messages.at(-2).content;
+  assert.match(prior, /timed out/);
+  assert.match(prior, /workspace_write.*completed/);
+  assert.doesNotMatch(prior, /roundtrip|private reasoning/);
+});
+
+test("the byte limit drops an unstarted batch, keeps earlier receipts and never replays private content", async (t) => {
+  const heavy = tools(tool("workspace_list", {}));
+  const unstarted = tools(write("unstarted.txt"));
+  for (const item of [heavy, unstarted]) item.choices[0].message.reasoning_content = "hidden".repeat(500000);
+  const { run, cwd, posts } = await setup(t, heavy, heavy, unstarted, done);
+  const first = await run({}, "llm_chat");
+  assert.equal(first.status, "paused");
+  assert.equal(first.code, "LOCAL_AGENT_LIMIT");
+  assert.deepEqual(first.toolSummary, { workspace_list: { completed: 2 } });
+  assert.deepEqual(await fs.readdir(cwd), []);
+  const second = await run({ sessionId: first.sessionId, keepAlive: false }, "llm_chat");
+  assert.equal(second.ok, true);
+  assert.doesNotMatch(JSON.stringify(posts.at(-1)), /hiddenhidden|unstarted\.txt/);
 });
 
 test("a bare project request lets the model discover arbitrary inputs and choose a skill", async (t) => {

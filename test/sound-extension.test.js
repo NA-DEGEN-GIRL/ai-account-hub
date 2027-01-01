@@ -125,6 +125,10 @@ test("pinning verifies the source login and counts only the original clip agains
   assert.throws(() => pinExtension(hub, { ...input, account: "other" }, io), /original/);
   io.seconds = 178.01;
   assert.throws(() => pinExtension(hub, input, io), /180/);
+  io.seconds = 179.7;
+  assert.doesNotThrow(() => pinExtension(hub, { ...input, seconds: 0.3 }, io));
+  io.seconds = 179.7001;
+  assert.throws(() => pinExtension(hub, { ...input, seconds: 0.3 }, io), /180/);
   io.seconds = 2;
   hub.markLoginChange(a.id);
   assert.throws(() => pinExtension(hub, input, io), /original/);

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { current } from "./context.js";
+import { current, noteJob } from "./context.js";
 import { NotSubmitted } from "./accounts.js";
 
 export const requestKey = z.string().trim().min(1).max(200);
@@ -157,6 +157,7 @@ export async function performJob(kind, key, hash, timeoutMs, execute, options = 
   };
   let result;
   try {
+    noteJob(nonce);
     result = await execute(nonce);
   } catch (e) {
     if (e instanceof IncompleteJob) return finish(e.status, e.result);

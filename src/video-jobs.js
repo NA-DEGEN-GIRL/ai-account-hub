@@ -1,4 +1,4 @@
-import { current, withAccount } from "./hub/context.js";
+import { current, withAccount, noteJob } from "./hub/context.js";
 import { withStableLogin } from "./hub/locks.js";
 import { captureMuseSubmission } from "./muse-receipt.js";
 import { readGrokNativeReceipt } from "./grok-native-receipt.js";
@@ -259,6 +259,7 @@ export async function beginVideo(options, provider, settings, references, sessio
           },
         };
     }
+    noteJob(nonce);
     prepared = true;
     return { record, filename, filenames, stateDir, timeoutMs, key };
   } finally {

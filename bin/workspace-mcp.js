@@ -6,7 +6,7 @@ import { Hub } from "../src/hub/store.js";
 import { allowedPath } from "../src/hub/paths.js";
 import { main } from "../src/server.js";
 
-const [store, project, home, audit, execution = "sandbox"] = process.argv.slice(2);
+const [store, project, home, audit, execution = "sandbox", client] = process.argv.slice(2);
 if (![store, project, home, audit].every((s) => s && path.isAbsolute(s)))
   throw Error("Missing Hub project context");
 for (const key of Object.keys(process.env)) {
@@ -30,4 +30,4 @@ const hub = new Hub(store);
 if (hub.workspaceExecution !== execution)
   throw Error("Project execution setting changed. Restart Hub and start a new workspace session.");
 const workspace = allowedPath(hub, project, false, true);
-await main(hub, { workspace: { cwd: workspace, audit } });
+await main(hub, { workspace: { cwd: workspace, audit, local: client === "local" } });

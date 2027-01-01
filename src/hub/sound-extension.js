@@ -7,6 +7,7 @@ import { fingerprint, IncompleteJob, performJob, requestKey } from "./jobs.js";
 import { checkpoint, loginStamp, receipt, soundStatus } from "./sound.js";
 import { preflightSoundFiles, resolveSoundSource } from "./sound-files.js";
 import { openSound } from "./sound-rpc.js";
+import { soundDuration } from "./sound-duration.js";
 
 const defaults = { source: resolveSoundSource, open: openSound, prepare: preflightSoundFiles };
 const uuid = z.string().uuid();
@@ -19,12 +20,9 @@ export const extensionSchema = {
     "Nonce of completed instrumental music, effects or ambience on this host. Never supply a path or provider ID.",
   ),
   prompt: text.max(6000).describe("Describe the original recording and the desired continuation together."),
-  seconds: z
-    .number()
-    .min(0.1)
-    .max(180)
-    .multipleOf(0.1)
-    .describe("New audio only. The source and continuation together may not exceed 180 seconds."),
+  seconds: soundDuration.describe(
+    "New audio only, in 0.1-second increments. The source and continuation together may not exceed 180 seconds.",
+  ),
   idempotencyKey: requestKey,
   genres: tags,
   instruments: tags,
@@ -115,7 +113,10 @@ function sourceFor(hub, plan, accountId, io, receiving = false) {
   )
     throw Error("Continuation requires the original enabled Sound login.");
   const { seconds, statePath } = io.source(hub, plan.sourceNonce);
-  if (!(seconds > 0 && seconds + plan.seconds <= 180))
+  // The decoded source can have sub-tenth precision. Only the requested
+  // extension is specified in tenths, so never round the source down.
+  const remaining = (1800 - Math.round(plan.seconds * 10)) / 10;
+  if (!(seconds > 0 && seconds <= remaining))
     throw Error("Sound source and extension exceed 180 seconds.");
   return { account, identity, login, id, statePath };
 }

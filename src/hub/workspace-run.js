@@ -220,7 +220,7 @@ export function registerWorkspaceRun(server, cwd, hub) {
             z
               .string()
               .max(16384)
-              .refine((s) => !s.includes("\0")),
+              .regex(/^[^\0]*$/),
           )
           .nonempty()
           .max(128),

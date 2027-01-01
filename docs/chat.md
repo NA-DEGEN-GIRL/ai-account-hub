@@ -110,13 +110,21 @@ For a local model with Chat Completions function calling, use `llm_headless_ask`
 }
 ```
 
-Ordinary local chat has no tools. In workspace mode a requested media operation may send its inputs, including an original recording and its audio, to a configured service and consume quota. To exclude media and media status tools, set `hubMedia: false`. The agent retains file tools, sandboxed commands, skill reading and account lookup. An explicit `true` is equivalent to omitting the field.
+Ordinary local chat has no tools. In workspace mode a requested media operation may send its inputs, including an original recording and its audio, to a configured service and consume quota. To exclude media and media status tools, set `hubMedia: false`. The agent retains file tools, [project commands](#where-commands-run), skill reading and account lookup. An explicit `true` is equivalent to omitting the field.
 
 Use chat mode without `files` or `editPath`. On follow-ups send the same `permissions`, `cwd` and any media opt-out with the private `sessionId`. Start a new chat to change access. A close needs only the provider, handle and `action: "close"`. Local models do not use tmux.
 
 When **migrating from 0.26.0**, remove `videoPath`, `frameCount`, `startSeconds` and `endSeconds` from chat and headless requests. Describe any file or interval in your task. Hub no longer extracts frames for local chat. The separate `video_understand` tool still accepts paths and time ranges. For direct image input to a vision model, `images` is unchanged.
 
-Hub runs tools sequentially. Each turn permits 32 model rounds, 64 tool calls and 8 MiB of intermediate messages and tool results, subject to the request deadline. The model server can have smaller limits. Hub keeps only conversation text and compact execution receipts between turns. If a turn stops after an action, check `toolCalls`, error `details.toolCalls` or `llm_requests` and look up any media job before retrying. Closing a chat does not undo completed actions.
+Hub checks a proposed batch before running its tools sequentially. For invalid JSON or a field that fails input validation, the model gets a correction for each bad call and a skipped notice for its siblings. No tool in that batch runs. A denied tool or an invalid protocol envelope still stops the turn. The server checks permissions and actual file access separately at execution time.
+
+Local `workspace_read` and `workspace_skill` return up to 16,384 UTF-16 units per page. Use `maxChars` from 2 to 65,536 for smaller contexts or larger files. Follow `nextOffset` until absent. For project text, send the returned `revision` on subsequent pages to detect edits. A changed file requires restarting the read. CLI agents retain small pages because some CLIs replace large results with private file links.
+
+### Continuing an interrupted project
+
+- There is no separate model-round limit. Hub pauses before a batch would exceed 256 tool calls, when intermediate messages reach 8 MiB, or after four consecutive invalid batches. An answer that leaves skipped tools unresolved also reports `paused`. Model and request deadlines still apply.
+- A pause has `ok: false` and `retryable: false`. Inspect `toolCalls`, `skippedTools` and job status. Send the next instruction with the returned `sessionId`, matching permissions and directory, and a fresh request nonce. On a timeout look for `details.sessionId` and `details.toolCalls`. Keep the handle private. A one-shot call, `keepAlive: false`, explicit cancellation or an expired session has no continuation.
+- Hub keeps conversation text and compact receipts between turns. It never automatically resubmits a batch. It discards raw tool results, arguments, reasoning and attached images. The agent may need to read a file again. Check `llm_requests` if the client lost the response. It exposes job receipts without the private session handle. A started media job with a nonce can be checked via the corresponding status tool. Closing a chat does not undo completed actions.
 
 ## Project agents
 

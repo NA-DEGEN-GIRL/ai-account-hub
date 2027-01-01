@@ -181,6 +181,8 @@ Hub omits `max_tokens` by default. Server and model limits still apply. A respon
 
 Ordinary local chat has no tools. In a workspace, requested media jobs can send files to configured providers and consume quota. Set `hubMedia: false` to exclude those tools. Repeat your access settings on each follow-up. Check `toolSummary` and `toolCalls` for completed work before retrying. [Project access and local agent limits](docs/chat.md#local-workspace-tools)
 
+Local project agents can correct invalid tool arguments during the turn. If a long task returns `paused`, check the receipts and send the next instruction with the same `llm_chat` session ID. [How to continue an interrupted project](docs/chat.md#continuing-an-interrupted-project)
+
 ## Accounts and routing
 
 Open **계정 관리** on an account row to edit the display name and call ID, then select **이름 저장**. Hub also shows the login email when available.
@@ -454,6 +456,8 @@ Hub는 원본 파일을 지정한 순서대로 로컬 Chat Completions 서버에
 ```
 
 일반 로컬 대화에서는 도구가 꺼져 있습니다. 프로젝트에서 요청한 미디어 작업은 설정된 서비스로 파일을 보내고 사용량을 소모할 수 있습니다. 외부 미디어 도구를 끄려면 `hubMedia: false`를 추가하세요. 후속 질문에는 같은 권한과 경로를 전달하세요. 재시도하기 전에 `toolSummary`와 `toolCalls`에서 이미 끝난 작업을 확인할 수 있습니다. [작업 권한과 로컬 모델의 제약](docs/chat.md#local-workspace-tools)
+
+로컬 모델이 도구 인자를 잘못 입력하면 같은 턴에서 고칠 수 있도록 오류를 알려줍니다. 긴 작업이 `paused`로 멈추면 실행 기록을 확인한 뒤 같은 `llm_chat` 세션 ID로 다음 지시를 보내세요. [중단한 프로젝트 이어가기](docs/chat.md#continuing-an-interrupted-project)
 
 ## 계정과 호출 순서
 

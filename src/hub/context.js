@@ -7,6 +7,11 @@ import { privateDir } from "./store.js";
 import { resolveApiKey } from "./private-keys.js";
 
 const active = new AsyncLocalStorage();
+// A workspace call can switch provider accounts during fallback. Keep its
+// journal callback scoped to the outer tool, independent of the account.
+const jobObserver = new AsyncLocalStorage();
+export const withJobObserver = (record, fn) => jobObserver.run(record, fn);
+export const noteJob = (nonce) => jobObserver.getStore()?.(nonce);
 export const current = () => active.getStore();
 export const withHub = (hub, fn) =>
   active.run({ hub, env: environment(hub, { mode: "system", provider: "none" }) }, fn);
