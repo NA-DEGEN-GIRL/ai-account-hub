@@ -152,7 +152,12 @@ export async function localModelCatalog(baseUrl, signal) {
     ];
     const advertised = item.default_reasoning_effort;
     const defaultEffort = localEffort.options.includes(advertised) ? advertised : null;
-    modelDetails.push({ id, efforts, defaultEffort, ...(hasRuntime ? { loaded: item.loaded } : {}) });
+    const context = item.max_model_len ?? item.context_length ?? item.max_context_length;
+    modelDetails.push({
+      id, efforts, defaultEffort,
+      ...(hasRuntime ? { loaded: item.loaded } : {}),
+      ...(Number.isSafeInteger(context) && context > 0 ? { contextTokens: context } : {}),
+    });
   }
   return { models: [...ids.keys()], modelDetails };
 }
@@ -174,7 +179,7 @@ export function localProbeFailure(error) {
   return "probe-error";
 }
 
-export async function probeLocal(account, signal, selection) {
+export async function probeLocal(account, signal, selection, runtime) {
   try {
     const { modelDetails } = await localModelCatalog(account.baseUrl, signal);
     const item = modelDetails.find((row) => row.id === account.model);
@@ -191,6 +196,7 @@ export async function probeLocal(account, signal, selection) {
       });
       if (competing) return "model-state-changed";
     }
+    if (runtime && item.contextTokens) runtime.contextTokens = item.contextTokens;
     return "ready";
   } catch (error) {
     signal?.throwIfAborted();

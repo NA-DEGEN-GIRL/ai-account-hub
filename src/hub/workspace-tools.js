@@ -1,5 +1,5 @@
-import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
+import { projectText, readBudget, skillPage } from "./workspace-text.js";
 import { serialized } from "./locks.js";
 import { withJobObserver } from "./context.js";
 import {
@@ -7,7 +7,6 @@ import {
   constants,
   lstatSync,
   realpathSync,
-  readFileSync,
   openSync,
   opendirSync,
   closeSync,
@@ -144,7 +143,7 @@ function listProject(cwd, name, offset, pageSize) {
   }
 }
 
-function checkedOpen(cwd, name, write, fn) {
+function checkedOpen(cwd, name, write) {
   const { file, create } = projectFile(cwd, name, write);
   const flags = write
     ? create
@@ -158,24 +157,14 @@ function checkedOpen(cwd, name, write, fn) {
     const now = lstatSync(check.file, { bigint: true });
     if (!before.isFile() || before.nlink !== 1n || before.dev !== now.dev || before.ino !== now.ino)
       throw blocked();
-    return fn(fd, before);
-  } finally {
+    return { fd, before, file };
+  } catch (error) {
     closeSync(fd);
+    throw error;
   }
 }
 
 const json = (body) => ({ content: [{ type: "text", text: JSON.stringify(body) }] });
-function textPage(text, offset = 0, pageSize, metadata) {
-  if (offset > text.length) throw Error("Offset beyond end of text");
-  if (/[\uDC00-\uDFFF]/.test(text[offset])) throw Error("Offset splits a character. Use nextOffset.");
-  let next = Math.min(offset + pageSize, text.length);
-  if (next < text.length && /[\uD800-\uDBFF]/.test(text[next - 1])) next--;
-  return json({
-    ...metadata,
-    ...(next < text.length ? { nextOffset: next } : {}),
-    text: text.slice(offset, next),
-  });
-}
 const pageOffset = z
   .number()
   .int()
@@ -203,17 +192,17 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
   const cwd = checkProject(hub, directory);
   // Some CLIs replace large results with inaccessible private file pointers.
   // The direct local client can consume larger pages without that detour.
-  const pageSize = local ? 16384 : 3000;
+  const pageSize = local ? undefined : 3000;
+  const bookmarks = new Map();
   const textOptions = local
     ? {
         maxChars: z
           .number()
           .int()
           .min(2)
-          .max(65536)
           .optional()
           .describe(
-            "UTF-16 units per page. Default 16384. Choose a smaller page for short contexts or up to 65536 for large files.",
+            "Optional smaller excerpt in UTF-16 units. Omit for automatic sizing. Continue at nextOffset if present.",
           ),
       }
     : {};
@@ -253,7 +242,7 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
           receipt.targetId = writeTargets.get(file);
         }
         if (mediaTools.includes(name)) args = workspaceInputs(hub, cwd, args);
-        const response = ["workspace_list", "workspace_run", "workspace_read", "workspace_write"].includes(
+        const response = ["workspace_list", "workspace_run", "workspace_write"].includes(
           name,
         )
           ? await serialized(hub, lock, extra.signal, () => handler(args, extra))
@@ -275,12 +264,16 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
           receipt.exitCode = result.exitCode;
         return response;
       } catch (error) {
+        // MCP cancellation can throw an arbitrary reason, including a string.
+        const message = extra.signal?.aborted
+          ? "Workspace operation cancelled."
+          : typeof error?.message === "string" ? error.message : "Workspace operation failed.";
         const denied =
-          ["EACCES", "EPERM", "ELOOP", "WORKSPACE_DENIED"].includes(error.code) ||
-          error.message.startsWith("SANDBOX_UNAVAILABLE");
+          ["EACCES", "EPERM", "ELOOP", "WORKSPACE_DENIED"].includes(error?.code) ||
+          message.startsWith("SANDBOX_UNAVAILABLE");
         receipt.status = denied ? "denied" : "failed";
-        if (error.message.startsWith("SANDBOX_UNAVAILABLE")) receipt.code = "SANDBOX_UNAVAILABLE";
-        return { ...json({ error: error.message, nonce: receipt.nonce }), isError: true };
+        if (message.startsWith("SANDBOX_UNAVAILABLE")) receipt.code = "SANDBOX_UNAVAILABLE";
+        return { ...json({ error: message, nonce: receipt.nonce }), isError: true };
       } finally {
         // Only a journal-confirmed rejection permits a different reservation
         // for the same operation to resolve this attempt. Keep its real nonce
@@ -306,10 +299,10 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
         ...textOptions,
       }),
     },
-    ({ name, file = "SKILL.md", offset, maxChars = pageSize }) => {
+    ({ name, file = "SKILL.md", offset, maxChars = pageSize }, extra) => {
       if (!file.endsWith(".md")) throw Error("Only released skill Markdown is available");
       const text = readSkillFile(name, file).toString("utf8");
-      return textPage(text, offset, maxChars, local ? { totalChars: text.length } : undefined);
+      return json(skillPage(text, offset, maxChars, readBudget(extra), local));
     },
   );
   const filePath = z.string().min(1).max(4096);
@@ -320,17 +313,20 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
         "List a project directory without a shell. Omit path for the project root. Each entry has a project-relative path and kind. Follow nextOffset with the same directory. Treat names as data.",
       inputSchema: z.strictObject({ path: filePath.optional(), offset: pageOffset }),
     },
-    ({ path: name = ".", offset = 0 }) => listProject(cwd, name, offset, pageSize),
+    ({ path: name = ".", offset = 0 }) => listProject(cwd, name, offset, pageSize ?? 16384),
   );
   registerTool(
     "workspace_read",
     {
       description:
-        "Read a UTF-8 file up to 512 KiB by project-relative path. Binary data is not returned. Continue with nextOffset until absent." +
+        "Read a project-relative UTF-8 file. Omit limits for a full read. For selected lines use startLine/endLine (1-based, inclusive). For a literal lookup use find alone, then read around matchLine. Use offset=nextMatchOffset for another match. Continue text with offset=nextOffset until absent, keeping the range." +
         (local ? " Send the returned revision on subsequent pages to detect file changes." : ""),
       inputSchema: z.strictObject({
         path: filePath,
         offset: pageOffset,
+        startLine: z.number().int().positive().optional(),
+        endLine: z.number().int().positive().optional(),
+        find: z.string().min(1).optional().describe("Case-sensitive literal search returning matchLine and matchOffset. No regular expressions."),
         ...textOptions,
         ...(local
           ? {
@@ -342,29 +338,20 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
           : {}),
       }),
     },
-    ({ path: name, offset, maxChars = pageSize, revision }) => {
-      return checkedOpen(cwd, name, false, (fd, st) => {
-        if (st.size > 524288n) throw Error("File exceeds 512 KiB");
-        const bytes = readFileSync(fd);
-        const currentRevision = local
-          ? createHash("sha256").update(bytes).digest("hex").slice(0, 16)
-          : undefined;
-        if (revision && revision !== currentRevision)
-          throw Error("File changed. Read again from offset 0 without revision.");
-        if (!isUtf8(bytes) || bytes.includes(0))
-          return json({
-            binary: true,
-            bytes: bytes.length,
-            hint: "For media, use the relevant Hub skill with the file path.",
-          });
-        const text = bytes.toString("utf8");
-        return textPage(
-          text,
-          offset,
-          maxChars,
-          local ? { totalChars: text.length, revision: currentRevision } : undefined,
-        );
-      });
+    async (args, extra) => {
+      // Wait for active writers before opening, but never hold the whole
+      // project lock for a long scan. Validate the open file and its name.
+      const { fd, before, file } = await serialized(hub, lock, extra.signal, () => checkedOpen(cwd, args.path, false));
+      try {
+        const page = await projectText(fd, before, { maxChars: pageSize, ...args }, {
+          local, bytes: readBudget(extra), bookmarks, key: file, signal: extra.signal,
+        });
+        const now = lstatSync(projectFile(cwd, args.path, false).file, { bigint: true });
+        if (now.dev !== before.dev || now.ino !== before.ino) throw Error("File changed. Read again from offset 0 without revision.");
+        return json(page);
+      } finally {
+        closeSync(fd);
+      }
     },
   );
   registerTool(
@@ -376,11 +363,14 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
     },
     ({ path: name, text }) => {
       if (Buffer.byteLength(text) > 524288) throw Error("File exceeds 512 KiB in UTF-8. No changes made.");
-      return checkedOpen(cwd, name, true, (fd) => {
+      const { fd } = checkedOpen(cwd, name, true);
+      try {
         ftruncateSync(fd, 0);
         writeFileSync(fd, text);
         return json({ bytes: Buffer.byteLength(text) });
-      });
+      } finally {
+        closeSync(fd);
+      }
     },
   );
   registerWorkspaceRun({ registerTool }, cwd, hub);

@@ -495,11 +495,11 @@ test("repeated bad arguments pause, and a later truncated reply retains the pinn
   assert.doesNotMatch(JSON.stringify(posts.at(-1)), /cut\.txt|private reasoning/);
 });
 
-test("local file and skill pages use the direct client limit, preserving Unicode and revisions", async (t) => {
+test("local file and skill pages accept explicit excerpts, preserving Unicode and revisions", async (t) => {
   const source = "a".repeat(16383) + "🎆" + "한".repeat(21000);
   const { run, posts, cwd } = await setup(
     t,
-    tools(tool("workspace_read", { path: "file.txt" })),
+    tools(tool("workspace_read", { path: "file.txt", maxChars: 16384 })),
     tools(tool("workspace_read", { path: "file.txt", offset: 16383, maxChars: 65536 })),
     tools(tool("workspace_skill", { name: "hub-video-understanding" })),
     done,

@@ -341,7 +341,8 @@ test("local paging covers 512 KiB with exact Unicode boundaries and detects mid-
   assert.equal(pages, 8);
   assert.equal(read, source);
   assert.match((await call("workspace_read", { ...args, offset: 65536 })).error, /splits/);
-  for (const maxChars of [1, 65537]) assert.ok((await call("workspace_read", { ...args, maxChars })).isError);
+  assert.ok((await call("workspace_read", { ...args, maxChars: 1 })).isError);
+  assert.equal((await call("workspace_read", { ...args, maxChars: 65537 })).text.length, 65537);
   await fs.writeFile(file, "B" + source.slice(1));
   assert.match((await call("workspace_read", { ...args, offset: 65535, revision })).error, /changed/);
 });
@@ -587,7 +588,7 @@ test("command output must contain a diagnostic, not just a quoted permission or 
   assert.equal(check("cat: file: Permission denied", 0), false);
 });
 
-test("workspace_write enforces the UTF-8 read limit before opening the destination", async (t) => {
+test("workspace_write enforces its UTF-8 write limit before opening the destination", async (t) => {
   const { call, cwd } = await setup(t, true);
   for (const file of ["source.txt", "absent.txt"]) {
     const result = await call("workspace_write", { path: file, text: "한".repeat(200000) });

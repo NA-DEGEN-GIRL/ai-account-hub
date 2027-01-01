@@ -47,6 +47,11 @@ export function openLocalChat(hub, policy, onClose) {
       const remember = (answer, record) => {
         const reply =
           answer +
+          (record.incompleteReads?.length
+            ? "\n[Unread text in this turn. Check coverage before claiming a full review. " +
+              JSON.stringify(record.incompleteReads) +
+              "]"
+            : "") +
           (record.toolCalls?.length
             ? "\n[Hub execution receipts: " + JSON.stringify(record.toolCalls) + "]"
             : "") +
@@ -60,7 +65,13 @@ export function openLocalChat(hub, policy, onClose) {
           ? await localWorkspace(
               hub,
               account,
-              { ...input, beforeSubmit, cwd: policy.cwd, hubMedia: policy.hubMedia },
+              {
+                ...input,
+                beforeSubmit,
+                cwd: policy.cwd,
+                hubMedia: policy.hubMedia,
+                contextTokens: current().account.contextTokens,
+              },
               active,
             )
           : await askLocal(live, input, active);

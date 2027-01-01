@@ -33,6 +33,7 @@ export function summary(value) {
     if (Number.isSafeInteger(value.modelRounds)) record.modelRounds = value.modelRounds;
     if (Number.isSafeInteger(value.invalidBatches)) record.invalidBatches = value.invalidBatches;
     if (Array.isArray(value.skippedTools)) record.skippedTools = value.skippedTools;
+    if (Array.isArray(value.incompleteReads)) record.incompleteReads = value.incompleteReads;
     if (Number.isSafeInteger(value.imageCount) && value.imageCount >= 0) record.imageCount = value.imageCount;
     if (value.usage) record.usage = localTokenUsage(value.usage);
     if (["length", "stop", "tool_calls"].includes(value.finishReason))

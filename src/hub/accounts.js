@@ -44,7 +44,7 @@ export function probe(hub, a, purpose = "chat", signal, expectedRegistration) {
     }),
   );
 }
-export async function probeUnderLock(hub, a, purpose = "chat", signal, { checkLimits = false, localSelection } = {}) {
+export async function probeUnderLock(hub, a, purpose = "chat", signal, { checkLimits = false, localSelection, runtime } = {}) {
   if (["analysis", "audio", "sound"].includes(purpose) && !supports(a, purpose)) return "login-required";
   if (a.provider === "local") {
     // This candidate may have been reconfigured while an earlier one was
@@ -54,7 +54,7 @@ export async function probeUnderLock(hub, a, purpose = "chat", signal, { checkLi
   let status;
   try {
     status = await withAccount(hub, a, async () => {
-      if (a.provider === "local") return probeLocal(a, signal, localSelection);
+      if (a.provider === "local") return probeLocal(a, signal, localSelection, runtime);
       const exe = PROVIDERS[a.provider].executable;
       if (a.mode === "key" && purpose === "image") return "key-present";
       if (!findExecutable(exe)) return "cli-missing";
@@ -338,6 +338,7 @@ export async function route(
         continue;
       }
       let status;
+      const runtime = {};
       try {
         status = await serialized(
           hub,
@@ -345,7 +346,7 @@ export async function route(
           signal,
           () =>
             check === probe
-              ? probeUnderLock(hub, candidate, purpose, signal, { checkLimits: !account && candidates.length > 1, localSelection })
+              ? probeUnderLock(hub, candidate, purpose, signal, { checkLimits: !account && candidates.length > 1, localSelection, runtime })
               : check(hub, candidate, purpose, signal),
           retry ? Math.max(0, mediaDeadline - Date.now()) : 90000,
         );
@@ -373,7 +374,10 @@ export async function route(
           entered = true;
           if (!hub.get(a.id).enabled) throw new NotSubmitted("Disabled");
           if (!account && hub.cooling(a.id)) throw new NotSubmitted("Cooldown");
-          return withAccount(hub, a, () => execute(a));
+          // Pass only this request's verified model capability to the local
+          // agent. A follow-up may be served with a different context size.
+          const selected = runtime.contextTokens ? { ...a, contextTokens: runtime.contextTokens } : a;
+          return withAccount(hub, selected, () => execute(selected));
         };
         if (retry || ["chat", "search"].includes(purpose)) result = await call();
         else {

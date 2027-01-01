@@ -1321,7 +1321,7 @@ async function localHeadlessAsk(options) {
           images: options.images, model: options.model, effort: options.effort, timeoutMs
         };
         return agent
-          ? localWorkspace(hub, account, { ...input, cwd: options.cwd, hubMedia: options.hubMedia }, options.signal)
+          ? localWorkspace(hub, account, { ...input, cwd: options.cwd, hubMedia: options.hubMedia, contextTokens: account.contextTokens }, options.signal)
           : askLocal(live,input,options.signal);
       });
       const response = await writeResponseFile({ provider, stateDir: hub.state, nonce, answer: result.answer });

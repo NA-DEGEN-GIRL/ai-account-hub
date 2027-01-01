@@ -11,6 +11,7 @@ import { completeLocal, localUserMessage } from "./local-chat.js";
 import { z } from "zod";
 import { unresolvedTools } from "./workspace-receipts.js";
 import { mediaTools, workspaceTools } from "./workspace-tools.js";
+import { budgetKey, transcriptBytes as maxBytes } from "./workspace-text.js";
 import {
   mergeReceipts,
   workspaceOutcome,
@@ -23,7 +24,6 @@ import { createAgentDirectory, removeAgentDirectory } from "./workspace-lifecycl
 // and consecutive invalid proposals independently, without a round cutoff.
 const maxCalls = 256;
 const maxInvalidBatches = 4;
-const maxBytes = 8 * 1024 * 1024;
 
 function error(code, message) {
   return new LlmRouterError(message, { code, retryable: false });
@@ -92,7 +92,88 @@ function correction(action) {
 // call may have completely different arguments. A valid sibling must still
 // refer to the same target. Never persist these keys in receipts or history.
 function target({ name, args }) {
-  return JSON.stringify([name, args.path, args.offset, args.argv, args.name, args.nonce, args.idempotencyKey]);
+  return JSON.stringify([
+    name,
+    args.path,
+    args.offset,
+    args.startLine,
+    args.endLine,
+    args.find,
+    args.file,
+    args.argv,
+    args.name,
+    args.nonce,
+    args.idempotencyKey,
+  ]);
+}
+
+// Keep file names and revisions in turn memory only. A jump to the end
+// cannot clear an earlier gap or combine pages from different revisions.
+function trackRead(pending, delivery, cwd, action, content, call) {
+  const { name, args } = action;
+  if (args.find) return;
+  const page = JSON.parse(content);
+  if (typeof page.text !== "string") return;
+  const file = args.path && path.relative(cwd, path.resolve(cwd, args.path));
+  const key =
+    name === "workspace_skill"
+      ? JSON.stringify([name, args.name, args.file ?? "SKILL.md"])
+      : JSON.stringify([
+          name,
+          process.platform === "win32" ? file.toLowerCase() : file,
+          args.startLine ?? 1,
+          args.endLine,
+        ]);
+  let entry = pending.get(key);
+  if (!entry || entry.revision !== page.revision) {
+    entry = { tool: name, call, revision: page.revision, pages: [], nextOffset: 0 };
+    pending.set(key, entry);
+  }
+  // The workspace tool can succeed even if the model server rejects the
+  // next request. Only credit a page once its delivery is confirmed.
+  delivery.push({ entry, from: args.offset ?? 0, to: page.nextOffset ?? Infinity });
+}
+
+function confirmRead({ entry, from, to }) {
+  // A page starting at the end can arrive before a missing middle page.
+  // Each interval ends at the next cursor or the requested range's end.
+  entry.pages.push([from, to]);
+  entry.pages.sort(([a], [b]) => a - b);
+  let next = 0;
+  for (const [from, to] of entry.pages) {
+    if (from > next) break;
+    next = Math.max(next, to);
+  }
+  entry.nextOffset = next;
+}
+
+// Allow for one reply per batch and the serialized envelope of each
+// individual page. Reclaim unused allowance as results arrive.
+const replySpace = 512;
+const maxOffset = Number.MAX_SAFE_INTEGER;
+const pageEnvelope =
+  Buffer.byteLength(
+    JSON.stringify({
+      role: "tool",
+      tool_call_id: "",
+      content: JSON.stringify({
+        revision: "0".repeat(16),
+        text: "",
+        offset: maxOffset,
+        nextOffset: maxOffset,
+        totalChars: maxOffset,
+      }),
+    }),
+  ) - 2;
+const readOverhead = ({ id }) => pageEnvelope + Buffer.byteLength(JSON.stringify(id));
+
+function readWarnings(pending) {
+  const unfinished = [...pending.values()].filter((entry) => Number.isFinite(entry.nextOffset));
+  if (!unfinished.length) return {};
+  return {
+    warning: "Text remains unread. Check incompleteReads before relying on whole-file coverage.",
+    incompleteReads: unfinished.map(({ tool, call, nextOffset }) => ({ tool, call, nextOffset })),
+  };
 }
 
 function markSkipped(pending, actions) {
@@ -169,6 +250,11 @@ async function runLoop(client, live, input, signal, state) {
     }),
   ];
   const seen = new Set();
+  const delivery = [];
+  // Without any usage report, leave half the advertised window for
+  // instructions, schemas, history and prompt. Charge new messages once.
+  let estimatedUse = Math.floor((input.contextTokens ?? 0) / 2);
+  let measuredAt = 0;
   let bytes = 0,
     executed = 0,
     consecutiveInvalid = 0,
@@ -181,7 +267,8 @@ async function runLoop(client, live, input, signal, state) {
     return true;
   }
   const pause = (code, reason, answer) => {
-    const error = reason + " Check toolCalls and pending jobs before continuing. Do not repeat completed work.";
+    const error =
+      reason + " Check toolCalls and pending jobs before continuing. Do not repeat completed work.";
     return { ...info, modelRounds, usage: state.usage, paused: true, code, error, answer: answer ?? error };
   };
   const full = () => pause("LOCAL_AGENT_LIMIT", "The local tool transcript reached its size limit.");
@@ -197,24 +284,37 @@ async function runLoop(client, live, input, signal, state) {
       // Some servers hit their own context/output limit before Hub's byte
       // limit. Keep confirmed work, never execute or replay a truncated call.
       const code = e.details?.code;
-      if (!["LOCAL_RESPONSE_TRUNCATED", "LOCAL_TOOLS_REJECTED", "LOCAL_IMAGE_REQUEST_REJECTED"].includes(code))
+      if (
+        !["LOCAL_RESPONSE_TRUNCATED", "LOCAL_TOOLS_REJECTED", "LOCAL_IMAGE_REQUEST_REJECTED"].includes(code)
+      )
         throw e;
       if (!modelRounds) {
         if (!history.length) throw e;
         // Do not append an oversized/rejected follow-up to every future
         // request. A length stop did run inference, unlike an HTTP rejection.
-        throw new LlmRouterError(e.message + " Shorten this turn or start a new chat. Prior history is unchanged.", {
-          ...e.details,
-          ...(code === "LOCAL_RESPONSE_TRUNCATED" ? { preserveHistory: true } : { notSubmitted: true }),
-        });
+        throw new LlmRouterError(
+          e.message + " Shorten this turn or start a new chat. Prior history is unchanged.",
+          {
+            ...e.details,
+            ...(code === "LOCAL_RESPONSE_TRUNCATED" ? { preserveHistory: true } : { notSubmitted: true }),
+          },
+        );
       }
       if (e.details.usage) accumulate(state.usage, e.details.usage);
       if (code === "LOCAL_RESPONSE_TRUNCATED") {
         info.finishReason = "length";
         modelRounds++;
       }
-      return pause(code, e.message);
+      return pause(
+        code,
+        e.message +
+          (delivery.length
+            ? " The model may not have received the latest text. Continue with a smaller maxChars or a line range."
+            : ""),
+      );
     }
+    for (const page of delivery) confirmRead(page);
+    delivery.length = 0;
     const { message, usage, ...meta } = response;
     info = meta;
     modelRounds++;
@@ -260,14 +360,42 @@ async function runLoop(client, live, input, signal, state) {
       continue;
     }
     const rejectedActions = [];
+    // Per-completion usage already includes earlier rounds. Do not subtract
+    // the accumulated billing total. Count each subsequent result once.
+    if (usage.total_tokens != null || usage.prompt_tokens != null) {
+      estimatedUse = usage.total_tokens ?? usage.prompt_tokens + (usage.completion_tokens ?? 0);
+      measuredAt = bytes;
+    }
+    const used = estimatedUse + (bytes - measuredAt);
+    const beforeResults = bytes;
+    const isRead = ({ name }) => name === "workspace_read" || name === "workspace_skill";
+    const reads = actions.filter(isRead);
+    let readsLeft = reads.filter(({ args }) => !args.find).length;
+    let reserved = reads.reduce((sum, item) => sum + readOverhead(item), replySpace);
     for (const action of actions) {
       live();
+      const reading = isRead(action);
+      const request = { name: action.name, arguments: action.args };
+      if (reading && action.args.find) {
+        // A search returns a position, so it needs no share of the text.
+        reserved -= readOverhead(action);
+      } else if (reading) {
+        // The server's tokenizer is not generally available. A byte per
+        // remaining token is conservative for UTF-8 code. Keep room for a
+        // reply and the tool message wrapper, also on legacy endpoints.
+        const remaining = input.contextTokens
+          ? input.contextTokens - used - (bytes - beforeResults)
+          : Infinity;
+        const budget = Math.floor((Math.min(maxBytes - bytes, remaining) - reserved) / readsLeft--);
+        reserved -= readOverhead(action);
+        if (budget < 8)
+          return remaining < maxBytes - bytes
+            ? pause("LOCAL_CONTEXT_FULL", "The local model has too little space left for another read.")
+            : full();
+        request._meta = { [budgetKey]: budget };
+      }
       state.inFlight = action.name;
-      const result = await client.callTool(
-        { name: action.name, arguments: action.args },
-        undefined,
-        options(),
-      );
+      const result = await client.callTool(request, undefined, options());
       const content = result.content
         .filter((p) => p.type === "text")
         .map((p) => p.text)
@@ -284,6 +412,8 @@ async function runLoop(client, live, input, signal, state) {
       if (rejected) rejectedActions.push({ name: action.name, problem: true });
       else {
         executed++;
+        if (reading && !result.isError)
+          trackRead(state.pendingReads, delivery, cwd, action, content, executed);
         resolveSkipped(state.skipped, action);
       }
       if (!append({ role: "tool", tool_call_id: action.id, content })) return full();
@@ -343,6 +473,7 @@ export async function localWorkspace(hub, account, input, parent) {
     deadline: Date.now() + input.timeoutMs,
     denied: new Set(),
     skipped: new Map(),
+    pendingReads: new Map(),
     invalidBatches: 0,
     errors: [],
     usage: {},
@@ -410,6 +541,7 @@ export async function localWorkspace(hub, account, input, parent) {
     provider: "local",
     policy: "workspace",
     hubMedia: !!input.hubMedia,
+    ...readWarnings(state.pendingReads),
     ...(state.invalidBatches ? { invalidBatches: state.invalidBatches } : {}),
     ...(state.skipped.size
       ? { skippedTools: [...new Set([...state.skipped.values()].map((entry) => entry.name))] }
