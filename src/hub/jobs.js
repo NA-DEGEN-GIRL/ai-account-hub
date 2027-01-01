@@ -166,6 +166,7 @@ export async function performJob(kind, key, hash, timeoutMs, execute, options = 
         error: "Provider did not accept the request",
         ...(e.safeCode ? { code: e.safeCode } : {}),
       });
+      noteJob(nonce, true);
       throw e;
     }
     const failed = kind === "analysis" || e instanceof ProviderRefusal;

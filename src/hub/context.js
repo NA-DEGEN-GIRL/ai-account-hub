@@ -11,7 +11,7 @@ const active = new AsyncLocalStorage();
 // journal callback scoped to the outer tool, independent of the account.
 const jobObserver = new AsyncLocalStorage();
 export const withJobObserver = (record, fn) => jobObserver.run(record, fn);
-export const noteJob = (nonce) => jobObserver.getStore()?.(nonce);
+export const noteJob = (nonce, notSubmitted = false) => jobObserver.getStore()?.(nonce, notSubmitted);
 export const current = () => active.getStore();
 export const withHub = (hub, fn) =>
   active.run({ hub, env: environment(hub, { mode: "system", provider: "none" }) }, fn);

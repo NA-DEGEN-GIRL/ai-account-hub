@@ -223,15 +223,26 @@ export async function chat(hub, args, { signal }, http, oneShot) {
       const unsent = (local || usesReplayChat(provider)) && sessionId && error.details?.notSubmitted && !active.aborted;
       const interruptedTurn = agent && keep && error.details?.preserveTurn &&
         (!active.aborted || active.reason?.name === "TimeoutError");
-      const recover = unsent || interruptedTurn;
-      if (recover) verify(hub, session, !!interruptedTurn);
-      else session.stream.close();
-      const state = recover ? settle(interruptedTurn) : { closed: true };
-      throw new LlmRouterError(error.message, {
+      const keepHistory = agent && sessionId && error.details?.preserveHistory && !active.aborted;
+      const recover = unsent || interruptedTurn || keepHistory;
+      let withheld;
+      if (recover) {
+        try {
+          verify(hub, session, !!(interruptedTurn || keepHistory));
+        } catch (pinError) {
+          // verify closes a changed session. Do not lose the original
+          // receipts, especially a job nonce captured just before timeout.
+          withheld = pinError;
+        }
+      } else session.stream.close();
+      const state = recover && !withheld ? settle(interruptedTurn) : { closed: true };
+      const { preserveTurn, preserveHistory, ...details } = error.details ?? {};
+      throw new LlmRouterError(withheld?.message ?? error.message, {
         ...(agent && result?.toolCalls
           ? { toolCalls: result.toolCalls, deniedTools: result.deniedTools }
           : {}),
-        ...error.details,
+        ...details,
+        ...withheld?.details,
         ...interrupted(),
         ...state,
         sessionClosed: !!state.closed,
@@ -248,6 +259,9 @@ export async function chat(hub, args, { signal }, http, oneShot) {
     } catch (error) {
       const state = settle();
       throw new LlmRouterError(error.message, {
+        ...(agent && result?.toolCalls
+          ? { toolCalls: result.toolCalls, deniedTools: result.deniedTools }
+          : {}),
         ...error.details,
         ...interrupted(),
         ...state,

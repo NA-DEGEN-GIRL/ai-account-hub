@@ -43,6 +43,11 @@ export function unresolvedTools(calls) {
       unresolved.add(tool);
       continue;
     }
+    if (nonce && targetId && call.notSubmitted) {
+      last.set(targetId, call);
+      continue;
+    }
+    if (nonce && targetId && last.get(targetId)?.notSubmitted) last.delete(targetId);
     const key = nonce
       ? statusTool(tool) + ":" + nonce
       : outputs.has(tool) || tool === "workspace_run"

@@ -581,6 +581,7 @@ export async function finishVideo(job, details, failure) {
     const notSubmitted = failure?.details?.notSubmitted === true && !hasSubmissionEvidence(completed);
     completed.status = notSubmitted ? "failed_not_submitted" : "unknown";
     await writeJson(filename, completed);
+    if (notSubmitted) noteJob(completed.nonce, true);
     const missing =
       record.provider === "muse"
         ? "Muse Code produced no valid MP4 in generated_videos/"

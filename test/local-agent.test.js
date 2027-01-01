@@ -387,11 +387,11 @@ test("round-local IDs are paired correctly and an invalid argument type prevents
 test("invalid JSON, fields and skipped siblings get paired feedback, then run exactly once", async (t) => {
   const { run, posts, cwd, call } = await setup(
     t,
-    tools(write("skip.txt"), {
+    tools(write("ok.txt"), {
       ...tool("workspace_read", {}),
       function: { name: "workspace_read", arguments: "{" },
     }),
-    tools(write("skip2.txt"), tool("workspace_read", { path: "ok.txt", typo: "sensitive" })),
+    tools(write("ok.txt"), tool("workspace_read", { path: "ok.txt", typo: "sensitive" })),
     tools(write("ok.txt"), tool("workspace_read", { path: "ok.txt" })),
     done,
   );
@@ -418,7 +418,7 @@ test("invalid JSON, fields and skipped siblings get paired feedback, then run ex
   assert.match(posts[2].messages.at(-1).content, /typo/);
   const history = await call("llm_requests", { provider: "local", nonce: r.nonce });
   assert.equal(history.requests[0].invalidBatches, 2);
-  assert.doesNotMatch(JSON.stringify(history), /sensitive|skip\.txt|private reasoning/);
+  assert.doesNotMatch(JSON.stringify(history), /sensitive|ok\.txt|private reasoning/);
 });
 
 test("local project passes 32 rounds and 64 calls, then continues with compact receipts", async (t) => {
@@ -596,6 +596,89 @@ test("a deadline after a write preserves the chat and its receipt, not the raw t
   assert.match(prior, /timed out/);
   assert.match(prior, /workspace_write.*completed/);
   assert.doesNotMatch(prior, /roundtrip|private reasoning/);
+});
+
+test("rejected or truncated first answers leave the last accepted conversation unchanged", async (t) => {
+  const { hub, add, client } = await fixture(t);
+  const cwd = await fs.mkdtemp(path.join(hub.exchange, "rejected-"));
+  const { posts } = await add("pinned-local", "text-model", {
+    status: (n) => n === 2 ? 422 : 200,
+    response: (_, n) => n === 3 ? message("discard me", null, "length") : done,
+  });
+  const ask = async (args = {}) => {
+    const r = await client.callTool({ name: "llm_chat", arguments: { ...base, permissions: "workspace", cwd, ...args } });
+    return { isError: r.isError, ...JSON.parse(r.content[0].text) };
+  };
+  const { sessionId } = await ask();
+  assert.ok(sessionId);
+  for (const code of ["LOCAL_TOOLS_REJECTED", "LOCAL_RESPONSE_TRUNCATED"]) {
+    const r = await ask({ markdown: "discard this follow-up", sessionId });
+    assert.equal(r.isError, true);
+    assert.equal(r.code, code);
+    assert.equal(r.details.sessionId, sessionId);
+    assert.equal(r.details.sessionClosed, false);
+    assert.equal(!!r.details.notSubmitted, code === "LOCAL_TOOLS_REJECTED");
+    assert.deepEqual(r.details.toolCalls, []);
+  }
+  const answer = await ask({ markdown: "shorter", sessionId, keepAlive: false });
+  assert.equal(answer.ok, true);
+  assert.deepEqual(posts.at(-1).messages.slice(1).map((m) => m.content), ["task", "all done", "shorter"]);
+});
+
+test("a changed account at timeout closes the session without hiding executed work", async (t) => {
+  const { hub, add } = await fixture(t);
+  const cwd = await fs.mkdtemp(path.join(hub.exchange, "revoked-"));
+  const controller = new AbortController();
+  await add("revoked-local", "text-model", {
+    response: (_, n) => {
+      if (n === 1) return tools(write());
+      hub.update("revoked-local", { enabled: false });
+      controller.abort(new DOMException("deadline", "TimeoutError"));
+      return done;
+    },
+  });
+  await assert.rejects(
+    dispatch(hub, "llm_chat", { ...base, permissions: "workspace", cwd }, { signal: controller.signal },
+      (a, extra) => chat(hub, a, extra, true), true),
+    ({ details }) => {
+      assert.equal(details.code, "CHAT_RESULT_WITHHELD");
+      assert.equal(details.timedOut, true);
+      assert.equal(details.sessionClosed, true);
+      assert.equal(details.sessionId, undefined);
+      assert.equal(details.toolCalls[0].status, "completed");
+      return !!details.nonce;
+    },
+  );
+  assert.equal(hub.chats.size, 0);
+});
+
+test("a skipped second write is not cleared by the first write and a useful answer survives", async (t) => {
+  const { run, cwd } = await setup(t,
+    tools(write("a", "first"), write("b", "second"), tool("workspace_read", { path: 5 })),
+    tools(write("a"), tool("workspace_read", { path: "a" })),
+    message("I only wrote the first file"),
+  );
+  const r = await run();
+  assert.equal(r.status, "paused");
+  assert.equal(r.ok, false);
+  assert.equal(r.answer, "I only wrote the first file");
+  assert.match(r.error, /skipped/);
+  assert.deepEqual(r.skippedTools, ["workspace_write"]);
+  assert.deepEqual(await fs.readdir(cwd), ["a"]);
+});
+
+test("video lookup validation and disallowed over-budget batches never execute sibling writes", async (t) => {
+  const { run, cwd } = await setup(t,
+    tools(write(), tool("video_status", { idempotencyKey: "   " })), done,
+    tools(...Array.from({ length: 256 }, (_, i) => write("skip.txt", "x" + i)), tool("llm_chat", {})),
+  );
+  const invalid = await run();
+  assert.equal(invalid.invalidBatches, 1);
+  assert.deepEqual(invalid.toolCalls, []);
+  const denied = await run();
+  assert.equal(denied.status, "blocked");
+  assert.equal(denied.code, "PERMISSION_DENIED");
+  assert.deepEqual(await fs.readdir(cwd), []);
 });
 
 test("the byte limit drops an unstarted batch, keeps earlier receipts and never replays private content", async (t) => {

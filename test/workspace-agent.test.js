@@ -18,6 +18,7 @@ import {
 } from "../src/hub/workspace-agent.js";
 import { workspaceTools, workspaceRegistry } from "../src/hub/workspace-tools.js";
 import { performJob } from "../src/hub/jobs.js";
+import { NotSubmitted } from "../src/hub/accounts.js";
 import { commandDenied } from "../src/hub/workspace-run.js";
 import { checkProject } from "../src/hub/paths.js";
 import { hubSkills, readSkillFile } from "../src/hub/skills.js";
@@ -364,6 +365,35 @@ test("workspace media records its reserved job before provider work, without sto
   assert.deepEqual(during, [{ tool: "image_generate", status: "started", nonce: reserved }]);
   assert.deepEqual(mergeReceipts(await events()), [{ tool: "image_generate", status: "completed", nonce: reserved }]);
   assert.doesNotMatch(await fs.readFile(audit, "utf8"), /private-key|private-output/);
+});
+
+test("a journal-confirmed rejection resolves only on retry of the same media operation", async (t) => {
+  const { hub, cwd, audit } = await setup(t);
+  const handlers = new Map();
+  const register = workspaceRegistry({ registerTool: (name, _spec, handler) => handlers.set(name, handler) }, hub, { cwd, audit });
+  let reject = true;
+  register("image_generate", {}, ({ idempotencyKey }) => withAccount(hub, hub.get("fixture"), async () => {
+    const job = await performJob("image", idempotencyKey, "same", 60000, async () => {
+      if (reject) throw new NotSubmitted("not accepted");
+      return { path: "private-output" };
+    });
+    return { content: [{ type: "text", text: JSON.stringify(job) }] };
+  }));
+  const generate = (idempotencyKey) => handlers.get("image_generate")({ idempotencyKey }, {});
+  const calls = async () => mergeReceipts((await fs.readFile(audit, "utf8")).trim().split("\n").map(JSON.parse));
+  await generate("private-first");
+  reject = false;
+  await generate("private-second");
+  const failed = await calls();
+  assert.equal(failed[0].notSubmitted, true);
+  assert.ok(failed[0].nonce);
+  assert.equal(unresolvedCalls(failed), true);
+  await generate("private-first");
+  const fixed = await calls();
+  assert.notEqual(fixed[0].nonce, fixed[2].nonce);
+  assert.equal(unresolvedCalls(fixed), false);
+  assert.equal(unresolvedCalls([{ ...fixed[0], notSubmitted: false }, fixed[2]]), true);
+  assert.doesNotMatch(await fs.readFile(audit, "utf8"), /private-/);
 });
 
 test("nested agent tools exclude llm delegation and refuse path escapes and secrets", async (t) => {

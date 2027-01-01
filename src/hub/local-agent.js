@@ -88,6 +88,32 @@ function correction(action) {
   });
 }
 
+// Track skipped siblings separately within this turn. A corrected invalid
+// call may have completely different arguments. A valid sibling must still
+// refer to the same target. Never persist these keys in receipts or history.
+function target({ name, args }) {
+  return JSON.stringify([name, args.path, args.offset, args.argv, args.name, args.nonce, args.idempotencyKey]);
+}
+
+function markSkipped(pending, actions) {
+  const counts = new Map();
+  for (const action of actions) {
+    const key = action.problem ? action.name : target(action);
+    const count = (counts.get(key) ?? 0) + 1;
+    counts.set(key, count);
+    // Re-proposing the same rejected batch doesn't multiply the work owed.
+    if ((pending.get(key)?.count ?? 0) < count) pending.set(key, { name: action.name, count });
+  }
+}
+
+function resolveSkipped(pending, action) {
+  if (!pending.size) return;
+  const exact = target(action);
+  const key = pending.has(exact) ? exact : action.name;
+  const entry = pending.get(key);
+  if (entry && --entry.count === 0) pending.delete(key);
+}
+
 function accumulate(total, usage) {
   for (const key of ["prompt_tokens", "completion_tokens", "total_tokens"]) {
     if (usage[key] !== undefined) total[key] = (total[key] ?? 0) + usage[key];
@@ -147,21 +173,17 @@ async function runLoop(client, live, input, signal, state) {
     executed = 0,
     consecutiveInvalid = 0,
     modelRounds = 0;
-  let info = { model: input.model };
+  let info = {};
   function append(message) {
     bytes += Buffer.byteLength(JSON.stringify(message));
     if (bytes > maxBytes) return false;
     messages.push(message);
     return true;
   }
-  const pause = (code, reason) => ({
-    ...info,
-    modelRounds,
-    usage: state.usage,
-    paused: true,
-    code,
-    answer: reason + " Check toolCalls and pending jobs before continuing. Do not repeat completed work.",
-  });
+  const pause = (code, reason, answer) => {
+    const error = reason + " Check toolCalls and pending jobs before continuing. Do not repeat completed work.";
+    return { ...info, modelRounds, usage: state.usage, paused: true, code, error, answer: answer ?? error };
+  };
   const full = () => pause("LOCAL_AGENT_LIMIT", "The local tool transcript reached its size limit.");
   for (;;) {
     let response;
@@ -175,11 +197,17 @@ async function runLoop(client, live, input, signal, state) {
       // Some servers hit their own context/output limit before Hub's byte
       // limit. Keep confirmed work, never execute or replay a truncated call.
       const code = e.details?.code;
-      if (
-        !(executed || history.length || state.invalidBatches) ||
-        !["LOCAL_RESPONSE_TRUNCATED", "LOCAL_TOOLS_REJECTED", "LOCAL_IMAGE_REQUEST_REJECTED"].includes(code)
-      )
+      if (!["LOCAL_RESPONSE_TRUNCATED", "LOCAL_TOOLS_REJECTED", "LOCAL_IMAGE_REQUEST_REJECTED"].includes(code))
         throw e;
+      if (!modelRounds) {
+        if (!history.length) throw e;
+        // Do not append an oversized/rejected follow-up to every future
+        // request. A length stop did run inference, unlike an HTTP rejection.
+        throw new LlmRouterError(e.message + " Shorten this turn or start a new chat. Prior history is unchanged.", {
+          ...e.details,
+          ...(code === "LOCAL_RESPONSE_TRUNCATED" ? { preserveHistory: true } : { notSubmitted: true }),
+        });
+      }
       if (e.details.usage) accumulate(state.usage, e.details.usage);
       if (code === "LOCAL_RESPONSE_TRUNCATED") {
         info.finishReason = "length";
@@ -195,17 +223,17 @@ async function runLoop(client, live, input, signal, state) {
     const calls = message.tool_calls ?? [];
     if (!calls.length && info.finishReason === "stop") {
       if (state.skipped.size)
-        return pause("LOCAL_TOOL_INVALID", "The model did not correct all skipped calls.");
+        return pause("LOCAL_TOOL_INVALID", "The model did not correct all skipped calls.", message.content);
       return { ...info, answer: message.content, usage: state.usage, modelRounds };
     }
     if (!calls.length || info.finishReason !== "tool_calls")
       throw error("CHAT_INCOMPLETE", "Local agent did not finish a complete tool call or answer.");
+    const actions = batch(calls, allowed, seen, state.denied);
     if (executed + calls.length > maxCalls)
       return pause(
         "LOCAL_AGENT_LIMIT",
         "The next batch would exceed 256 tool calls. None of that batch ran.",
       );
-    const actions = batch(calls, allowed, seen, state.denied);
     // Preserve reasoning_content if required by the serving engine, in this
     // turn's memory only. Never send arbitrary server fields back as messages.
     const assistant = {
@@ -223,15 +251,15 @@ async function runLoop(client, live, input, signal, state) {
     if (!append(assistant)) return full();
     if (actions.some((action) => action.problem)) {
       state.invalidBatches++;
+      markSkipped(state.skipped, actions);
       for (const action of actions) {
-        state.skipped.add(action.name);
         if (!append({ role: "tool", tool_call_id: action.id, content: correction(action) })) return full();
       }
       if (++consecutiveInvalid >= maxInvalidBatches)
         return pause("LOCAL_TOOL_INVALID", "The model repeatedly supplied invalid tool arguments.");
       continue;
     }
-    consecutiveInvalid = 0;
+    const rejectedActions = [];
     for (const action of actions) {
       live();
       state.inFlight = action.name;
@@ -253,11 +281,19 @@ async function runLoop(client, live, input, signal, state) {
         /^MCP error -32602: (?:Input validation error: )?Invalid arguments for tool /.test(content);
       if (result.isError && !rejected) state.errors.push(action.name);
       state.inFlight = null;
-      executed++;
-      if (rejected) state.skipped.add(action.name);
-      else state.skipped.delete(action.name);
+      if (rejected) rejectedActions.push({ name: action.name, problem: true });
+      else {
+        executed++;
+        resolveSkipped(state.skipped, action);
+      }
       if (!append({ role: "tool", tool_call_id: action.id, content })) return full();
     }
+    if (rejectedActions.length) {
+      markSkipped(state.skipped, rejectedActions);
+      state.invalidBatches++;
+      if (++consecutiveInvalid >= maxInvalidBatches)
+        return pause("LOCAL_TOOL_INVALID", "The model repeatedly supplied invalid tool arguments.");
+    } else consecutiveInvalid = 0;
   }
 }
 
@@ -306,7 +342,7 @@ export async function localWorkspace(hub, account, input, parent) {
     execution: hub.workspaceExecution,
     deadline: Date.now() + input.timeoutMs,
     denied: new Set(),
-    skipped: new Set(),
+    skipped: new Map(),
     invalidBatches: 0,
     errors: [],
     usage: {},
@@ -355,8 +391,7 @@ export async function localWorkspace(hub, account, input, parent) {
     signal.reason?.name === "TimeoutError" ||
     !!failure?.details?.timedOut ||
     failure?.name === "TimeoutError" ||
-    failure?.code === ErrorCode.RequestTimeout ||
-    (!!failure && !signal.aborted && Date.now() >= state.deadline);
+    failure?.code === ErrorCode.RequestTimeout;
   const outcome = workspaceOutcome({
     execution: hub.workspaceExecution,
     code: failure ? 1 : 0,
@@ -376,7 +411,9 @@ export async function localWorkspace(hub, account, input, parent) {
     policy: "workspace",
     hubMedia: !!input.hubMedia,
     ...(state.invalidBatches ? { invalidBatches: state.invalidBatches } : {}),
-    ...(state.skipped.size ? { skippedTools: [...state.skipped] } : {}),
+    ...(state.skipped.size
+      ? { skippedTools: [...new Set([...state.skipped.values()].map((entry) => entry.name))] }
+      : {}),
     deniedToolCalls:
       calls.filter((c) => c.status === "denied").length +
       denied.filter((t) => !calls.some((c) => c.tool === t && c.status === "denied")).length,
@@ -412,8 +449,8 @@ export async function localWorkspace(hub, account, input, parent) {
       ok: false,
       status: "paused",
       retryable: false,
-      error: answer.answer,
     };
   }
+  if (denied.length && answer.paused) delete answer.paused;
   return { ...answer, ...result };
 }

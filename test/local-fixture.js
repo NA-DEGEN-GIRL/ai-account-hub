@@ -81,7 +81,7 @@ export async function fixture(t, { host = false } = {}) {
       posted.resolve();
       if (hang) return;
       if (appliedEffort) res.setHeader("x-local-llm-reasoning-effort", appliedEffort);
-      res.writeHead(status).end(
+      res.writeHead(typeof status === "function" ? status(posts.length) : status).end(
         JSON.stringify(
           (typeof response === "function" ? response(posts.at(-1), posts.length) : response) ?? {
             choices: [{ message: { role: "assistant", content: "Local answer" } }],

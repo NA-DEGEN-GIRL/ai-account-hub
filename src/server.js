@@ -9,7 +9,7 @@ import { mediaTools, workspaceRegistry } from "./hub/workspace-tools.js";
 import { dispatch, managedSchema } from "./hub/dispatch.js";
 import { localAvailability } from "./hub/accounts.js";
 import { registerHubSkills } from "./hub/skills.js";
-import { mediaInputShapes } from "./hub/media-inputs.js";
+import { mediaInputShapes, videoQuery } from "./hub/media-inputs.js";
 import { readDefaults } from "./hub/model-defaults.js";
 import { callIdView } from "./hub/call-id-view.js";
 import { readFileSync } from "node:fs";
@@ -97,22 +97,7 @@ const waitExtension = {
     .describe("Stop waiting early when the CLI's screen has not changed for this long. Default 5 minutes."),
 };
 
-const nonceSchema = z
-  .string()
-  .optional()
-  .describe(
-    "Optional caller-supplied unique nonce (6-96 letters, numbers, underscore, dash). Generated when omitted.",
-  );
-
-const idempotencyKey = z
-  .string()
-  .trim()
-  .min(1)
-  .max(200)
-  .optional()
-  .describe(
-    "Use the same unique key for retries of one generation in this stateDir. A different key requests a new clip.",
-  );
+const { nonce: nonceSchema, idempotencyKey } = videoQuery;
 
 const effort = z
   .enum([...new Set(Object.values(EFFORT_LEVELS).flat())])
@@ -732,7 +717,7 @@ export function createServer(hub, { http = false, waitForSound = false, oneShot 
         title: "Check a generated video",
         description:
           "Read a Hub video job by key or nonce on this host without submitting a new render. ok indicates lookup success. Require status=completed and a verified videoPath for a finished clip.",
-        inputSchema: { nonce: nonceSchema, idempotencyKey },
+        inputSchema: inputs.video_status,
       },
       async (args) => ({ ...(await videoStatus(args)), ok: true }),
     );

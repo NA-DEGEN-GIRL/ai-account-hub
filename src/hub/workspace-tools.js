@@ -227,12 +227,16 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
   // a stable path fingerprint to the audit or to request history.
   const writeTargets = new Map();
   const commands = new Map();
+  const rejectedJobs = new Map();
   const registerTool = (name, spec, handler) => {
     if (!workspaceTools.includes(name)) return;
     return server.registerTool(name, spec, async (args, extra) => {
       const receipt = { id: randomUUID(), tool: name, status: "failed" };
-      const started = (nonce) => {
+      const jobKey = args.idempotencyKey && name + ":" + args.idempotencyKey;
+      const started = (nonce, notSubmitted) => {
         if (nonce) receipt.nonce = nonce;
+        if (notSubmitted) receipt.notSubmitted = true;
+        else delete receipt.notSubmitted;
         appendFileSync(audit, JSON.stringify({ ...receipt, status: "started" }) + "\n", { mode: 0o600 });
       };
       started();
@@ -263,7 +267,10 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
         const denied = response.isError && name === "workspace_run" && result?.code === "PERMISSION_DENIED";
         receipt.status = denied ? "denied" : response.isError ? "failed" : result?.status || "completed";
         const nonce = result?.nonce ?? result?.details?.nonce;
-        if (typeof nonce === "string" && /^[\w-]{6,96}$/.test(nonce)) receipt.nonce = nonce;
+        if (typeof nonce === "string" && /^[\w-]{6,96}$/.test(nonce)) {
+          if (nonce !== receipt.nonce) delete receipt.notSubmitted;
+          receipt.nonce = nonce;
+        }
         if (name === "workspace_run" && Number.isInteger(result?.exitCode))
           receipt.exitCode = result.exitCode;
         return response;
@@ -275,6 +282,13 @@ export function workspaceRegistry(server, hub, { cwd: directory, audit, local = 
         if (error.message.startsWith("SANDBOX_UNAVAILABLE")) receipt.code = "SANDBOX_UNAVAILABLE";
         return { ...json({ error: error.message, nonce: receipt.nonce }), isError: true };
       } finally {
+        // Only a journal-confirmed rejection permits a different reservation
+        // for the same operation to resolve this attempt. Keep its real nonce
+        // for status lookup, without logging the caller's idempotency key.
+        if (jobKey && receipt.nonce) {
+          if (receipt.notSubmitted && !rejectedJobs.has(jobKey)) rejectedJobs.set(jobKey, randomUUID());
+          if (rejectedJobs.has(jobKey)) receipt.targetId = rejectedJobs.get(jobKey);
+        }
         // Never put tool arguments, media, account lists or model prose in the audit.
         appendFileSync(audit, JSON.stringify(receipt) + "\n", { mode: 0o600 });
       }
