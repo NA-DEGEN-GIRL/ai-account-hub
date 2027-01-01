@@ -38,7 +38,7 @@ export async function fixture(t, { host = false } = {}) {
     id,
     model,
     {
-      models = [model],
+      models = [{ id: model, loaded: true }],
       upgrade,
       malformed,
       enabled = true,

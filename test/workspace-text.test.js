@@ -10,7 +10,7 @@ async function mockAgent(t, source, replies, context, chat = true, status = 200,
   const cwd = await mkdtemp(path.join(hub.exchange, "adaptive-"));
   await writeFile(path.join(cwd, "private.txt"), source);
   const { posts, probes } = await add("test-local", "reader", {
-    models: [{ id: "reader", max_model_len: context }],
+    models: [{ id: "reader", loaded: true, max_model_len: context }],
     status,
     response: (post, n) => {
       const item = replies[n - 1];

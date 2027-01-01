@@ -25,6 +25,36 @@ import { createAgentDirectory, removeAgentDirectory } from "./workspace-lifecycl
 // and consecutive invalid proposals independently, without a round cutoff.
 const maxCalls = 256;
 const maxInvalidBatches = 4;
+const maxTextCorrections = 2;
+
+// Some servers leave an unparseable native call in assistant text and
+// report a normal stop. Recognize the envelope only. Never repair, parse
+// or execute arguments from prose. Leave quoted documentation untouched.
+function textTool(content, allowed) {
+  if (typeof content !== "string" || !/\[TOOL_CALLS\]|<tool_call>/.test(content)) return;
+  let fence;
+  const prose = [];
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trimStart();
+    const delimiter = /^(?:`{3,}|~{3,})/.exec(trimmed)?.[0];
+    if (fence) {
+      if (delimiter?.startsWith(fence) && !trimmed.slice(delimiter.length).trim()) fence = undefined;
+      continue;
+    }
+    if (delimiter) {
+      fence = delimiter;
+      continue;
+    }
+    if (trimmed.startsWith(">")) continue;
+    prose.push(trimmed.replace(/`[^`]*`/g, " "));
+  }
+  const text = prose.join("\n");
+  const match =
+    /\[TOOL_CALLS\]\s*([\w.-]+)\s*(?:\[CALL_ID\][\w.-]+)?(?:\[ARGS\]|\{)/.exec(text) ??
+    /(?:<tool_call>|\[TOOL_CALLS\]\s*\[?)\s*\{\s*(?:"name"\s*:\s*"([\w.-]+)")?/.exec(text);
+  if (!match) return;
+  return allowed.has(match[1]) ? match[1] : "other";
+}
 
 function error(code, message) {
   return new LlmRouterError(message, { code, retryable: false });
@@ -259,6 +289,7 @@ async function runLoop(hub, client, live, input, signal, state) {
   let bytes = 0,
     executed = 0,
     consecutiveInvalid = 0,
+    consecutiveText = 0,
     modelRounds = 0;
   let info = {};
   function append(message) {
@@ -322,6 +353,36 @@ async function runLoop(hub, client, live, input, signal, state) {
     live();
     accumulate(state.usage, usage);
     const calls = message.tool_calls ?? [];
+    const name = textTool(message.content, allowed);
+    if (name) {
+      state.unparsedToolCalls++;
+      markSkipped(state.skipped, [{ name, problem: true }]);
+      // A mixed response may describe the same action twice. Do not run
+      // any part of it or echo its content into this or a later turn.
+      if (calls.length) {
+        for (const { function: fn } of calls) {
+          const tool = allowed.has(fn.name) ? fn.name : "other";
+          markSkipped(state.skipped, [{ name: tool, problem: true }]);
+        }
+        return pause("LOCAL_TOOL_TEXT", "The model mixed native calls and tool syntax in text. Nothing in this batch ran.");
+      }
+      if (++consecutiveInvalid >= maxInvalidBatches || ++consecutiveText > maxTextCorrections)
+        return pause("LOCAL_TOOL_TEXT", "The local server returned tool syntax as text. The proposed call did not run.");
+      const hint = name === "workspace_run" ? " Close the argv array before the optional timeoutMs field." : "";
+      const tool = name === "other" ? "tool" : name;
+      if (
+        !append({ role: "assistant", content: "[Unexecuted tool request omitted.]" }) ||
+        !append({
+          role: "user",
+          content:
+            "The last " + tool + " request was plain text and did not execute. " +
+            "Use the native function calling interface for any remaining work." + hint +
+            " Do not repeat completed calls. Put documentation examples inside fenced code blocks.",
+        })
+      )
+        return full();
+      continue;
+    }
     if (!calls.length && info.finishReason === "stop") {
       if (state.skipped.size)
         return pause("LOCAL_TOOL_INVALID", "The model did not correct all skipped calls.", message.content);
@@ -431,7 +492,10 @@ async function runLoop(hub, client, live, input, signal, state) {
       state.invalidBatches++;
       if (++consecutiveInvalid >= maxInvalidBatches)
         return pause("LOCAL_TOOL_INVALID", "The model repeatedly supplied invalid tool arguments.");
-    } else consecutiveInvalid = 0;
+    } else {
+      consecutiveInvalid = consecutiveText = 0;
+      state.skipped.delete("other");
+    }
   }
 }
 
@@ -483,6 +547,7 @@ export async function localWorkspace(hub, account, input, parent) {
     skipped: new Map(),
     pendingReads: new Map(),
     invalidBatches: 0,
+    unparsedToolCalls: 0,
     errors: [],
     usage: {},
   };
@@ -551,6 +616,7 @@ export async function localWorkspace(hub, account, input, parent) {
     hubMedia: !!input.hubMedia,
     ...readWarnings(state.pendingReads),
     ...(state.invalidBatches ? { invalidBatches: state.invalidBatches } : {}),
+    ...(state.unparsedToolCalls ? { unparsedToolCalls: state.unparsedToolCalls } : {}),
     ...(state.skipped.size
       ? { skippedTools: [...new Set([...state.skipped.values()].map((entry) => entry.name))] }
       : {}),
@@ -581,7 +647,7 @@ export async function localWorkspace(hub, account, input, parent) {
       retryable: false,
     });
   }
-  if (answer.paused && !denied.length) {
+  if (answer.paused && denied.every((t) => t === "workspace_read" || t === "workspace_list")) {
     return {
       ...result,
       ...answer,

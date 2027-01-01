@@ -405,8 +405,29 @@ test("one loaded local model wins over the order, without inferring readiness fr
   models[2].loaded = false;
   assert.equal((await ask({ markdown: "changed" })).model, "base");
   models[0].loaded = false;
-  await assert.rejects(ask({ markdown: "none" }), /LOCAL_MODEL_UNAVAILABLE/);
+  await assert.rejects(ask({ markdown: "none" }), /LOCAL_MODEL_UNLOADED/);
   assert.deepEqual(server.posts.map((p) => p.model), ["other-a", "base"]);
+});
+
+test("a common model ID follows the server's ready replica without loading or guessing a different model", async (t) => {
+  const { add, hub, ask } = await fixture(t);
+  const models = [
+    { id: "voice", loaded: true },
+    { id: "voice-a", replica_of: "voice", loaded: false },
+    { id: "voice-b", replica_of: "voice", loaded: true },
+    { id: "other", loaded: true },
+  ];
+  const server = await add("local-voice", "voice", { models });
+  hub.update("local-voice", { modelAlias: "목소리" });
+  const args = { model: "목소리", markdown: "ready" };
+  assert.equal((await ask(args)).model, "voice");
+  models[1].loaded = true;
+  models[2].loaded = false;
+  assert.equal((await ask(args)).model, "voice");
+  models[0].loaded = models[1].loaded = false;
+  await assert.rejects(ask(args), /LOCAL_MODEL_UNLOADED/);
+  await assert.rejects(ask({ markdown: "auto" }), /LOCAL_MODEL_UNLOADED/);
+  assert.deepEqual(server.posts.map((post) => post.model), ["voice", "voice"]);
 });
 
 test("local aliases resolve to one exact ID, honor same-model fallback, pin chats and stay separate from private names", async (t) => {
@@ -450,14 +471,28 @@ test("local aliases resolve to one exact ID, honor same-model fallback, pin chat
 test("unverified catalogs cannot choose between IDs, verified readiness beats an unverified ID", async (t) => {
   const { add, call, ask } = await fixture(t);
   const models = [{ id: "b" }];
-  const first = await add("first", "a");
+  const first = await add("first", "a", { models: ["a"] });
   const second = await add("second", "b", { models });
-  await assert.rejects(ask({ markdown: "do not guess" }), /LOCAL_MODEL_AMBIGUOUS/);
+  await assert.rejects(ask({ markdown: "do not guess" }), /LOCAL_MODEL_UNVERIFIED/);
   assert.equal(first.posts.length + second.posts.length, 0);
   assert.deepEqual((await call("hub_accounts", { checkLocal: true })).accounts.map((a) => a.availability), ["listed", "listed"]);
   models[0].loaded = true;
   assert.equal((await ask({ markdown: "auto" })).model, "b");
   assert.equal((await ask({ model: "a", markdown: "explicit" })).model, "a");
+});
+
+test("automatic routing never submits to a catalog-only server, even with one ID or an unloaded competitor", async (t) => {
+  const { add, ask, hub } = await fixture(t);
+  const first = await add("catalog", "a", { models: ["a"] });
+  await assert.rejects(ask({ markdown: "single" }), /LOCAL_MODEL_UNVERIFIED/);
+  const cold = await add("cold", "b", { models: [{ id: "b", loaded: false }, { id: "a", loaded: false }] });
+  await assert.rejects(ask({ markdown: "mixed" }), /LOCAL_MODEL_UNLOADED/);
+  hub.update("cold", { model: "a" });
+  hub.setRoute({ provider: "local", purpose: "chat", order: ["cold", "catalog"] });
+  await assert.rejects(ask({ markdown: "single ID" }), /LOCAL_MODEL_UNLOADED/);
+  await assert.rejects(ask({ model: "a", markdown: "same model" }), /LOCAL_MODEL_UNLOADED/);
+  assert.equal(first.posts.length + cold.posts.length, 0);
+  assert.equal((await ask({ account: "catalog", markdown: "explicit" })).model, "a");
 });
 
 test("automatic selection stops if the leased catalog loses confirmation or gains another model", async (t) => {
@@ -472,11 +507,9 @@ test("automatic selection stops if the leased catalog loses confirmation or gain
   for (const [initial, next, other] of [
     [true, true, true],
     [true, undefined, undefined],
-    [undefined, undefined, undefined],
   ]) {
     models[0].loaded = initial;
     models.splice(1, 1, { id: "b", loaded: false });
-    if (initial === undefined) models.pop();
     change = () => {
       models[0].loaded = next;
       models.splice(1, 1, { id: "b", loaded: other });

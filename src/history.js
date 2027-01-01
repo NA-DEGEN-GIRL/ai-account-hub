@@ -32,6 +32,7 @@ export function summary(value) {
     if (typeof value.hubMedia === "boolean") record.hubMedia = value.hubMedia;
     if (Number.isSafeInteger(value.modelRounds)) record.modelRounds = value.modelRounds;
     if (Number.isSafeInteger(value.invalidBatches)) record.invalidBatches = value.invalidBatches;
+    if (Number.isSafeInteger(value.unparsedToolCalls)) record.unparsedToolCalls = value.unparsedToolCalls;
     if (Array.isArray(value.skippedTools)) record.skippedTools = value.skippedTools;
     if (Array.isArray(value.incompleteReads)) record.incompleteReads = value.incompleteReads;
     if (Number.isSafeInteger(value.imageCount) && value.imageCount >= 0) record.imageCount = value.imageCount;

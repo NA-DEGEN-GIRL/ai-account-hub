@@ -466,6 +466,89 @@ test("a work checkpoint keeps the first chat, rejects the entire over-budget bat
   );
 });
 
+test("a raw local tool request is corrected in the same turn, never executed or replayed", async (t) => {
+  const raw = '[TOOL_CALLS]workspace_run[ARGS]{"argv":["node","--never-execute","timeoutMs":90000}';
+  const { run, posts, call } = await setup(t,
+    message("I will check." + raw),
+    tools(tool("workspace_run", { argv: ["node", "--version"] })),
+    done, done,
+  );
+  const r = await run({ hubMedia: false, nonce: "text-call-repair" }, "llm_chat");
+  assert.equal(r.unparsedToolCalls, 1);
+  assert.equal(r.toolCalls.length, 1);
+  assert.equal(r.toolCalls[0].tool, "workspace_run");
+  assert.equal(r.modelRounds, 3);
+  assert.match(posts[1].messages.at(-1).content, /did not execute.*argv array/);
+  const follow = await run({ sessionId: r.sessionId, markdown: "continue", keepAlive: false, hubMedia: false }, "llm_chat");
+  assert.equal(follow.status, "completed");
+  const history = await call("llm_requests", { provider: "local", nonce: "text-call-repair" });
+  assert.equal(history.requests[0].unparsedToolCalls, 1);
+  assert.doesNotMatch(JSON.stringify([r, history, posts]), /TOOL_CALLS|never-execute/);
+});
+
+test("repeated tool text pauses with receipts, including after a denied read, without replay", async (t) => {
+  const raw = message('[TOOL_CALLS]workspace_write[ARGS]{"path":"never.txt","text":"do not repeat"}');
+  const { run, posts, cwd } = await setup(t, tools(write(), tool("workspace_read", { path: ".env" })),
+    raw, raw, raw, done);
+  const r = await run({}, "llm_chat");
+  assert.equal(r.status, "paused");
+  assert.equal(r.code, "LOCAL_TOOL_TEXT");
+  assert.equal(r.ok, false);
+  assert.equal(r.retryable, false);
+  assert.equal(r.unparsedToolCalls, 3);
+  assert.deepEqual(r.deniedTools, ["workspace_read"]);
+  assert.deepEqual(r.skippedTools, ["workspace_write"]);
+  assert.deepEqual(r.toolSummary.workspace_write, { completed: 1 });
+  assert.deepEqual(await fs.readdir(cwd), ["output.txt"]);
+  assert.equal(posts.length, 4);
+  assert.equal((await run({ sessionId: r.sessionId, markdown: "continue", keepAlive: false }, "llm_chat")).ok, true);
+  assert.match(JSON.stringify(posts.at(-1)), /execution receipts/);
+  assert.doesNotMatch(JSON.stringify([r, ...posts]), /TOOL_CALLS|never\.txt/);
+});
+
+test("tool examples in documentation and ordinary chat stay text, genuine XML slips do not", async (t) => {
+  const raw = '[TOOL_CALLS]workspace_read[ARGS]{"path":"private.md"}';
+  const examples = ["```text", raw, "```", "~~~", raw, "~~~", "> " + raw, "`" + raw + "`",
+    "Use `[TOOL_CALLS]not_offered[ARGS]{}` as an example."].join("\n");
+  const { run, call, posts } = await setup(t,
+    message(examples), message(raw),
+    message('Inspect:\n<tool_call>\n{"name":"workspace_read","arguments":{"path":"private-example.md"}}</tool_call>'),
+    tools(tool("workspace_read", { path: "allowed.md" })), done,
+  );
+  assert.equal((await run()).answer, examples);
+  assert.equal((await call("llm_chat", { ...base, keepAlive: false })).answer, raw);
+  const r = await run();
+  assert.equal(r.unparsedToolCalls, 1);
+  assert.equal(r.toolCalls.length, 1);
+  assert.doesNotMatch(JSON.stringify(posts.slice(2)), /private-example/);
+});
+
+test("a mixed native and text batch pauses before any action, without storing either argument", async (t) => {
+  const { run, posts, cwd } = await setup(t,
+    message('준비합니다: [TOOL_CALLS][{"name":"workspace_read","arguments":{"path":"omitted.md"}}]', [write()]),
+    done,
+  );
+  const r = await run({}, "llm_chat");
+  assert.equal(r.status, "paused");
+  assert.equal(r.code, "LOCAL_TOOL_TEXT");
+  assert.deepEqual(r.toolCalls, []);
+  assert.deepEqual(r.skippedTools, ["workspace_read", "workspace_write"]);
+  assert.deepEqual(await fs.readdir(cwd), []);
+  await run({ sessionId: r.sessionId, markdown: "continue", keepAlive: false }, "llm_chat");
+  assert.doesNotMatch(JSON.stringify([r, posts]), /omitted\.md|output\.txt/);
+});
+
+test("new valid calls reset the text repair budget and unknown names are never echoed", async (t) => {
+  const slip = message('[TOOL_CALLS]unknown-private[ARGS]{}');
+  const ok = tools(tool("workspace_list", {}));
+  const { run, posts } = await setup(t, slip, slip, ok, message("[TOOL_CALLS]workspace_list{}"), ok, done);
+  const r = await run();
+  assert.equal(r.unparsedToolCalls, 3);
+  assert.equal(r.toolCalls.length, 2);
+  assert.equal(r.ok, true);
+  assert.doesNotMatch(JSON.stringify([r, posts]), /unknown-private/);
+});
+
 test("repeated bad arguments pause, and a later truncated reply retains the pinned chat", async (t) => {
   const bad = tools(tool("workspace_read", {}));
   const { run, posts, cwd } = await setup(

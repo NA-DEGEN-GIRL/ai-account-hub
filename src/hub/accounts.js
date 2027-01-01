@@ -234,13 +234,25 @@ export async function localAvailability(hub, accounts, signal) {
   return result;
 }
 
+function localUnverified() {
+  return new LlmRouterError(
+    "The local server lists model IDs without confirming what is loaded. No request submitted. Specify a model or account only if you accept the server's loading policy.",
+    { code: "LOCAL_MODEL_UNVERIFIED", notSubmitted: true, retryable: false },
+  );
+}
+
 async function selectLoadedModel(hub, candidates, signal) {
   const eligible = candidates.filter((a) => !hub.cooling(a.id));
   const states = await localAvailability(hub, eligible, signal);
   const matching = (state) => eligible.filter((a) => states.get(a.id)?.availability === state);
   const loaded = matching("loaded");
-  const usable = loaded.length ? loaded : matching("listed");
-  const ids = new Set(usable.map((a) => a.model));
+  if (!loaded.length && matching("model-unloaded").length)
+    throw new LlmRouterError(
+      "No configured local model was confirmed ready. The server reports an unloaded model. Check hub_accounts with checkLocal=true. No request submitted.",
+      { code: "LOCAL_MODEL_UNLOADED", notSubmitted: true, retryable: false },
+    );
+  if (!loaded.length && matching("listed").length) throw localUnverified();
+  const ids = new Set(loaded.map((a) => a.model));
   // An interrupted or malformed catalog cannot prove another model is
   // unloaded. A different ID on that host makes automatic selection unsafe.
   if (ids.size) {
@@ -265,7 +277,7 @@ async function selectLoadedModel(hub, candidates, signal) {
     if (!modelsByUrl.has(a.baseUrl)) modelsByUrl.set(a.baseUrl, new Set());
     modelsByUrl.get(a.baseUrl).add(a.model);
   }
-  return { candidates: usable, confirmed: loaded.length > 0, modelsByUrl };
+  return { candidates: loaded, modelsByUrl };
 }
 
 // Only pre-submission media contention enters this queue. Wait for whichever
@@ -355,6 +367,16 @@ export async function route(
         status = "busy";
       }
       const a = provider === "local" ? currentLocalAccount(hub, candidate) : hub.get(candidate.id);
+      // A catalog-only endpoint can load on demand. Do not choose one
+      // automatically or as a fallback from an explicitly unloaded server.
+      if (
+        runtime.unverified &&
+        !account &&
+        (model === undefined || reasons.some((reason) => reason.endsWith("=model-unloaded")))
+      ) {
+        reasons.push(hub.callId(a.id) + "=unverified");
+        continue;
+      }
       if (status === "model-state-changed")
         throw new LlmRouterError(
           "Local model availability changed. Refresh hub_accounts with checkLocal=true or specify a model. No message submitted.",
@@ -429,6 +451,8 @@ export async function route(
       "The requested local model is not loaded. Load it on the server before retrying. No model was switched.",
       { code: "LOCAL_MODEL_UNLOADED", notSubmitted: true, retryable: false },
     );
+  if (provider === "local" && reasons.some((reason) => reason.endsWith("=unverified")))
+    throw localUnverified();
   throw new NoAvailableAccount(
     provider,
     "No available " + provider + " account (" + reasons.join(", ") + ")",

@@ -224,7 +224,8 @@ export function registerWorkspaceRun(server, cwd, hub) {
           )
           .nonempty()
           .max(128),
-        timeoutMs: z.number().int().min(1000).max(600000).optional(),
+        timeoutMs: z.number().int().min(1000).max(600000).optional()
+          .describe('Optional command timeout in milliseconds, outside the argv array. Example: {"argv":["node","--version"],"timeoutMs":30000}'),
       }),
     },
     async ({ argv, timeoutMs }, extra) => {

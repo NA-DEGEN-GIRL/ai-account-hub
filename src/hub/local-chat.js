@@ -189,13 +189,14 @@ export async function probeLocal(account, signal, selection, runtime) {
       // A second catalog may no longer justify the automatic choice. Only
       // compare IDs eligible on this endpoint, not every replica on disk.
       const ids = selection.modelsByUrl.get(account.baseUrl);
-      if (selection.confirmed && item.loaded !== true) return "model-state-changed";
+      if (item.loaded !== true) return "model-state-changed";
       const competing = modelDetails.some((row) => {
         if (row.id === item.id || !ids.has(row.id)) return false;
-        return item.loaded === true ? row.loaded === true : row.loaded !== false;
+        return row.loaded === true;
       });
       if (competing) return "model-state-changed";
     }
+    if (runtime && item.loaded !== true) runtime.unverified = true;
     if (runtime && item.contextTokens) runtime.contextTokens = item.contextTokens;
     return "ready";
   } catch (error) {

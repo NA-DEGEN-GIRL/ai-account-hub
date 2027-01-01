@@ -74,6 +74,86 @@ async function setup(t, nested = false, host = false, local = false) {
   return { hub, cwd, call, client, audit };
 }
 
+for (const local of [false, true]) {
+  test(`project skill documents are read-only and isolated from profile data (${local ? "local" : "CLI"})`, async (t) => {
+    const { cwd, call, audit } = await setup(t, true, true, local);
+    const read = (file) => call("workspace_read", { path: file });
+    const skill = "nested/.agents/skills/props";
+    const main = skill + "/SKILL.md";
+    const reference = skill + "/references/three/guide.md";
+    const put = async (file, text) => {
+      await fs.mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
+      await fs.writeFile(path.join(cwd, file), text);
+    };
+    await put(main, "project guidance");
+    await put(reference, "first\nsecond\n");
+    await put(skill + "/references/three/private.json", "private");
+    await put(skill + "/hooks/setup.md", "hook");
+    await put(skill + "/scripts/run.js", "executable");
+    assert.equal((await read(main)).text, "project guidance");
+    assert.equal((await read(path.join(cwd, reference))).text, "first\nsecond\n");
+    assert.equal((await call("workspace_read", { path: reference, find: "second" })).matchLine, 2);
+    const contents = await call("workspace_list", { path: skill });
+    assert.deepEqual(contents.entries.map((e) => path.basename(e.path)).sort(), ["SKILL.md", "references"]);
+    const refs = await call("workspace_list", { path: skill + "/references/three" });
+    assert.deepEqual(refs.entries.map((e) => path.basename(e.path)), ["guide.md"]);
+    for (const root of [".claude", ".codex", ".gemini", ".grok", ".muse"]) {
+      const doc = root + "/skills/props/SKILL.md";
+      await put(doc, "named guide");
+      assert.equal((await read(doc)).text, "named guide");
+    }
+    for (const p of ["nested/.agents", "nested/.agents/skills", skill + "/hooks"])
+      assert.ok((await call("workspace_list", { path: p })).isError);
+    for (const file of [
+      ".private/" + main, ".agents/skills/.ssh/SKILL.md", ".env/skills/props/SKILL.md",
+      ".agents/skills/props/references/.private/secret.md", ".agents/skills/props/references/.env.md",
+      ".agents/settings.json", ".agents/skills/props/config.md", skill + "/hooks/setup.md",
+      skill + "/scripts/run.js", skill + "/references/three/private.json", main + ":hidden",
+    ]) {
+      if (!file.includes(":")) await put(file, "must not appear");
+      const resp = await read(file);
+      assert.ok(resp.isError, file);
+      assert.doesNotMatch(JSON.stringify(resp), /must not appear/);
+    }
+    for (const f of [main, reference]) {
+      assert.ok((await call("workspace_write", { path: f, text: "replacement" })).isError);
+      const arg = { audioFiles: [{ path: path.join(cwd, f) }] };
+      assert.match((await call("audio_understand", arg)).error, /Protected project path/);
+    }
+    assert.equal(await fs.readFile(path.join(cwd, main), "utf8"), "project guidance");
+    await fs.link(path.join(cwd, "source.txt"), path.join(cwd, skill, "references/hard.md"));
+    assert.ok((await read(skill + "/references/hard.md")).isError);
+    await fs.symlink(path.join(cwd, skill), path.join(cwd, "nested/.agents/skills/redirect"), IS_WINDOWS ? "junction" : "dir");
+    assert.ok((await read("nested/.agents/skills/redirect/SKILL.md")).isError);
+    assert.doesNotMatch(await fs.readFile(audit, "utf8"), /project guidance|SKILL\.md|three\/guide/);
+  });
+}
+
+test("only a denied project read with confirmed work can return partial results", () => {
+  const write = { tool: "workspace_write", status: "completed" };
+  const command = { tool: "workspace_run", status: "completed", exitCode: 0 };
+  for (const tool of ["workspace_read", "workspace_list"]) {
+    const denial = { tool, status: "denied" };
+    for (const work of [write, command]) {
+      const run = { code: 0, finishedResponse: true, toolCalls: [denial, work] };
+      const result = workspaceOutcome(run);
+      assert.equal(result.status, "partial");
+      assert.equal(result.ok, false);
+      assert.equal(result.retryable, false);
+      assert.deepEqual(result.deniedTools, [tool]);
+      assert.equal(workspaceOutcome(result).status, "partial");
+      for (const patch of [{ sessionLost: true }, { finishedResponse: false }, { toolCalls: [denial] }])
+        assert.equal(workspaceOutcome({ ...run, ...patch }).status, "blocked");
+      for (const other of ["workspace_write", "workspace_run", "sound_generate"]) {
+        const mixed = workspaceOutcome({ ...run, permissionDenials: { count: 1, tools: [tool] },
+          toolCalls: [...run.toolCalls, { tool: other, status: "denied" }] });
+        assert.equal(mixed.status, "blocked");
+        assert.deepEqual(mixed.deniedTools, [tool, other]);
+      }
+    }
+  }
+});
+
 test("use the canonical Hub home for project tools while still rejecting redirected subfolders", async (t) => {
   const { hub, cwd } = await setup(t);
   const home = path.join(path.dirname(hub.home), "STORE~1");
@@ -699,7 +779,13 @@ test("native read denials preserve evidence of completed work without reporting 
   assert.match(workspaceOutcome({ ...run, timedOut: true }).error, /Do not repeat/);
   assert.equal(workspaceOutcome({ ...run, status: "partial", finishedResponse: false }).status, "blocked");
   const denied = { tool: "workspace_read", status: "denied" };
-  assert.equal(workspaceOutcome({ ...run, toolCalls: [...run.toolCalls, denied] }).status, "blocked");
+  const mixed = workspaceOutcome({ ...run, toolCalls: [...run.toolCalls, denied] });
+  assert.equal(mixed.status, "partial");
+  assert.deepEqual(mixed.deniedTools, ["read_file", "workspace_read"]);
+  assert.equal(mixed.permissionDenials.count, 11);
+  assert.deepEqual(workspaceOutcome(mixed).permissionDenials, mixed.permissionDenials);
+  const action = { tool: "workspace_write", status: "denied" };
+  assert.equal(workspaceOutcome({ ...run, toolCalls: [...run.toolCalls, denied, action] }).status, "blocked");
   const launch = { tool: "video_generate", status: "pending", nonce: "job-123" };
   const checked = { tool: "video_status", status: "completed", nonce: "job-123" };
   assert.equal(workspaceOutcome({ ...run, toolCalls: [launch, checked] }).status, "partial");
