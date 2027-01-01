@@ -7,6 +7,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv
 import { currentLocalAccount } from "../providers.js";
 import { LlmRouterError } from "../runtime.js";
 import { environment } from "./context.js";
+import { nativeHubPath } from "./paths.js";
 import { completeLocal, localUserMessage } from "./local-chat.js";
 import { z } from "zod";
 import { unresolvedTools } from "./workspace-receipts.js";
@@ -206,7 +207,7 @@ function accumulate(total, usage) {
   }
 }
 
-async function runLoop(client, live, input, signal, state) {
+async function runLoop(hub, client, live, input, signal, state) {
   const { cwd, hubMedia, history = [], effort } = input;
   const options = () => ({ signal, timeout: Math.max(1, state.deadline - Date.now()) });
   const { tools: registry } = await client.listTools({}, options());
@@ -329,6 +330,13 @@ async function runLoop(client, live, input, signal, state) {
     if (!calls.length || info.finishReason !== "tool_calls")
       throw error("CHAT_INCOMPLETE", "Local agent did not finish a complete tool call or answer.");
     const actions = batch(calls, allowed, seen, state.denied);
+    // Windows TEMP may use an 8.3 spelling of the Hub home. Match the
+    // trusted prefix used by checkProject before comparing or opening a
+    // file. The workspace still checks every component under that root.
+    for (const action of actions) {
+      if (action.name === "workspace_read" && !action.problem)
+        action.args.path = nativeHubPath(hub, action.args.path);
+    }
     if (executed + calls.length > maxCalls)
       return pause(
         "LOCAL_AGENT_LIMIT",
@@ -492,7 +500,7 @@ export async function localWorkspace(hub, account, input, parent) {
       env: environment(hub, { mode: "system", provider: "none" }),
     });
     await client.connect(transport, { signal, timeout: Math.min(30000, input.timeoutMs) });
-    answer = await runLoop(client, live, input, signal, state);
+    answer = await runLoop(hub, client, live, input, signal, state);
     live();
   } catch (e) {
     failure = e;
